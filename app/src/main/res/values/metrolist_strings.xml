@@ -1097,6 +1097,8 @@
     <string name="connect_linking_title">Linking with %s</string>
     <string name="connect_linking_message">Confirm this code on %s.</string>
     <string name="connect_remove">Remove</string>
+    <string name="connect_link_unreachable">Couldn\'t reach %s. Make sure both devices are on the same Wi-Fi and nothing blocks incoming connections.</string>
+    <string name="connect_link_declined">%s didn\'t accept the link</string>
     <string name="connect_remove_title">Remove %s?</string>
     <string name="connect_remove_message">It will no longer be able to connect to your devices until you link it again.</string>
 </resources>

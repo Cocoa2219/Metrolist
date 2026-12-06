@@ -30,7 +30,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -70,6 +73,12 @@ data class LinkPrompt(
     val incoming: Boolean,
 )
 
+/** A link this device asked for didn't happen. [reachable] false: no connection could be opened. */
+data class LinkFailure(
+    val deviceName: String,
+    val reachable: Boolean,
+)
+
 /**
  * Finds other Metrolist devices on the local network, links them into one device group and keeps
  * an authenticated connection to every linked device that is online. Runs only while Connect is
@@ -90,6 +99,9 @@ class ConnectManager
 
         private val _linkPrompt = MutableStateFlow<LinkPrompt?>(null)
         val linkPrompt: StateFlow<LinkPrompt?> = _linkPrompt.asStateFlow()
+
+        private val _linkFailures = MutableSharedFlow<LinkFailure>(extraBufferCapacity = 1)
+        val linkFailures: SharedFlow<LinkFailure> = _linkFailures.asSharedFlow()
 
         private class Nearby(val address: InetSocketAddress, val name: String)
 
@@ -263,12 +275,13 @@ class ConnectManager
         }
 
         /**
-         * Only the device with the smaller id dials, so each pair keeps exactly one connection.
+         * Either side dials as soon as it sees a linked peer, because discovery can be one-way
+         * (e.g. WSA or emulators don't receive multicast). Duplicates are settled in [runSession].
          * ponytail: no keepalive yet; a peer that vanishes without an NSD "lost" event leaves a
          * stale session until the other side redials. Add pings with Phase 2's state updates.
          */
         private fun connectIfLinked(peerId: String) {
-            if (sessions.containsKey(peerId) || peerId in connecting || peerId <= store.deviceId) return
+            if (sessions.containsKey(peerId) || peerId in connecting) return
             if (peerId !in store.linkedDevices()) return
             scope.launch { connect(peerId, initiateLink = false) }
         }
@@ -281,6 +294,7 @@ class ConnectManager
                 socket.connect(address, CONNECT_TIMEOUT_MS)
             } catch (e: IOException) {
                 Timber.tag(TAG).d(e, "Connect to $peerId failed")
+                if (initiateLink) _linkFailures.tryEmit(LinkFailure(nearby[peerId]?.name.orEmpty().ifBlank { peerId }, reachable = false))
                 socket.close()
                 connecting.remove(peerId)
                 return
@@ -325,7 +339,7 @@ class ConnectManager
                     when {
                         sameGroup -> {
                             val key = ConnectCrypto.sessionKey(groupKey!!, nonce, hello.nonce.toByteArray())
-                            runSession(socket, input, output, peerId, key, name)
+                            runSession(socket, input, output, peerId, key, name, weDialed = expectedPeer != null)
                         }
                         else -> {
                             val linkedKey =
@@ -336,7 +350,7 @@ class ConnectManager
                                 } ?: return
                             // Same socket, same fresh nonces: continue straight into the group session.
                             val key = ConnectCrypto.sessionKey(linkedKey, nonce, hello.nonce.toByteArray())
-                            runSession(socket, input, output, peerId, key, name)
+                            runSession(socket, input, output, peerId, key, name, weDialed = expectedPeer != null)
                         }
                     }
                 } catch (e: IOException) {
@@ -361,10 +375,12 @@ class ConnectManager
             peerId: String,
             key: ByteArray,
             name: String,
+            weDialed: Boolean,
         ) {
             if (outgoingLinkSocket === socket) outgoingLinkSocket = null
             val outbound = if (store.deviceId < peerId) 0 else 1
-            val session = Session(socket, output, key, outbound)
+            // Both ends apply the same rule, so if both dialed they keep the same connection.
+            val session = Session(socket, output, key, outbound, preferred = weDialed == (store.deviceId < peerId))
             session.send(Message.newBuilder().setDeviceInfo(DeviceInfo.newBuilder().setName(name)).build())
             var inCounter = 0L
 
@@ -377,6 +393,7 @@ class ConnectManager
             val first = readMessage()
             if (!first.hasDeviceInfo()) return
             socket.soTimeout = 0
+            if (!session.preferred && sessions[peerId]?.preferred == true) return
             sessions.put(peerId, session)?.close()
             needsRelink.remove(peerId)
             store.setLinkedDevices(store.linkedDevices() + (peerId to first.deviceInfo.name))
@@ -482,7 +499,12 @@ class ConnectManager
                     LinkRequest.newBuilder().setPublicKey(ByteString.copyFrom(ownPublic)).setDeviceName(name),
                 ).build(),
             )
-            val challenge = input.readFrame().takeIf(Frame::hasLinkChallenge)?.linkChallenge ?: return null
+            val reply = input.readFrame()
+            if (!reply.hasLinkChallenge()) {
+                _linkFailures.tryEmit(LinkFailure(nearby[peerId]?.name.orEmpty().ifBlank { peerId }, reachable = true))
+                return null
+            }
+            val challenge = reply.linkChallenge
             val secret = ConnectCrypto.agree(keyPair, challenge.publicKey.toByteArray())
             val peerName = challenge.deviceName.ifBlank { peerId }
             val prompt =
@@ -500,7 +522,10 @@ class ConnectManager
                 } finally {
                     _linkPrompt.compareAndSet(prompt, null)
                 }
-            if (result == null || !result.accepted) return null
+            if (result == null || !result.accepted) {
+                if (result != null) _linkFailures.tryEmit(LinkFailure(peerName, reachable = true))
+                return null
+            }
             val groupKey = ConnectCrypto.open(ConnectCrypto.linkKey(secret), result.sealedGroupKey.toByteArray())
             // Joining a group replaces any previous one; devices from the old group will need relinking.
             sessions.values.forEach(Session::close)
@@ -532,6 +557,7 @@ class ConnectManager
             private val output: OutputStream,
             private val key: ByteArray,
             private val direction: Int,
+            val preferred: Boolean,
         ) {
             private var counter = 0L
 

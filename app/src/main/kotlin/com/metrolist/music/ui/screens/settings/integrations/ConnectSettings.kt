@@ -6,6 +6,7 @@
 package com.metrolist.music.ui.screens.settings.integrations
 
 import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -28,11 +29,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -214,6 +217,17 @@ private fun linkedItem(
 /** Shown app-wide so a link request can be approved from any screen. */
 @Composable
 fun ConnectLinkDialog(manager: ConnectManager) {
+    val context = LocalContext.current
+    LaunchedEffect(manager) {
+        manager.linkFailures.collect { failure ->
+            val message =
+                context.getString(
+                    if (failure.reachable) R.string.connect_link_declined else R.string.connect_link_unreachable,
+                    failure.deviceName,
+                )
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        }
+    }
     val prompt by manager.linkPrompt.collectAsStateWithLifecycle()
     val current = prompt ?: return
     AlertDialog(
