@@ -218,6 +218,7 @@ val EnableGoogleCastKey = booleanPreferencesKey("enableGoogleCast")
 // Listen Together
 val ConnectEnabledKey = booleanPreferencesKey("connectEnabled")
 val ConnectDeviceNameKey = stringPreferencesKey("connectDeviceName")
+val ConnectSyncOffsetKey = intPreferencesKey("connectSyncOffset")
 
 val ListenTogetherServerUrlKey = stringPreferencesKey("listenTogetherServerUrl")
 val ListenTogetherUsernameKey = stringPreferencesKey("listenTogetherUsername")

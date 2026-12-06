@@ -1101,4 +1101,22 @@
     <string name="connect_link_declined">%s didn\'t accept the link</string>
     <string name="connect_remove_title">Remove %s?</string>
     <string name="connect_remove_message">It will no longer be able to connect to your devices until you link it again.</string>
+    <string name="connect_devices">Devices</string>
+    <string name="connect_this_device">This device</string>
+    <string name="connect_nothing_playing">Nothing playing</string>
+    <string name="connect_open_remote">Open remote player</string>
+    <string name="connect_play_here">Play here</string>
+    <string name="connect_move_to">Move playback to %s</string>
+    <string name="connect_copy_to">Copy playback to %s</string>
+    <string name="connect_sync_with">Sync with this device</string>
+    <string name="connect_leave_group">Leave group</string>
+    <string name="connect_remove_from_group">Remove from group</string>
+    <string name="connect_group">Synced group</string>
+    <string name="connect_sync_offset">Sync offset: %d ms</string>
+    <string name="connect_sync_offset_desc">Raise it if this device sounds late, for example over Bluetooth</string>
+    <string name="connect_controlling">Controlling %s</string>
+    <string name="connect_manage_devices">Manage devices</string>
+    <string name="connect_no_devices_online">No linked devices are online</string>
+    <string name="connect_device_offline">This device is no longer connected</string>
+    <string name="connect_up_next">Up next</string>
 </resources>

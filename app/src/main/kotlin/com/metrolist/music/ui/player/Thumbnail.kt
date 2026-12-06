@@ -604,6 +604,13 @@ private fun ThumbnailItem(
                 )
             }
             
+            com.metrolist.music.ui.connect.ConnectDevicesButton(
+                tint = textBackgroundColor,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp),
+            )
+
             // Cast button at top-right corner of thumbnail
             CastButton(
                 modifier = Modifier

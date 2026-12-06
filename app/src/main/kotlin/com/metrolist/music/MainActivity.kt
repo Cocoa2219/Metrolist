@@ -262,7 +262,7 @@ class MainActivity : FragmentActivity() {
     lateinit var listenTogetherManager: com.metrolist.music.listentogether.ListenTogetherManager
 
     @Inject
-    lateinit var connectManager: com.metrolist.music.connect.ConnectManager
+    lateinit var connectPlayback: com.metrolist.music.connect.ConnectPlayback
 
     private lateinit var navController: NavHostController
     private var pendingIntent: Intent? = null
@@ -1046,14 +1046,14 @@ class MainActivity : FragmentActivity() {
                     LocalShimmerTheme provides ShimmerTheme,
                     LocalSyncUtils provides syncUtils,
                     LocalListenTogetherManager provides listenTogetherManager,
-                    LocalConnectManager provides connectManager,
+                    LocalConnectPlayback provides connectPlayback,
                     LocalChangelogState provides showChangelog,
                     LocalArtistNameAliases provides artistNameAliases,
                 ) {
                     if (showChangelog.value) {
                         ChangelogScreen(onDismiss = { showChangelog.value = false })
                     }
-                    com.metrolist.music.ui.screens.settings.integrations.ConnectLinkDialog(connectManager)
+                    com.metrolist.music.ui.screens.settings.integrations.ConnectLinkDialog(connectPlayback.manager)
 
                     Scaffold(
                         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -1727,7 +1727,7 @@ val LocalPlayerAwareWindowInsets = compositionLocalOf<WindowInsets> { error("No 
 val LocalDownloadUtil = staticCompositionLocalOf<DownloadUtil> { error("No DownloadUtil provided") }
 val LocalSyncUtils = staticCompositionLocalOf<SyncUtils> { error("No SyncUtils provided") }
 val LocalListenTogetherManager = staticCompositionLocalOf<com.metrolist.music.listentogether.ListenTogetherManager?> { null }
-val LocalConnectManager = staticCompositionLocalOf<com.metrolist.music.connect.ConnectManager?> { null }
+val LocalConnectPlayback = staticCompositionLocalOf<com.metrolist.music.connect.ConnectPlayback?> { null }
 val LocalChangelogState = staticCompositionLocalOf<MutableState<Boolean>> { error("No LocalChangelogState provided") }
 val LocalArtistNameAliases = staticCompositionLocalOf<Map<String, String>> { emptyMap() }
 val LocalIsPlayerExpanded = compositionLocalOf { false }

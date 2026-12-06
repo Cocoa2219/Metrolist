@@ -46,7 +46,97 @@ message Message {
     DeviceInfo device_info = 1;
     GroupKeyUpdate group_key_update = 2;
     Unlinked unlinked = 3;
+    Ping ping = 4;
+    Pong pong = 5;
+    DeviceState state = 6;
+    Command command = 7;
+    GroupJoin group_join = 8;
+    GroupLeave group_leave = 9;
+    GroupState group_state = 10;
+    GroupSync group_sync = 11;
   }
+}
+
+// Times are the sender's SystemClock.elapsedRealtime(); the receiver maps them with ServerClock.
+message Ping {
+  int64 client_time = 1;
+}
+
+message Pong {
+  int64 client_time = 1;
+  int64 receive_time = 2;
+  int64 send_time = 3;
+}
+
+message Track {
+  string id = 1;
+  string title = 2;
+  string artist = 3;
+  string album = 4;
+  int64 duration_ms = 5;
+  string thumbnail = 6;
+}
+
+// What a device is playing. Sent to every linked device whenever it changes.
+message DeviceState {
+  Track track = 1;           // unset when nothing is loaded
+  bool playing = 2;
+  int64 position_ms = 3;
+  int64 captured_at = 4;     // sender wall clock, for interpolating position on screen
+  float volume = 5;
+  repeated Track queue = 6;  // current track first, then upcoming
+  string group_id = 7;       // empty when not in a sync group
+  string group_leader = 8;
+  repeated string group_members = 9;
+  int32 sync_offset_ms = 10;
+}
+
+message Command {
+  enum Action {
+    PLAY = 0;
+    PAUSE = 1;
+    SEEK = 2;
+    NEXT = 3;
+    PREVIOUS = 4;
+    SET_VOLUME = 5;
+    PLAY_QUEUE = 6;    // replace queue with tracks, start at tracks[0]
+    ADD_TO_QUEUE = 7;
+    SKIP_TO = 8;       // index into the queue as sent in DeviceState
+    JOIN_GROUP = 9;    // sync with target_device
+    LEAVE_GROUP = 10;
+    SET_SYNC_OFFSET = 11;
+  }
+  Action action = 1;
+  int64 position_ms = 2;
+  float volume = 3;
+  repeated Track tracks = 4;
+  int32 index = 5;
+  bool play_next = 6;
+  bool play = 7;
+  string target_device = 8;
+  int32 offset_ms = 9;
+}
+
+// Member -> leader (or a solo device, which then becomes leader).
+message GroupJoin {}
+
+message GroupLeave {}
+
+// Leader -> members.
+message GroupState {
+  string group_id = 1;
+  string leader_id = 2;
+  repeated string member_ids = 3;  // join order, leader first
+}
+
+// Leader -> members: where the group's playback is.
+message GroupSync {
+  string group_id = 1;
+  repeated Track queue = 2;  // current track first
+  bool playing = 3;
+  int64 position_ms = 4;
+  int64 leader_time = 5;     // leader elapsedRealtime when position_ms was true
+  float speed = 6;
 }
 
 message DeviceInfo {

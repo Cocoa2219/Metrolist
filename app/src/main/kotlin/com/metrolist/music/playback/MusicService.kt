@@ -310,7 +310,7 @@ class MusicService :
     lateinit var listenTogetherManager: com.metrolist.music.listentogether.ListenTogetherManager
 
     @Inject
-    lateinit var connectManager: com.metrolist.music.connect.ConnectManager
+    lateinit var connectPlayback: com.metrolist.music.connect.ConnectPlayback
 
     private lateinit var audioManager: AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
@@ -641,7 +641,6 @@ class MusicService :
         // never calls dataStore.get() (which does runBlocking internally).
         // This consolidates ~15 main-thread-blocking DataStore reads into 1.
         startupPrefs = runBlocking(Dispatchers.IO) { dataStore.data.first() }
-        connectManager.attach()
         historyPaused = startupPrefs!![PauseListenHistoryKey] ?: false
         historyDurationMs = ((startupPrefs!![HistoryDuration] ?: 30f) * 1000).toLong()
 
@@ -766,6 +765,7 @@ class MusicService :
             else com.metrolist.music.constants.AudioQuality.entries.find { it.name == value }
         } ?: com.metrolist.music.constants.AudioQuality.AUTO
         playerVolume = MutableStateFlow((startupPrefs!![PlayerVolumeKey] ?: 1f).coerceIn(0f, 1f))
+        connectPlayback.attach(this)
 
         initializeCast()
 
@@ -2559,6 +2559,7 @@ class MusicService :
         mediaItem: MediaItem?,
         reason: Int,
     ) {
+        connectPlayback.onMediaItemTransition(reason)
         // Only natural completion transitions mark the previous track as fully cached,
         // never a manual skip or seek. Read lastTransitionedMediaId before replacing it.
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
@@ -2808,6 +2809,7 @@ class MusicService :
         player: Player,
         events: Player.Events,
     ) {
+        connectPlayback.onPlayerEvents(events)
         if (events.containsAny(
                 Player.EVENT_PLAYBACK_STATE_CHANGED,
                 Player.EVENT_PLAY_WHEN_READY_CHANGED,
@@ -4275,7 +4277,7 @@ class MusicService :
 
     override fun onDestroy() {
         isRunning = false
-        if (::connectManager.isInitialized) connectManager.detach()
+        if (::connectPlayback.isInitialized) connectPlayback.detach()
 
         if (!::player.isInitialized) {
             try {
@@ -4824,6 +4826,7 @@ class MusicService :
     ) {
         if (reason == Player.DISCONTINUITY_REASON_SEEK) {
             scheduleCrossfade()
+            connectPlayback.onUserSeek()
         }
     }
 

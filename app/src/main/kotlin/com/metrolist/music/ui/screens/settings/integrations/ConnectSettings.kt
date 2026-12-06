@@ -45,7 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
-import com.metrolist.music.LocalConnectManager
+import com.metrolist.music.LocalConnectPlayback
 import com.metrolist.music.LocalPlayerAwareWindowInsets
 import com.metrolist.music.R
 import com.metrolist.music.connect.ConnectDevice
@@ -63,7 +63,7 @@ import com.metrolist.music.utils.rememberPreference
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConnectSettings(navController: NavController) {
-    val manager = LocalConnectManager.current ?: return
+    val manager = LocalConnectPlayback.current?.manager ?: return
     val (enabled, onEnabledChange) = rememberPreference(ConnectEnabledKey, false)
     val (deviceName, onDeviceNameChange) = rememberPreference(ConnectDeviceNameKey, "")
     val devices by manager.devices.collectAsStateWithLifecycle()

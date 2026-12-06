@@ -9,6 +9,7 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import android.os.SystemClock
 import com.google.protobuf.ByteString
 import com.google.protobuf.CodedInputStream
 import com.metrolist.music.connect.proto.ConnectProto.DeviceInfo
@@ -19,9 +20,12 @@ import com.metrolist.music.connect.proto.ConnectProto.LinkChallenge
 import com.metrolist.music.connect.proto.ConnectProto.LinkRequest
 import com.metrolist.music.connect.proto.ConnectProto.LinkResult
 import com.metrolist.music.connect.proto.ConnectProto.Message
+import com.metrolist.music.connect.proto.ConnectProto.Ping
+import com.metrolist.music.connect.proto.ConnectProto.Pong
 import com.metrolist.music.connect.proto.ConnectProto.Unlinked
 import com.metrolist.music.constants.ConnectDeviceNameKey
 import com.metrolist.music.constants.ConnectEnabledKey
+import com.metrolist.music.listentogether.ServerClock
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -30,6 +34,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -111,12 +116,42 @@ class ConnectManager
         private val needsRelink = ConcurrentHashMap.newKeySet<String>()
         private val linkCooldownUntil = ConcurrentHashMap<String, Long>()
         private val resolveMutex = Mutex()
+        private val sendDispatcher = Dispatchers.IO.limitedParallelism(1)
 
         @Volatile private var linkDecision: CompletableDeferred<Boolean>? = null
 
         @Volatile private var outgoingLinkSocket: Socket? = null
 
         private val serviceAlive = MutableStateFlow(false)
+
+        /** Receives everything a linked device sends beyond linking and keepalive. */
+        interface Listener {
+            fun onPeerConnected(peerId: String)
+
+            fun onPeerDisconnected(peerId: String)
+
+            fun onMessage(peerId: String, message: Message)
+        }
+
+        @Volatile var listener: Listener? = null
+
+        val ownId: String get() = store.deviceId
+
+        val connectedPeers: Set<String> get() = sessions.keys.toSet()
+
+        /** Sends in call order on a background thread, so it is safe from the main thread. */
+        fun send(peerId: String, message: Message) {
+            scope.launch(sendDispatcher) { sessions[peerId]?.let { runCatching { it.send(message) } } }
+        }
+
+        fun broadcast(message: Message) = sessions.keys.forEach { send(it, message) }
+
+        /** Maps this device's elapsedRealtime to [peerId]'s, once a few pings have been answered. */
+        internal fun peerClock(peerId: String): ServerClock? = sessions[peerId]?.clock
+
+        fun ping(peerId: String) {
+            send(peerId, Message.newBuilder().setPing(Ping.newBuilder().setClientTime(SystemClock.elapsedRealtime())).build())
+        }
 
         init {
             scope.launch {
@@ -277,8 +312,6 @@ class ConnectManager
         /**
          * Either side dials as soon as it sees a linked peer, because discovery can be one-way
          * (e.g. WSA or emulators don't receive multicast). Duplicates are settled in [runSession].
-         * ponytail: no keepalive yet; a peer that vanishes without an NSD "lost" event leaves a
-         * stale session until the other side redials. Add pings with Phase 2's state updates.
          */
         private fun connectIfLinked(peerId: String) {
             if (sessions.containsKey(peerId) || peerId in connecting) return
@@ -392,16 +425,41 @@ class ConnectManager
 
             val first = readMessage()
             if (!first.hasDeviceInfo()) return
-            socket.soTimeout = 0
+            // Pings every PING_INTERVAL_MS keep this from firing unless the peer is really gone.
+            socket.soTimeout = KEEPALIVE_TIMEOUT_MS
             if (!session.preferred && sessions[peerId]?.preferred == true) return
             sessions.put(peerId, session)?.close()
             needsRelink.remove(peerId)
             store.setLinkedDevices(store.linkedDevices() + (peerId to first.deviceInfo.name))
             publish()
+            val pinger =
+                scope.launch {
+                    while (true) {
+                        ping(peerId)
+                        delay(PING_INTERVAL_MS)
+                    }
+                }
+            listener?.onPeerConnected(peerId)
             try {
                 while (true) {
                     val message = readMessage()
                     when {
+                        message.hasPing() -> {
+                            val received = SystemClock.elapsedRealtime()
+                            session.send(
+                                Message.newBuilder().setPong(
+                                    Pong.newBuilder()
+                                        .setClientTime(message.ping.clientTime)
+                                        .setReceiveTime(received)
+                                        .setSendTime(SystemClock.elapsedRealtime()),
+                                ).build(),
+                            )
+                            continue
+                        }
+                        message.hasPong() -> {
+                            message.pong.run { session.clock.recordPong(clientTime, receiveTime, sendTime) }
+                            continue
+                        }
                         message.hasDeviceInfo() ->
                             store.setLinkedDevices(store.linkedDevices() + (peerId to message.deviceInfo.name))
                         message.hasGroupKeyUpdate() -> {
@@ -416,11 +474,16 @@ class ConnectManager
                             sessions.values.forEach(Session::close)
                             return
                         }
+                        else -> {
+                            listener?.onMessage(peerId, message)
+                            continue
+                        }
                     }
                     publish()
                 }
             } finally {
-                sessions.remove(peerId, session)
+                pinger.cancel()
+                if (sessions.remove(peerId, session)) listener?.onPeerDisconnected(peerId)
                 publish()
             }
         }
@@ -560,6 +623,7 @@ class ConnectManager
             val preferred: Boolean,
         ) {
             private var counter = 0L
+            val clock = ServerClock(SystemClock::elapsedRealtime)
 
             fun send(message: Message) =
                 synchronized(output) {
@@ -579,6 +643,8 @@ class ConnectManager
             private const val RESOLVE_TIMEOUT_MS = 10_000L
             private const val LINK_TIMEOUT_MS = 60_000
             private const val LINK_COOLDOWN_MS = 30_000L
+            private const val PING_INTERVAL_MS = 20_000L
+            private const val KEEPALIVE_TIMEOUT_MS = 60_000
 
             private fun DataInputStream.readFrame(): Frame {
                 val first = read()
