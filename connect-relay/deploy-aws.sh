@@ -6,6 +6,7 @@
 #
 # Reads METRO_AWS_ACCESS_KEY_ID, METRO_AWS_SECRET_ACCESS_KEY, METRO_AWS_REGION and METRO_DUCKDNS_TOKEN.
 # The IAM user needs AmazonEC2FullAccess and AmazonS3FullAccess. METRO_INSTANCE_TYPE defaults to t4g.micro.
+# Optional SSH access: METRO_KEY_NAME names an existing EC2 key pair, METRO_SSH_CIDR (e.g. 1.2.3.4/32) opens port 22.
 # Everything it creates is named or tagged metrolist-relay; the Elastic IP is reused on later runs.
 set -euo pipefail
 
@@ -18,6 +19,8 @@ export AWS_SECRET_ACCESS_KEY=${METRO_AWS_SECRET_ACCESS_KEY:?set METRO_AWS_SECRET
 export AWS_DEFAULT_REGION=${METRO_AWS_REGION:?set METRO_AWS_REGION}
 export AWS_PAGER=""
 TYPE=${METRO_INSTANCE_TYPE:-t4g.micro}
+KEY=${METRO_KEY_NAME:-}
+SSH_CIDR=${METRO_SSH_CIDR:-}
 [[ $TYPE == *g.* ]] && ARCH=arm64 || ARCH=amd64
 TAG=metrolist-relay
 q() { aws "$@" --output text; }
@@ -47,6 +50,7 @@ if [ "$SG" = None ]; then
         aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port $port --cidr 0.0.0.0/0 >/dev/null
     done
 fi
+[ -z "$SSH_CIDR" ] || aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port 22 --cidr "$SSH_CIDR" >/dev/null 2>&1 || true
 ALLOC=$(q ec2 describe-addresses --filters Name=tag:Name,Values=$TAG --query 'Addresses[0].AllocationId')
 [ "$ALLOC" != None ] || ALLOC=$(q ec2 allocate-address --domain vpc \
     --tag-specifications "ResourceType=elastic-ip,Tags=[{Key=Name,Value=$TAG}]" --query AllocationId)
@@ -70,7 +74,7 @@ EOF
 )
 
 echo "Launching $TYPE ($AMI) at $EIP..."
-INSTANCE=$(q ec2 run-instances --image-id "$AMI" --instance-type "$TYPE" --security-group-ids "$SG" \
+INSTANCE=$(q ec2 run-instances --image-id "$AMI" --instance-type "$TYPE" --security-group-ids "$SG" ${KEY:+--key-name "$KEY"} \
     --user-data "$USER_DATA" --metadata-options HttpTokens=required \
     --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=$TAG}]" --query 'Instances[0].InstanceId')
 aws ec2 wait instance-running --instance-ids "$INSTANCE"
