@@ -216,6 +216,9 @@ val DiscordUserStatusKey = stringPreferencesKey("discordUserStatus")
 val EnableGoogleCastKey = booleanPreferencesKey("enableGoogleCast")
 
 // Listen Together
+val ConnectEnabledKey = booleanPreferencesKey("connectEnabled")
+val ConnectDeviceNameKey = stringPreferencesKey("connectDeviceName")
+
 val ListenTogetherServerUrlKey = stringPreferencesKey("listenTogetherServerUrl")
 val ListenTogetherUsernameKey = stringPreferencesKey("listenTogetherUsername")
 val ListenTogetherAutoApprovalKey = booleanPreferencesKey("listenTogetherAutoApproval")

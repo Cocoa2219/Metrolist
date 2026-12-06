@@ -1079,4 +1079,24 @@
     <string name="lyrics_title_part_search_desc">Search each side of titles like \"Original - Romanized\" (LrcRed)</string>
     <string name="lyrics_album_fallback">Album fallback</string>
     <string name="lyrics_album_fallback_desc">Look through the album\'s tracks when the title search misses (LrcRed)</string>
+
+    <string name="connect_title">Metrolist Connect</string>
+    <string name="connect_enable">Enable Connect</string>
+    <string name="connect_enable_desc">Find and link your other devices on the same Wi-Fi while Metrolist is open or playing</string>
+    <string name="connect_device_name">Device name</string>
+    <string name="connect_linked_devices">Linked devices</string>
+    <string name="connect_nearby_devices">Nearby devices</string>
+    <string name="connect_no_devices">No devices found. Open Metrolist with Connect enabled on another device on the same Wi-Fi.</string>
+    <string name="connect_online">Connected</string>
+    <string name="connect_offline">Offline</string>
+    <string name="connect_needs_relink">Link again to reconnect</string>
+    <string name="connect_link">Link</string>
+    <string name="connect_link_again">Link again</string>
+    <string name="connect_link_request_title">Link %s?</string>
+    <string name="connect_link_request_message">Link only if %s shows the same code.</string>
+    <string name="connect_linking_title">Linking with %s</string>
+    <string name="connect_linking_message">Confirm this code on %s.</string>
+    <string name="connect_remove">Remove</string>
+    <string name="connect_remove_title">Remove %s?</string>
+    <string name="connect_remove_message">It will no longer be able to connect to your devices until you link it again.</string>
 </resources>

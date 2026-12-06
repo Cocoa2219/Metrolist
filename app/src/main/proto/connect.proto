@@ -1,0 +1,61 @@
+syntax = "proto3";
+
+package connect;
+
+option java_package = "com.metrolist.music.connect.proto";
+option java_outer_classname = "ConnectProto";
+
+// Every frame on a Connect socket is one length-delimited Frame.
+message Frame {
+  oneof body {
+    Hello hello = 1;
+    LinkRequest link_request = 2;
+    LinkChallenge link_challenge = 3;
+    LinkResult link_result = 4;
+    // AES-GCM sealed Message, only after both Hellos carried the same group hint.
+    bytes sealed = 5;
+  }
+}
+
+// Sent in the clear by both sides as soon as the socket opens.
+message Hello {
+  string device_id = 1;
+  bytes nonce = 2;      // fresh random bytes per connection
+  bytes group_hint = 3; // derived from the group key; empty when not in a group
+}
+
+// Unlinked device asks to join the peer's group.
+message LinkRequest {
+  bytes public_key = 1;
+  string device_name = 2;
+}
+
+// Peer's half of the key exchange; both sides now show the same code.
+message LinkChallenge {
+  bytes public_key = 1;
+  string device_name = 2;
+}
+
+message LinkResult {
+  bool accepted = 1;
+  bytes sealed_group_key = 2;
+}
+
+message Message {
+  oneof body {
+    DeviceInfo device_info = 1;
+    GroupKeyUpdate group_key_update = 2;
+    Unlinked unlinked = 3;
+  }
+}
+
+message DeviceInfo {
+  string name = 1;
+}
+
+message GroupKeyUpdate {
+  bytes group_key = 1;
+  string removed_device_id = 2;
+}
+
+message Unlinked {}
