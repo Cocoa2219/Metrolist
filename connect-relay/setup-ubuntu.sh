@@ -2,18 +2,25 @@
 # Installs the Metrolist Connect relay on Ubuntu 24.04 (e.g. an AWS EC2 instance) behind Caddy,
 # which gets the TLS certificate. Needs ports 80 and 443 open to the internet.
 #
-#   sudo bash setup-ubuntu.sh connect-relay.zip [domain]
+#   sudo bash setup-ubuntu.sh connect-relay.zip <duckdns name> <duckdns token>
+#   sudo bash setup-ubuntu.sh connect-relay.zip <your own domain>
 #
-# Without a domain on EC2 it uses <public-ip>.sslip.io, so give the instance an Elastic IP first.
+# DuckDNS: sign in at duckdns.org, add a name, and copy the token shown there. The script points the
+# name at this server's public IP, so give an EC2 instance an Elastic IP first.
+# Own domain: point its A record at this server first.
 set -euo pipefail
 
-ZIP=${1:?usage: sudo bash setup-ubuntu.sh connect-relay.zip [domain]}
-DOMAIN=${2:-}
+USAGE="usage: sudo bash setup-ubuntu.sh connect-relay.zip <duckdns name> <token>  |  <your domain>"
+ZIP=${1:?$USAGE}
+DOMAIN=${2:?$USAGE}
+TOKEN=${3:-}
 
-if [ -z "$DOMAIN" ]; then
-    TOKEN=$(curl -sf -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 60")
-    IP=$(curl -sf -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/public-ipv4)
-    DOMAIN="${IP//./-}.sslip.io"
+[[ $DOMAIN == *.* ]] || DOMAIN="$DOMAIN.duckdns.org"
+if [[ $DOMAIN == *.duckdns.org ]]; then
+    [ -n "$TOKEN" ] || { echo "$USAGE" >&2; exit 1; }
+    # Without ip=, DuckDNS uses the address the request comes from: this server's public IP.
+    [ "$(curl -s "https://www.duckdns.org/update?domains=${DOMAIN%.duckdns.org}&token=$TOKEN")" = OK ] ||
+        { echo "DuckDNS rejected the name or token." >&2; exit 1; }
 fi
 
 apt-get update -q
