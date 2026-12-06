@@ -1,0 +1,6 @@
+# Sample Caddy config: Caddy gets a TLS certificate for the domain and proxies WebSockets.
+# Replace relay.example.com with your domain, point its DNS at the server, then run `caddy run`.
+relay.example.com {
+	reverse_proxy /connect localhost:8080
+	reverse_proxy /health localhost:8080
+}
