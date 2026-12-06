@@ -24,7 +24,11 @@ import com.metrolist.music.connect.proto.ConnectProto.Ping
 import com.metrolist.music.connect.proto.ConnectProto.Pong
 import com.metrolist.music.connect.proto.ConnectProto.Unlinked
 import com.metrolist.music.constants.ConnectDeviceNameKey
+import com.metrolist.music.R
 import com.metrolist.music.constants.ConnectEnabledKey
+import com.metrolist.music.constants.ConnectRelayEnabledKey
+import com.metrolist.music.constants.ConnectRelayUrlKey
+import com.metrolist.music.constants.DataSyncIdKey
 import com.metrolist.music.listentogether.ServerClock
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
@@ -85,8 +89,9 @@ data class LinkFailure(
 )
 
 /**
- * Finds other Metrolist devices on the local network, links them into one device group and keeps
- * an authenticated connection to every linked device that is online. Runs only while Connect is
+ * Finds other Metrolist devices on the local network (and, if enabled, through a self-hosted relay
+ * for devices on the same YouTube account), links them into one device group and keeps an
+ * authenticated connection to every linked device that is online. Runs only while Connect is
  * enabled and [MusicService][com.metrolist.music.playback.MusicService] is alive.
  */
 @Singleton
@@ -120,7 +125,17 @@ class ConnectManager
 
         @Volatile private var linkDecision: CompletableDeferred<Boolean>? = null
 
-        @Volatile private var outgoingLinkSocket: Socket? = null
+        @Volatile private var outgoingLink: ConnectLink? = null
+
+        @Volatile private var relay: RelayClient? = null
+        private val relayPeers = ConcurrentHashMap.newKeySet<String>()
+        private val relayLinks = ConcurrentHashMap<String, RelayLink>()
+
+        private data class Config(
+            val name: String,
+            val relayUrl: String?,
+            val dataSyncId: String?,
+        )
 
         private val serviceAlive = MutableStateFlow(false)
 
@@ -157,8 +172,15 @@ class ConnectManager
             scope.launch {
                 publish()
                 combine(serviceAlive, context.dataStore.data) { alive, prefs ->
-                    if (alive && prefs[ConnectEnabledKey] == true) ownName(prefs[ConnectDeviceNameKey]) else null
-                }.distinctUntilChanged().collectLatest { name -> if (name != null) runNetwork(name) }
+                    if (!alive || prefs[ConnectEnabledKey] != true) return@combine null
+                    Config(
+                        name = ownName(prefs[ConnectDeviceNameKey]),
+                        relayUrl =
+                            prefs[ConnectRelayUrlKey]?.trim()
+                                ?.takeIf { prefs[ConnectRelayEnabledKey] == true && (it.startsWith("wss://") || it.startsWith("ws://")) },
+                        dataSyncId = prefs[DataSyncIdKey]?.takeIf(String::isNotBlank),
+                    )
+                }.distinctUntilChanged().collectLatest { config -> if (config != null) runNetwork(config) }
             }
         }
 
@@ -182,7 +204,7 @@ class ConnectManager
 
         fun cancelLink() {
             linkDecision?.complete(false)
-            outgoingLinkSocket?.close()
+            outgoingLink?.close()
             _linkPrompt.value = null
         }
 
@@ -211,14 +233,16 @@ class ConnectManager
 
         private fun ownName(stored: String?): String = stored?.trim()?.takeIf { it.isNotEmpty() } ?: Build.MODEL
 
-        private suspend fun runNetwork(name: String) {
+        private suspend fun runNetwork(config: Config) {
+            val name = config.name
+            val relayJob = if (config.relayUrl != null && config.dataSyncId != null) startRelay(config) else null
             val server = ServerSocket(0)
             val registration = registrationListener()
             val discovery = discoveryListener()
             scope.launch {
                 while (!server.isClosed) {
                     val socket = runCatching { server.accept() }.getOrNull() ?: break
-                    scope.launch { handle(socket, name, expectedPeer = null, initiateLink = false) }
+                    scope.launch { handle(SocketLink(socket), name, expectedPeer = null, initiateLink = false) }
                 }
             }
             try {
@@ -233,6 +257,7 @@ class ConnectManager
                 nsd.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discovery)
                 awaitCancellation()
             } finally {
+                relayJob?.cancel()
                 runCatching { nsd.stopServiceDiscovery(discovery) }
                 runCatching { nsd.unregisterService(registration) }
                 server.close()
@@ -242,6 +267,65 @@ class ConnectManager
                 publish()
             }
         }
+
+        private fun startRelay(config: Config) =
+            scope.launch {
+                val client =
+                    RelayClient(
+                        url = config.relayUrl!!,
+                        roomId = RelayClient.roomId(config.dataSyncId!!),
+                        deviceId = store.deviceId,
+                        onJoined = { peerId ->
+                            if (peerId != store.deviceId) {
+                                relayPeers.add(peerId)
+                                publish()
+                                connectIfLinked(peerId)
+                            }
+                        },
+                        onLeft = { peerId ->
+                            relayPeers.remove(peerId)
+                            relayLinks[peerId]?.deliver(ByteArray(0))
+                            publish()
+                        },
+                        onDeliver = { from, blob ->
+                            val existing = relayLinks[from]
+                            when {
+                                existing != null -> existing.deliver(blob)
+                                blob.isNotEmpty() -> {
+                                    // A peer opened a stream to us: answer it like an accepted socket.
+                                    val link = newRelayLink(from)
+                                    val raced = relayLinks.putIfAbsent(from, link)
+                                    if (raced != null) {
+                                        raced.deliver(blob)
+                                    } else {
+                                        link.deliver(blob)
+                                        scope.launch { handle(link, config.name, expectedPeer = null, initiateLink = false) }
+                                    }
+                                }
+                            }
+                        },
+                        onDisconnected = {
+                            relayPeers.clear()
+                            relayLinks.values.toList().forEach { it.deliver(ByteArray(0)) }
+                            publish()
+                        },
+                    )
+                relay = client
+                try {
+                    client.run()
+                } finally {
+                    relay = null
+                    relayPeers.clear()
+                    relayLinks.values.toList().forEach(RelayLink::close)
+                    publish()
+                }
+            }
+
+        private fun newRelayLink(peerId: String): RelayLink =
+            RelayLink(
+                sendBlob = { blob -> relay?.send(peerId, blob) ?: false },
+                onClosed = { link -> relayLinks.remove(peerId, link) },
+            )
 
         private fun discoveryListener() =
             object : NsdManager.DiscoveryListener {
@@ -314,44 +398,64 @@ class ConnectManager
          * (e.g. WSA or emulators don't receive multicast). Duplicates are settled in [runSession].
          */
         private fun connectIfLinked(peerId: String) {
-            if (sessions.containsKey(peerId) || peerId in connecting) return
+            // A relay session is replaced as soon as the peer is reachable on the local network.
+            val existing = sessions[peerId]
+            if (existing != null && (!existing.viaRelay || nearby[peerId] == null)) return
+            if (peerId in connecting) return
             if (peerId !in store.linkedDevices()) return
             scope.launch { connect(peerId, initiateLink = false) }
         }
 
         private suspend fun connect(peerId: String, initiateLink: Boolean) {
-            val address = nearby[peerId]?.address ?: return
+            val address = nearby[peerId]?.address
+            if (address == null && peerId !in relayPeers) return
             if (!connecting.add(peerId)) return
-            val socket = Socket()
-            try {
-                socket.connect(address, CONNECT_TIMEOUT_MS)
-            } catch (e: IOException) {
-                Timber.tag(TAG).d(e, "Connect to $peerId failed")
-                if (initiateLink) _linkFailures.tryEmit(LinkFailure(nearby[peerId]?.name.orEmpty().ifBlank { peerId }, reachable = false))
-                socket.close()
-                connecting.remove(peerId)
-                return
+            val link: ConnectLink
+            if (address != null) {
+                val socket = Socket()
+                try {
+                    socket.connect(address, CONNECT_TIMEOUT_MS)
+                } catch (e: IOException) {
+                    Timber.tag(TAG).d(e, "Connect to $peerId failed")
+                    if (initiateLink) _linkFailures.tryEmit(LinkFailure(displayName(peerId), reachable = false))
+                    socket.close()
+                    connecting.remove(peerId)
+                    return
+                }
+                link = SocketLink(socket)
+            } else {
+                val relayLink = newRelayLink(peerId)
+                if (relayLinks.putIfAbsent(peerId, relayLink) != null) {
+                    connecting.remove(peerId)
+                    return
+                }
+                link = relayLink
             }
-            if (initiateLink) outgoingLinkSocket = socket
+            if (initiateLink) outgoingLink = link
             try {
-                handle(socket, ownName(context.dataStore[ConnectDeviceNameKey]), peerId, initiateLink)
+                handle(link, ownName(context.dataStore[ConnectDeviceNameKey]), peerId, initiateLink)
             } finally {
                 connecting.remove(peerId)
-                if (outgoingLinkSocket === socket) outgoingLinkSocket = null
+                if (outgoingLink === link) outgoingLink = null
             }
         }
 
+        private fun displayName(peerId: String): String =
+            nearby[peerId]?.name?.takeIf(String::isNotBlank)
+                ?: store.linkedDevices()[peerId]
+                ?: context.getString(R.string.connect_unknown_device, peerId.take(4))
+
         private suspend fun handle(
-            socket: Socket,
+            link: ConnectLink,
             name: String,
             expectedPeer: String?,
             initiateLink: Boolean,
         ) {
-            socket.use {
+            link.use {
                 try {
-                    socket.soTimeout = HANDSHAKE_TIMEOUT_MS
-                    val input = DataInputStream(socket.getInputStream().buffered())
-                    val output = socket.getOutputStream().buffered()
+                    link.readTimeoutMs = HANDSHAKE_TIMEOUT_MS
+                    val input = DataInputStream(link.input.buffered())
+                    val output = link.output.buffered()
                     val nonce = ConnectCrypto.randomBytes(32)
                     val groupKey = store.groupKey
                     val hint = groupKey?.let(ConnectCrypto::groupHint) ?: ByteArray(0)
@@ -372,18 +476,18 @@ class ConnectManager
                     when {
                         sameGroup -> {
                             val key = ConnectCrypto.sessionKey(groupKey!!, nonce, hello.nonce.toByteArray())
-                            runSession(socket, input, output, peerId, key, name, weDialed = expectedPeer != null)
+                            runSession(link, input, output, peerId, key, name, weDialed = expectedPeer != null)
                         }
                         else -> {
                             val linkedKey =
                                 when {
-                                    initiateLink -> requestLinkOver(socket, input, output, peerId, name)
+                                    initiateLink -> requestLinkOver(link, input, output, peerId, name)
                                     expectedPeer != null -> null.also { markNeedsRelink(peerId) }
                                     else -> approveLinkOver(input, output, peerId, name)
                                 } ?: return
-                            // Same socket, same fresh nonces: continue straight into the group session.
+                            // Same link, same fresh nonces: continue straight into the group session.
                             val key = ConnectCrypto.sessionKey(linkedKey, nonce, hello.nonce.toByteArray())
-                            runSession(socket, input, output, peerId, key, name, weDialed = expectedPeer != null)
+                            runSession(link, input, output, peerId, key, name, weDialed = expectedPeer != null)
                         }
                     }
                 } catch (e: IOException) {
@@ -402,7 +506,7 @@ class ConnectManager
         }
 
         private fun runSession(
-            socket: Socket,
+            link: ConnectLink,
             input: DataInputStream,
             output: OutputStream,
             peerId: String,
@@ -410,10 +514,10 @@ class ConnectManager
             name: String,
             weDialed: Boolean,
         ) {
-            if (outgoingLinkSocket === socket) outgoingLinkSocket = null
+            if (outgoingLink === link) outgoingLink = null
             val outbound = if (store.deviceId < peerId) 0 else 1
             // Both ends apply the same rule, so if both dialed they keep the same connection.
-            val session = Session(socket, output, key, outbound, preferred = weDialed == (store.deviceId < peerId))
+            val session = Session(link, output, key, outbound, preferred = weDialed == (store.deviceId < peerId))
             session.send(Message.newBuilder().setDeviceInfo(DeviceInfo.newBuilder().setName(name)).build())
             var inCounter = 0L
 
@@ -426,8 +530,11 @@ class ConnectManager
             val first = readMessage()
             if (!first.hasDeviceInfo()) return
             // Pings every PING_INTERVAL_MS keep this from firing unless the peer is really gone.
-            socket.soTimeout = KEEPALIVE_TIMEOUT_MS
-            if (!session.preferred && sessions[peerId]?.preferred == true) return
+            link.readTimeoutMs = KEEPALIVE_TIMEOUT_MS
+            val existing = sessions[peerId]
+            // Local network beats relay; between equals both ends keep the same preferred connection.
+            if (existing != null && !existing.viaRelay && session.viaRelay) return
+            if (existing != null && existing.viaRelay == session.viaRelay && !session.preferred && existing.preferred) return
             sessions.put(peerId, session)?.close()
             needsRelink.remove(peerId)
             store.setLinkedDevices(store.linkedDevices() + (peerId to first.deviceInfo.name))
@@ -549,7 +656,7 @@ class ConnectManager
         }
 
         private fun requestLinkOver(
-            socket: Socket,
+            link: ConnectLink,
             input: DataInputStream,
             output: OutputStream,
             peerId: String,
@@ -564,7 +671,7 @@ class ConnectManager
             )
             val reply = input.readFrame()
             if (!reply.hasLinkChallenge()) {
-                _linkFailures.tryEmit(LinkFailure(nearby[peerId]?.name.orEmpty().ifBlank { peerId }, reachable = true))
+                _linkFailures.tryEmit(LinkFailure(displayName(peerId), reachable = true))
                 return null
             }
             val challenge = reply.linkChallenge
@@ -580,7 +687,7 @@ class ConnectManager
             if (!_linkPrompt.compareAndSet(null, prompt)) return null
             val result =
                 try {
-                    socket.soTimeout = LINK_TIMEOUT_MS + HANDSHAKE_TIMEOUT_MS
+                    link.readTimeoutMs = LINK_TIMEOUT_MS + HANDSHAKE_TIMEOUT_MS
                     input.readFrame().takeIf(Frame::hasLinkResult)?.linkResult
                 } finally {
                     _linkPrompt.compareAndSet(prompt, null)
@@ -610,13 +717,13 @@ class ConnectManager
                         needsRelink = id in needsRelink,
                     )
                 } +
-                nearby.filterKeys { it !in linked }.map { (id, device) ->
-                    ConnectDevice(id, device.name.ifBlank { id }, linked = false, online = true, needsRelink = false)
+                (nearby.keys + relayPeers).filter { it !in linked }.distinct().map { id ->
+                    ConnectDevice(id, displayName(id), linked = false, online = true, needsRelink = false)
                 }
         }
 
         private class Session(
-            private val socket: Socket,
+            private val link: ConnectLink,
             private val output: OutputStream,
             private val key: ByteArray,
             private val direction: Int,
@@ -631,7 +738,9 @@ class ConnectManager
                     output.writeFrame(Frame.newBuilder().setSealed(ByteString.copyFrom(sealed)).build())
                 }
 
-            fun close() = runCatching { socket.close() }
+            val viaRelay: Boolean get() = link.viaRelay
+
+            fun close() = runCatching { link.close() }
         }
 
         companion object {

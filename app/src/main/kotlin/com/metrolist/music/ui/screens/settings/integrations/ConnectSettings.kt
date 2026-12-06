@@ -52,6 +52,9 @@ import com.metrolist.music.connect.ConnectDevice
 import com.metrolist.music.connect.ConnectManager
 import com.metrolist.music.constants.ConnectDeviceNameKey
 import com.metrolist.music.constants.ConnectEnabledKey
+import com.metrolist.music.constants.ConnectRelayEnabledKey
+import com.metrolist.music.constants.ConnectRelayUrlKey
+import com.metrolist.music.constants.DataSyncIdKey
 import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.component.InfoLabel
 import com.metrolist.music.ui.component.Material3SettingsGroup
@@ -66,6 +69,10 @@ fun ConnectSettings(navController: NavController) {
     val manager = LocalConnectPlayback.current?.manager ?: return
     val (enabled, onEnabledChange) = rememberPreference(ConnectEnabledKey, false)
     val (deviceName, onDeviceNameChange) = rememberPreference(ConnectDeviceNameKey, "")
+    val (relayEnabled, onRelayEnabledChange) = rememberPreference(ConnectRelayEnabledKey, false)
+    val (relayUrl, onRelayUrlChange) = rememberPreference(ConnectRelayUrlKey, "")
+    val (dataSyncId) = rememberPreference(DataSyncIdKey, "")
+    var showRelayDialog by remember { mutableStateOf(false) }
     val devices by manager.devices.collectAsStateWithLifecycle()
     var showNameDialog by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<ConnectDevice?>(null) }
@@ -106,6 +113,37 @@ fun ConnectSettings(navController: NavController) {
                         title = { Text(stringResource(R.string.connect_device_name)) },
                         description = { Text(shownName) },
                         onClick = { showNameDialog = true },
+                    ),
+                    Material3SettingsItem(
+                        icon = painterResource(R.drawable.sync),
+                        title = { Text(stringResource(R.string.connect_relay)) },
+                        description = {
+                            Text(
+                                stringResource(
+                                    if (relayEnabled && dataSyncId.isBlank()) R.string.connect_relay_needs_login else R.string.connect_relay_desc,
+                                ),
+                            )
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = relayEnabled,
+                                onCheckedChange = onRelayEnabledChange,
+                                thumbContent = {
+                                    Icon(
+                                        painter = painterResource(if (relayEnabled) R.drawable.check else R.drawable.close),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(SwitchDefaults.IconSize),
+                                    )
+                                },
+                            )
+                        },
+                        onClick = { onRelayEnabledChange(!relayEnabled) },
+                    ),
+                    Material3SettingsItem(
+                        icon = painterResource(R.drawable.link),
+                        title = { Text(stringResource(R.string.connect_relay_url)) },
+                        description = { Text(relayUrl.ifBlank { stringResource(R.string.connect_relay_not_set) }) },
+                        onClick = { showRelayDialog = true },
                     ),
                 ),
         )
@@ -152,6 +190,18 @@ fun ConnectSettings(navController: NavController) {
             }
         },
     )
+
+    if (showRelayDialog) {
+        TextFieldDialog(
+            title = { Text(stringResource(R.string.connect_relay_url)) },
+            initialTextFieldValue = TextFieldValue(relayUrl),
+            placeholder = { Text("wss://relay.example.com/connect") },
+            isInputValid = { it.isBlank() || it.trim().startsWith("wss://") || it.trim().startsWith("ws://") },
+            keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri,
+            onDone = { onRelayUrlChange(it.trim()) },
+            onDismiss = { showRelayDialog = false },
+        )
+    }
 
     if (showNameDialog) {
         TextFieldDialog(

@@ -1119,4 +1119,10 @@
     <string name="connect_no_devices_online">No linked devices are online</string>
     <string name="connect_device_offline">This device is no longer connected</string>
     <string name="connect_up_next">Up next</string>
+    <string name="connect_unknown_device">Metrolist device %s</string>
+    <string name="connect_relay">Connect over the internet</string>
+    <string name="connect_relay_desc">Reach devices signed into the same YouTube account through a relay server you host</string>
+    <string name="connect_relay_url">Relay address</string>
+    <string name="connect_relay_not_set">Not set</string>
+    <string name="connect_relay_needs_login">Sign in to YouTube so your devices can find each other through the relay</string>
 </resources>
