@@ -1,5 +1,6 @@
 package com.metrolist.music.ui.menu
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -112,25 +113,20 @@ fun LyricsQuickSettings(
     }
 
     Column(
-        modifier = modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        modifier = modifier.padding(bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            SettingChip(stringResource(R.string.lyrics_romanize_chip), romanize) {
+            SettingChip(R.drawable.language_korean_latin, stringResource(R.string.lyrics_romanize_chip), romanize) {
                 song?.let { database.query { upsert(it.copy(romanizeLyrics = !romanize, lyricsOffset = offset)) } }
             }
-            SettingChip(stringResource(R.string.lyrics_furigana_chip), furigana) { onFuriganaChange(!furigana) }
-            if (translations.available) {
-                SettingChip(stringResource(R.string.lyrics_translation), translations.shown) {
-                    if (translations.shown) translations.hide() else translations.show()
-                }
+            SettingChip(R.drawable.language_japanese_kana, stringResource(R.string.lyrics_furigana_chip), furigana) {
+                onFuriganaChange(!furigana)
             }
-            if (translations.stored.translations.isNotEmpty() || (translations.hasSource && translations.canTranslate)) {
-                TranslationPicker(translations)
-            }
+            if (translations.available) TranslationPicker(translations)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -151,7 +147,7 @@ fun LyricsQuickSettings(
                 Icon(painterResource(R.drawable.add), contentDescription = null)
             }
             IconButton(onClick = { setOffset(0) }, enabled = offset != 0) {
-                Icon(painterResource(R.drawable.restore), contentDescription = stringResource(R.string.reset))
+                Icon(painterResource(R.drawable.replay), contentDescription = stringResource(R.string.reset))
             }
             IconButton(onClick = onMoreOptions) {
                 Icon(painterResource(R.drawable.more_horiz), contentDescription = stringResource(R.string.more_options))
@@ -161,17 +157,15 @@ fun LyricsQuickSettings(
 }
 
 @Composable
-private fun SettingChip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun SettingChip(@DrawableRes icon: Int, description: String, selected: Boolean, onClick: () -> Unit) {
     FilterChip(
         selected = selected,
         onClick = onClick,
-        label = { Text(label) },
-        leadingIcon = if (selected) {
-            { Icon(painterResource(R.drawable.check), contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) }
-        } else null,
+        label = { Icon(painterResource(icon), contentDescription = description, modifier = Modifier.size(FilterChipDefaults.IconSize)) },
     )
 }
 
+/** Translation opens a selector, so its chip carries a dropdown arrow and the chosen translation. */
 @Composable
 private fun TranslationPicker(translations: LyricsTranslations) {
     var expanded by remember { mutableStateOf(false) }
@@ -179,10 +173,16 @@ private fun TranslationPicker(translations: LyricsTranslations) {
     val fromLyrics = stringResource(R.string.translation_from_lyrics)
     Box {
         FilterChip(
-            selected = false,
+            selected = translations.shown,
             onClick = { expanded = true },
             label = {
-                Text(stored.translations.getOrNull(stored.selected)?.let { translationLabel(it) } ?: if (translations.hasSource) fromLyrics else stringResource(R.string.saved_translations))
+                Text(
+                    if (!translations.shown) stringResource(R.string.saved_translations_off)
+                    else stored.active?.let { translationLabel(it) } ?: fromLyrics,
+                )
+            },
+            leadingIcon = {
+                Icon(painterResource(R.drawable.translate), contentDescription = stringResource(R.string.lyrics_translation), modifier = Modifier.size(FilterChipDefaults.IconSize))
             },
             trailingIcon = {
                 Icon(painterResource(R.drawable.expand_more), contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize))
@@ -200,11 +200,12 @@ private fun TranslationPicker(translations: LyricsTranslations) {
                     { Icon(painterResource(R.drawable.check), contentDescription = null) }
                 } else null,
             )
+            item(stringResource(R.string.saved_translations_off), !translations.shown) { translations.hide() }
             if (translations.hasSource) {
-                item(fromLyrics, stored.shown && stored.active == null) { translations.select(-1) }
+                item(fromLyrics, translations.shown && stored.active == null) { translations.select(-1) }
             }
             stored.translations.forEachIndexed { index, translation ->
-                item(translationLabel(translation), stored.shown && stored.selected == index) { translations.select(index) }
+                item(translationLabel(translation), translations.shown && stored.active == translation) { translations.select(index) }
             }
             if (translations.canTranslate) {
                 item(stringResource(R.string.translate_with_ai), false) { LyricsTranslationHelper.triggerManualTranslation() }

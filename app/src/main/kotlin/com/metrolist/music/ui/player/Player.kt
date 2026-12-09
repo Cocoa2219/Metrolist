@@ -31,7 +31,7 @@ import com.metrolist.music.ui.menu.LyricsMenu
 import com.metrolist.music.ui.menu.LyricsQuickSettings
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.blur.HazeBlurStyle
-import dev.chrisbanes.haze.blur.HazeColorEffect
+import dev.chrisbanes.haze.HazeProgressive
 import dev.chrisbanes.haze.blur.hazeBlur
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
@@ -2196,11 +2196,12 @@ fun InlineLyricsView(
     settingsVisibility.targetState = showSettings
     // The lyrics are captured for the blur only while the settings are on screen.
     val blurLyrics = settingsVisibility.currentState || !settingsVisibility.isIdle
-    val blurTint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f)
-    val blurStyle = remember(blurTint) {
+    val blurFadePx = with(LocalDensity.current) { LyricsSettingsBlurFade.toPx() }
+    // Lyrics blur in over the fade band and stay blurred behind the settings.
+    val blurStyle = remember(blurFadePx) {
         HazeBlurStyle {
             blurRadius(24.dp)
-            colorEffects(listOf(HazeColorEffect.tint(blurTint)))
+            progressive(HazeProgressive.verticalGradient(startY = 0f, endY = blurFadePx))
         }
     }
     BackHandler(enabled = showSettings, onBack = onDismissSettings)
@@ -2256,39 +2257,48 @@ fun InlineLyricsView(
             visibleState = settingsVisibility,
             enter = fadeIn() + slideInVertically { it / 2 },
             exit = fadeOut() + slideOutVertically { it / 2 },
-            modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp),
+            modifier = Modifier.align(Alignment.BottomCenter),
         ) {
-            CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
-                LyricsQuickSettings(
-                    lyricsProvider = { currentLyrics },
-                    song = currentSong?.song,
-                    onMoreOptions = {
-                        val metadata = mediaMetadata ?: return@LyricsQuickSettings
-                        onDismissSettings()
-                        menuState.show {
-                            LyricsMenu(
-                                lyricsProvider = { currentLyrics },
-                                songProvider = { currentSong?.song },
-                                mediaMetadataProvider = { metadata },
-                                onDismiss = menuState::dismiss,
-                                onShowOffsetDialog = {
-                                    bottomSheetPageState.show {
-                                        ShowOffsetDialog(songProvider = { currentSong?.song })
-                                    }
-                                },
-                            )
-                        }
-                    },
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(24.dp))
-                            .hazeBlur(HazeInput.Sources(hazeState), blurStyle),
+            Box {
+                Spacer(
+                    Modifier
+                        .matchParentSize()
+                        .hazeBlur(HazeInput.Sources(hazeState), blurStyle),
                 )
+                CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+                    LyricsQuickSettings(
+                        lyricsProvider = { currentLyrics },
+                        song = currentSong?.song,
+                        onMoreOptions = {
+                            val metadata = mediaMetadata ?: return@LyricsQuickSettings
+                            onDismissSettings()
+                            menuState.show {
+                                LyricsMenu(
+                                    lyricsProvider = { currentLyrics },
+                                    songProvider = { currentSong?.song },
+                                    mediaMetadataProvider = { metadata },
+                                    onDismiss = menuState::dismiss,
+                                    onShowOffsetDialog = {
+                                        bottomSheetPageState.show {
+                                            ShowOffsetDialog(songProvider = { currentSong?.song })
+                                        }
+                                    },
+                                )
+                            }
+                        },
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(top = LyricsSettingsBlurFade)
+                                .padding(horizontal = PlayerHorizontalPadding),
+                    )
+                }
             }
         }
     }
 }
+
+private val LyricsSettingsBlurFade = 48.dp
 
 @Composable
 private fun PlayerMoreMenuButton(

@@ -401,7 +401,6 @@
     <string name="lyrics_romanize_chip">Romanize</string>
     <string name="lyrics_furigana_chip">Furigana</string>
     <string name="lyrics_offset_chip">Offset</string>
-    <string name="lyrics_settings">Lyrics settings</string>
     <string name="lyrics_furigana_desc">Readings above kanji in Japanese lyrics</string>
 
     <!-- Lyrics Offset Settings -->
