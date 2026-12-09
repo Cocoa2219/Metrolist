@@ -131,27 +131,12 @@ fun LyricsMenu(
 
     val hasApiKey = if (aiProvider == "DeepL") deeplApiKey.isNotBlank() else openRouterApiKey.isNotBlank()
     
-    // Observe the authoritative translation-active state from the singleton; this persists
-    // correctly across menu open/close cycles and avoids the lyricsProvider() race condition.
-    val hasTranslations by LyricsTranslationHelper.hasActiveTranslations.collectAsStateWithLifecycle()
-    val storedTranslations = remember(lyricsProvider()?.translatedLyrics) {
-        lyricsProvider()?.storedTranslations() ?: StoredTranslations()
-    }
-    val hasSourceTranslation = remember(lyricsProvider()?.lyrics) {
-        lyricsProvider()?.lyrics?.takeIf(::isTtml)?.let { ttml ->
-            TtmlLyrics.parse(ttml).any { it.sourceTranslation != null }
-        } == true
-    }
-    // The lyrics views reload translations whenever the lyrics row changes.
-    fun updateTranslations(update: (StoredTranslations) -> StoredTranslations) {
-        val lyrics = lyricsProvider() ?: return
-        database.query { upsert(lyrics.withTranslations(update(lyrics.storedTranslations()))) }
-    }
-    // A chosen translation, or the one the lyrics came with, shows again; otherwise one is made.
-    fun showTranslations() {
-        if (storedTranslations.selected >= 0 || hasSourceTranslation) updateTranslations { it.copy(shown = true) }
-        else LyricsTranslationHelper.triggerManualTranslation()
-    }
+    val translations = rememberLyricsTranslations(lyricsProvider)
+    val hasTranslations = translations.shown
+    val storedTranslations = translations.stored
+    val hasSourceTranslation = translations.hasSource
+    fun updateTranslations(update: (StoredTranslations) -> StoredTranslations) = translations.update(update)
+    fun showTranslations() = translations.show()
     var showTranslationsDialog by rememberSaveable { mutableStateOf(false) }
     if (showTranslationsDialog) {
         SavedTranslationsDialog(
@@ -823,7 +808,7 @@ fun LyricsMenu(
 }
 
 @Composable
-private fun translationLabel(translation: StoredTranslation): String {
+internal fun translationLabel(translation: StoredTranslation): String {
     val language = remember(translation.language) {
         Locale.forLanguageTag(translation.language).displayLanguage.ifBlank { translation.language }
     }

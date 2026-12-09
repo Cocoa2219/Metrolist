@@ -25,6 +25,16 @@ import android.content.res.Configuration
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.material3.LocalContentColor
+import com.metrolist.music.ui.menu.LyricsMenu
+import com.metrolist.music.ui.menu.LyricsQuickSettings
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.HazeColorEffect
+import dev.chrisbanes.haze.blur.hazeBlur
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
@@ -246,6 +256,8 @@ fun BottomSheetPlayer(
     var showInlineLyrics by rememberSaveable {
         mutableStateOf(false)
     }
+    var showLyricsSettings by rememberSaveable { mutableStateOf(false) }
+    if (!showInlineLyrics) showLyricsSettings = false
 
     var isFullScreen by rememberSaveable {
         mutableStateOf(false)
@@ -1292,24 +1304,9 @@ fun BottomSheetPlayer(
 
                         AnimatedContent(targetState = showInlineLyrics, label = "LikeButton") { showLyrics ->
                             if (showLyrics) {
-                                val currentLyrics by playerConnection.currentLyrics.collectAsStateWithLifecycle(initialValue = null)
                                 FilledIconButton(
                                     onClick = {
-                                        menuState.show {
-                                            com.metrolist.music.ui.menu.LyricsMenu(
-                                                lyricsProvider = { currentLyrics },
-                                                songProvider = { currentSong?.song },
-                                                mediaMetadataProvider = { mediaMetadata },
-                                                onDismiss = menuState::dismiss,
-                                                onShowOffsetDialog = {
-                                                    bottomSheetPageState.show {
-                                                        ShowOffsetDialog(
-                                                            songProvider = { currentSong?.song },
-                                                        )
-                                                    }
-                                                },
-                                            )
-                                        }
+                                        showLyricsSettings = !showLyricsSettings
                                     },
                                     shape = favShape,
                                     colors =
@@ -1413,7 +1410,6 @@ fun BottomSheetPlayer(
 
                     AnimatedContent(targetState = showInlineLyrics, label = "LikeButton") { showLyrics ->
                         if (showLyrics) {
-                            val currentLyrics by playerConnection.currentLyrics.collectAsStateWithLifecycle(initialValue = null)
                             Box(
                                 modifier =
                                     Modifier
@@ -1421,21 +1417,7 @@ fun BottomSheetPlayer(
                                         .clip(RoundedCornerShape(24.dp))
                                         .background(textButtonColor)
                                         .clickable {
-                                            menuState.show {
-                                                com.metrolist.music.ui.menu.LyricsMenu(
-                                                    lyricsProvider = { currentLyrics },
-                                                    songProvider = { currentSong?.song },
-                                                    mediaMetadataProvider = { mediaMetadata },
-                                                    onDismiss = menuState::dismiss,
-                                                    onShowOffsetDialog = {
-                                                        bottomSheetPageState.show {
-                                                            ShowOffsetDialog(
-                                                                songProvider = { currentSong?.song },
-                                                            )
-                                                        }
-                                                    },
-                                                )
-                                            }
+                                            showLyricsSettings = !showLyricsSettings
                                         },
                             ) {
                                 Icon(
@@ -1978,6 +1960,8 @@ fun BottomSheetPlayer(
                                         InlineLyricsView(
                                             mediaMetadata = mediaMetadata,
                                             showLyrics = showLyrics,
+                                            showSettings = showLyricsSettings,
+                                            onDismissSettings = { showLyricsSettings = false },
                                             // Null lets the lyrics read the player every frame; only drags and Cast override it.
                                             positionProvider = { sliderPosition ?: effectivePosition.takeIf { isCasting } },
                                         )
@@ -2044,6 +2028,8 @@ fun BottomSheetPlayer(
                                         InlineLyricsView(
                                             mediaMetadata = mediaMetadata,
                                             showLyrics = showLyrics,
+                                            showSettings = showLyricsSettings,
+                                            onDismissSettings = { showLyricsSettings = false },
                                             // Null lets the lyrics read the player every frame; only drags and Cast override it.
                                             positionProvider = { sliderPosition ?: effectivePosition.takeIf { isCasting } },
                                         )
@@ -2106,6 +2092,8 @@ fun InlineLyricsView(
     mediaMetadata: MediaMetadata?,
     showLyrics: Boolean,
     positionProvider: () -> Long?,
+    showSettings: Boolean = false,
+    onDismissSettings: () -> Unit = {},
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
     val currentLyrics by playerConnection.currentLyrics.collectAsStateWithLifecycle(initialValue = null)
@@ -2200,44 +2188,103 @@ fun InlineLyricsView(
         }
     }
 
+    val currentSong by playerConnection.currentSong.collectAsStateWithLifecycle(initialValue = null)
+    val menuState = LocalMenuState.current
+    val bottomSheetPageState = LocalBottomSheetPageState.current
+    val hazeState = rememberHazeState()
+    val settingsVisibility = remember { MutableTransitionState(false) }
+    settingsVisibility.targetState = showSettings
+    // The lyrics are captured for the blur only while the settings are on screen.
+    val blurLyrics = settingsVisibility.currentState || !settingsVisibility.isIdle
+    val blurTint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f)
+    val blurStyle = remember(blurTint) {
+        HazeBlurStyle {
+            blurRadius(24.dp)
+            colorEffects(listOf(HazeColorEffect.tint(blurTint)))
+        }
+    }
+    BackHandler(enabled = showSettings, onBack = onDismissSettings)
+
     Box(
         modifier =
             Modifier
                 .fillMaxSize()
                 .clip(RoundedCornerShape(12.dp)),
-        contentAlignment = Alignment.Center,
     ) {
-        when {
-            lyrics == null -> {
-                ContainedLoadingIndicator()
-            }
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .then(if (blurLyrics) Modifier.hazeSource(hazeState) else Modifier),
+            contentAlignment = Alignment.Center,
+        ) {
+            when {
+                lyrics == null -> {
+                    ContainedLoadingIndicator()
+                }
 
-            lyrics == LyricsEntity.LYRICS_NOT_FOUND -> {
-                Text(
-                    text = stringResource(R.string.lyrics_not_found),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                    textAlign = TextAlign.Center,
-                )
-            }
-
-            else -> {
-                val lyricsContent: @Composable () -> Unit = {
-                    Lyrics(
-                        sliderPositionProvider = positionProvider,
-                        modifier = Modifier.padding(horizontal = 24.dp),
-                        showLyrics = showLyrics,
+                lyrics == LyricsEntity.LYRICS_NOT_FOUND -> {
+                    Text(
+                        text = stringResource(R.string.lyrics_not_found),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        textAlign = TextAlign.Center,
                     )
                 }
-                ProvideTextStyle(
-                    value =
-                        MaterialTheme.typography.bodyMedium.copy(
-                            fontSize = 14.sp,
-                            textAlign = TextAlign.Center,
-                        ),
-                ) {
-                    lyricsContent()
+
+                else -> {
+                    val lyricsContent: @Composable () -> Unit = {
+                        Lyrics(
+                            sliderPositionProvider = positionProvider,
+                            modifier = Modifier.padding(horizontal = 24.dp),
+                            showLyrics = showLyrics,
+                        )
+                    }
+                    ProvideTextStyle(
+                        value =
+                            MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 14.sp,
+                                textAlign = TextAlign.Center,
+                            ),
+                    ) {
+                        lyricsContent()
+                    }
                 }
+            }
+        }
+        AnimatedVisibility(
+            visibleState = settingsVisibility,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+            modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp),
+        ) {
+            CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+                LyricsQuickSettings(
+                    lyricsProvider = { currentLyrics },
+                    song = currentSong?.song,
+                    onMoreOptions = {
+                        val metadata = mediaMetadata ?: return@LyricsQuickSettings
+                        onDismissSettings()
+                        menuState.show {
+                            LyricsMenu(
+                                lyricsProvider = { currentLyrics },
+                                songProvider = { currentSong?.song },
+                                mediaMetadataProvider = { metadata },
+                                onDismiss = menuState::dismiss,
+                                onShowOffsetDialog = {
+                                    bottomSheetPageState.show {
+                                        ShowOffsetDialog(songProvider = { currentSong?.song })
+                                    }
+                                },
+                            )
+                        }
+                    },
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(24.dp))
+                            .hazeBlur(HazeInput.Sources(hazeState), blurStyle),
+                )
             }
         }
     }

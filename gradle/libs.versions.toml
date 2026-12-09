@@ -17,6 +17,7 @@ hilt = "2.60.1"
 ktor = "3.6.0"
 ksp = "2.3.12"
 coil = "3.6.3"
+haze = "2.2.0"
 ucrop = "2.2.11"
 guava = "33.7.1-jre"
 coroutinesGuava = "1.11.0"
@@ -73,6 +74,7 @@ androidx-test-core = { module = "androidx.test:core", version.ref = "androidxTes
 
 coil = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" }
 coil-network-okhttp = { module = "io.coil-kt.coil3:coil-network-okhttp", version.ref = "coil" }
+haze-blur = { module = "dev.chrisbanes.haze:haze-blur", version.ref = "haze" }
 ucrop = { module = "com.github.yalantis:ucrop", version.ref = "ucrop" }
 
 shimmer = { module = "com.valentinilk.shimmer:compose-shimmer", version.ref = "shimmer" }

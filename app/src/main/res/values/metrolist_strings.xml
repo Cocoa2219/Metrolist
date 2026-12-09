@@ -398,6 +398,10 @@
     <string name="line_by_line_option_title">Detect language line-by-line</string>
     <string name="romanize_current_track">Romanize current track</string>
     <string name="lyrics_furigana">Show furigana</string>
+    <string name="lyrics_romanize_chip">Romanize</string>
+    <string name="lyrics_furigana_chip">Furigana</string>
+    <string name="lyrics_offset_chip">Offset</string>
+    <string name="lyrics_settings">Lyrics settings</string>
     <string name="lyrics_furigana_desc">Readings above kanji in Japanese lyrics</string>
 
     <!-- Lyrics Offset Settings -->
