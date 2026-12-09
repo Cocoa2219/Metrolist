@@ -138,7 +138,7 @@ fun LyricsQuickSettings(
     )
 
     CompositionLocalProvider(LocalContentColor provides contentColor) {
-        Column(modifier = modifier.padding(vertical = 12.dp)) {
+        Column(modifier = modifier.padding(vertical = 8.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -157,22 +157,47 @@ fun LyricsQuickSettings(
                     TranslationPicker(translations, accentColor, onAccentColor, contentColor, Modifier.weight(1f, fill = false))
                 }
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = onMoreOptions) {
+                IconButton(onClick = onMoreOptions, modifier = Modifier.size(SmallButtonSize)) {
                     Icon(painterResource(R.drawable.more_horiz), contentDescription = stringResource(R.string.more_options), modifier = Modifier.size(PillIconSize))
+                }
+                IconButton(onClick = onDone, colors = stepColors, modifier = Modifier.size(SmallButtonSize)) {
+                    Icon(painterResource(R.drawable.check), contentDescription = stringResource(R.string.close), modifier = Modifier.size(PillIconSize))
                 }
             }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(top = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(top = 8.dp),
             ) {
-                Text(
-                    text = stringResource(R.string.lyrics_offset),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = { setOffset(0) }, enabled = offset != 0) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.lyrics_offset),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = contentColor.copy(alpha = 0.7f),
+                    )
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            text = if (offset > 0) "+$offset" else "$offset",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = " ms · " + stringResource(
+                                when {
+                                    offset > 0 -> R.string.lyrics_offset_earlier
+                                    offset < 0 -> R.string.lyrics_offset_later
+                                    else -> R.string.lyrics_offset_in_sync
+                                },
+                            ),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = contentColor.copy(alpha = 0.7f),
+                            maxLines = 1,
+                            modifier = Modifier.padding(bottom = 3.dp),
+                        )
+                    }
+                }
+                IconButton(onClick = { setOffset(0) }, enabled = offset != 0, modifier = Modifier.size(SmallButtonSize)) {
                     Icon(
                         painterResource(R.drawable.replay),
                         contentDescription = stringResource(R.string.reset),
@@ -180,46 +205,11 @@ fun LyricsQuickSettings(
                         modifier = Modifier.size(PillIconSize),
                     )
                 }
-                IconButton(onClick = onDone, colors = stepColors, modifier = Modifier.size(48.dp)) {
-                    Icon(painterResource(R.drawable.check), contentDescription = stringResource(R.string.close), modifier = Modifier.size(PillIconSize))
+                IconButton(onClick = { setOffset(offset - OFFSET_STEP_MS) }, colors = stepColors, modifier = Modifier.size(SmallButtonSize)) {
+                    Icon(painterResource(R.drawable.remove), contentDescription = null, modifier = Modifier.size(PillIconSize))
                 }
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(top = 8.dp),
-            ) {
-                IconButton(onClick = { setOffset(offset - OFFSET_STEP_MS) }, colors = stepColors, modifier = Modifier.size(StepButtonSize)) {
-                    Icon(painterResource(R.drawable.remove), contentDescription = null, modifier = Modifier.size(28.dp))
-                }
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text(
-                            text = if (offset > 0) "+$offset" else "$offset",
-                            style = MaterialTheme.typography.displaySmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "ms",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = contentColor.copy(alpha = 0.7f),
-                            modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
-                        )
-                    }
-                    Text(
-                        text = stringResource(
-                            when {
-                                offset > 0 -> R.string.lyrics_offset_earlier
-                                offset < 0 -> R.string.lyrics_offset_later
-                                else -> R.string.lyrics_offset_in_sync
-                            },
-                        ),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = contentColor.copy(alpha = 0.7f),
-                    )
-                }
-                IconButton(onClick = { setOffset(offset + OFFSET_STEP_MS) }, colors = stepColors, modifier = Modifier.size(StepButtonSize)) {
-                    Icon(painterResource(R.drawable.add), contentDescription = null, modifier = Modifier.size(28.dp))
+                IconButton(onClick = { setOffset(offset + OFFSET_STEP_MS) }, colors = stepColors, modifier = Modifier.size(SmallButtonSize)) {
+                    Icon(painterResource(R.drawable.add), contentDescription = null, modifier = Modifier.size(PillIconSize))
                 }
             }
 
@@ -234,7 +224,7 @@ fun LyricsQuickSettings(
                     activeTrackColor = contentColor,
                     inactiveTrackColor = contentColor.copy(alpha = 0.24f),
                 ),
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                modifier = Modifier.fillMaxWidth().height(32.dp),
             )
         }
     }
@@ -260,7 +250,7 @@ private fun TogglePill(
         border = if (selected) null else BorderStroke(1.dp, contentColor.copy(alpha = 0.4f)),
         modifier = modifier.height(PillHeight).semantics { contentDescription = description },
     ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 16.dp)) { content() }
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp)) { content() }
     }
 }
 
@@ -270,8 +260,8 @@ private fun FuriganaGlyph() {
     Row(verticalAlignment = Alignment.Bottom) {
         listOf("振" to "ふ", "り" to "", "仮" to "が", "名" to "な").forEach { (base, ruby) ->
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(ruby, fontSize = 8.sp, lineHeight = 9.sp)
-                Text(base, fontSize = 15.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium)
+                Text(ruby, fontSize = 7.sp, lineHeight = 8.sp)
+                Text(base, fontSize = 14.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium)
             }
         }
     }
@@ -330,9 +320,9 @@ private fun TranslationPicker(
     }
 }
 
-private val PillHeight = 44.dp
+private val PillHeight = 40.dp
 private val PillIconSize = 24.dp
-private val StepButtonSize = 64.dp
+private val SmallButtonSize = 40.dp
 private const val OFFSET_STEP_MS = 50
 private const val SLIDER_RANGE_MS = 2_000
 private const val MAX_OFFSET_MS = 15_000

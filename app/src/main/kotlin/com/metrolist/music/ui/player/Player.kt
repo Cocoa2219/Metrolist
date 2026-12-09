@@ -133,6 +133,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
@@ -1958,6 +1959,8 @@ fun BottomSheetPlayer(
                                             contentColor = TextBackgroundColor,
                                             accentColor = textButtonColor,
                                             onAccentColor = iconButtonColor,
+                                            // The queue peek covers the bottom of the landscape layout.
+                                            settingsBottomPadding = QueuePeekHeight,
                                             // Null lets the lyrics read the player every frame; only drags and Cast override it.
                                             positionProvider = { sliderPosition ?: effectivePosition.takeIf { isCasting } },
                                         )
@@ -2096,6 +2099,7 @@ fun InlineLyricsView(
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     accentColor: Color = MaterialTheme.colorScheme.primary,
     onAccentColor: Color = MaterialTheme.colorScheme.onPrimary,
+    settingsBottomPadding: Dp = 0.dp,
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
     val currentLyrics by playerConnection.currentLyrics.collectAsStateWithLifecycle(initialValue = null)
@@ -2275,7 +2279,8 @@ fun InlineLyricsView(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = PlayerHorizontalPadding),
+                        .padding(horizontal = PlayerHorizontalPadding)
+                        .padding(bottom = settingsBottomPadding),
             )
         }
     }
