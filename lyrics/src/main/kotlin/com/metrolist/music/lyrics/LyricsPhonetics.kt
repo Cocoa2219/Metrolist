@@ -64,9 +64,14 @@ object LyricsPhonetics : PhoneticProvider {
     fun initialize(
         context: Context,
         languages: (PackLoader) -> List<LanguageResolver>,
+    ) = initialize(AndroidPackLoader(context), languages)
+
+    internal fun initialize(
+        packs: PackLoader,
+        languages: (PackLoader) -> List<LanguageResolver>,
     ) {
         synchronized(this) {
-            if (loader == null) loader = SharedPackLoader(AndroidPackLoader(context))
+            if (loader == null) loader = SharedPackLoader(packs)
             if (this.languages == null) this.languages = languages
         }
     }
@@ -91,6 +96,44 @@ object LyricsPhonetics : PhoneticProvider {
         val hints = languageTag?.let { listOf(LanguageHint(TextRange(0, text.length), it)) }.orEmpty()
         return lineFormatter.format(engine.parse(text, ParseOptions(hints = hints))).latin
     }
+
+    private class WordSplit(val ranges: List<IntRange>?)
+
+    private val wordSplits = object : LinkedHashMap<Pair<String, String>, WordSplit>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, String>, WordSplit>) = size > 512
+    }
+
+    /**
+     * Splits [text] into words that each read on their own, so a long timed piece can carry a caption
+     * per word. Particles and inflections of up to two kana stay with the word before them, and
+     * punctuation and spaces with the text before them. Null when [text] stays one word.
+     */
+    fun wordRanges(text: String, languageTag: String): List<IntRange>? {
+        if (text.isBlank()) return null
+        val key = text to languageTag
+        synchronized(wordSplits) { wordSplits[key] }?.let { return it.ranges }
+        val parsed = engine.parse(text, ParseOptions(hints = listOf(LanguageHint(TextRange(0, text.length), languageTag))))
+        val whole = TextRange(0, text.length)
+        // A word is cut only where both sides still read exactly as in the whole caption.
+        fun readsApart(cut: Int) =
+            syllableFormatter.formatRanges(parsed, listOf(TextRange(0, cut), TextRange(cut, whole.end))) != null
+        val bounds = mutableListOf(0)
+        for (span in parsed.spans) {
+            val cut = span.range.start
+            if (cut == 0 || span.resolution == Resolution.PASSTHROUGH || span.range.isShortKana(text)) continue
+            if (text.substring(bounds.last(), cut).isBlank() || !readsApart(cut)) continue
+            bounds += cut
+        }
+        bounds += whole.end
+        val ranges = bounds.zipWithNext { start, end -> TextRange(start, end) }
+        val result = ranges.takeIf { it.size > 1 && syllableFormatter.formatRanges(parsed, it) != null }
+            ?.map { it.start until it.end }
+        synchronized(wordSplits) { wordSplits[key] = WordSplit(result) }
+        return result
+    }
+
+    private fun TextRange.isShortKana(text: String) =
+        end - start <= 2 && (start until end).all { text[it] in '\u3041'..'\u309F' }
 
     override val phoneticLevel = PhoneticLevel.LINE
 

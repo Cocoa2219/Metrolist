@@ -300,21 +300,27 @@ internal fun List<LyricsEntry>.toSyncedLyrics(
         val translation = translations[index]
         val romanized = entry.romanizedTextFlow.value?.takeIf { it.isNotBlank() && it != entry.text }
         // A romanized CJK or Korean line is captioned later, word by word, by the phonetics engine.
-        // A line timed as one piece keeps its line caption: Accompanist splits it by script for
-        // display, which would leave a word caption under its first part once the line wraps.
         val languageTag = romanized?.let { phoneticLanguageTag(entry.text, japaneseSong) }
-        val phonetic = romanized.takeIf { languageTag == null || entry.words?.size == 1 }
+        val phonetic = romanized.takeIf { languageTag == null }
         val alignment = if (respectAgentPositioning && entry.agent == "v2") KaraokeAlignment.End else KaraokeAlignment.Unspecified
         // The source's own word romanization (TTML), under the same conditions as generated ones.
-        val sourceWordCaptions = wordCaptions && romanized != null && (entry.words?.size ?: 0) > 1
-        val syllables = entry.words?.takeIf { it.isNotEmpty() }?.map { word ->
+        val sourceWordCaptions = wordCaptions && romanized != null
+        val syllables = entry.words?.takeIf { it.isNotEmpty() }?.flatMap { word ->
             val wordStart = (word.startTime * 1000).toInt()
-            KaraokeSyllable(
-                content = if (word.hasTrailingSpace) "${word.text} " else word.text,
-                start = wordStart,
-                end = (word.endTime * 1000).toInt().coerceAtLeast(wordStart),
-                phonetic = word.phonetic.takeIf { sourceWordCaptions },
-            )
+            val wordEnd = (word.endTime * 1000).toInt().coerceAtLeast(wordStart)
+            val sourcePhonetic = word.phonetic.takeIf { sourceWordCaptions }
+            // Pieces timed by phrase are split into words, so each caption stays with its word
+            // when the phrase wraps instead of the line falling back to one caption below it.
+            val parts = if (wordCaptions && languageTag != null && sourcePhonetic == null)
+                LyricsPhonetics.wordRanges(word.text, languageTag) else null
+            if (parts == null) listOf(
+                KaraokeSyllable(
+                    content = if (word.hasTrailingSpace) "${word.text} " else word.text,
+                    start = wordStart,
+                    end = wordEnd,
+                    phonetic = sourcePhonetic,
+                )
+            ) else splitTimedWord(word.text, parts, wordStart, wordEnd, word.hasTrailingSpace)
         }
 
         val main = result.getOrNull(lastMainIndex) as? KaraokeLine.MainKaraokeLine
@@ -338,6 +344,30 @@ internal fun List<LyricsEntry>.toSyncedLyrics(
         }
     }
     return SyncedLyrics(result)
+}
+
+/** Times each part of a word by its share of the word's characters; the word's own start and end are kept. */
+private fun splitTimedWord(
+    text: String,
+    parts: List<IntRange>,
+    start: Int,
+    end: Int,
+    trailingSpace: Boolean,
+): List<KaraokeSyllable> {
+    val weights = parts.map { range -> text.substring(range).count { !it.isWhitespace() }.coerceAtLeast(1) }
+    val total = weights.sum().toLong()
+    var sung = 0L
+    return parts.mapIndexed { index, range ->
+        val partStart = start + ((end - start) * sung / total).toInt()
+        sung += weights[index]
+        val partEnd = start + ((end - start) * sung / total).toInt()
+        val content = text.substring(range)
+        KaraokeSyllable(
+            content = if (trailingSpace && index == parts.lastIndex) "$content " else content,
+            start = partStart,
+            end = partEnd,
+        )
+    }
 }
 
 private fun isKana(char: Char) = char in '\u3040'..'\u30FF'
