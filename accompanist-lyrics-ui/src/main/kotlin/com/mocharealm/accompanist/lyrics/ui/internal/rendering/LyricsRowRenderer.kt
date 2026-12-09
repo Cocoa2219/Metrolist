@@ -1,4 +1,4 @@
-// Modified by Metrolist: slides words toward their caption-free places by tightness, fading captions;
+// Modified by Metrolist: blends each unit between a line's two geometries, after Accompanist 2.0.1;
 // captions sweep on their own track.
 package com.mocharealm.accompanist.lyrics.ui.internal.rendering
 
@@ -8,8 +8,33 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.text.drawText
 import com.mocharealm.accompanist.lyrics.ui.internal.diagnostics.traceLyrics
+import com.mocharealm.accompanist.lyrics.ui.internal.effects.revealAlpha
+import com.mocharealm.accompanist.lyrics.ui.internal.effects.revealScale
+import com.mocharealm.accompanist.lyrics.ui.preparation.LineVariantBinding
 import com.mocharealm.accompanist.lyrics.ui.preparation.PreparedRow
 import com.mocharealm.accompanist.lyrics.ui.internal.effects.Bounce
+
+/**
+ * Per-unit blend between the two geometries of one line. Units that keep their row slide towards
+ * their compact x; units whose row changes are painted by both copies with complementary reveal.
+ */
+internal class UnitBlend(
+    internal val binding: LineVariantBinding,
+    internal val alignment: Float,
+    /** True when this draw paints the aligned geometry of the row. */
+    internal val alignedCopy: Boolean,
+) {
+    private val progress get() = if (alignedCopy) alignment else 1f - alignment
+
+    fun visible(unit: Int): Boolean = alignedCopy || !binding.slides(unit)
+
+    fun alpha(unit: Int): Float = if (binding.slides(unit)) 1f else revealAlpha(progress)
+
+    fun scale(unit: Int): Float = if (binding.slides(unit)) 1f else revealScale(progress)
+
+    fun dx(unit: Int): Float =
+        if (alignedCopy && binding.slides(unit)) binding.slideOffset(unit, alignment) else 0f
+}
 
 internal fun DrawScope.drawPreparedRow(
     row: PreparedRow,
@@ -22,8 +47,7 @@ internal fun DrawScope.drawPreparedRow(
     glows: RowGlowLayers? = null,
     drawOriginal: Boolean = true,
     drawPhonetics: Boolean = true,
-    /** 0 lays words out around their captions, 1 at their caption-free places; captions fade with it. */
-    tightness: Float = 0f,
+    blend: UnitBlend? = null,
 ) {
     traceLyrics(if (drawOriginal) "Lyrics.drawRow" else "Lyrics.drawPhonetics") {
         val canvas = drawContext.canvas
@@ -44,15 +68,18 @@ internal fun DrawScope.drawPreparedRow(
             canvas.saveLayer(bounds, state.layerPaint)
         }
         try {
+            var flat = row.unitStart
             if (drawOriginal) for (runIndex in row.runs.indices) {
                 val run = row.runs[runIndex]
                 for (groupIndex in run.groups.indices) {
                     val group = run.groups[groupIndex]
+                    val groupUnitStart = flat
+                    flat += group.units.size
                     val cachedGroup = layers?.runs?.get(runIndex)?.get(groupIndex)
-                    val shift = group.spacingShift * tightness
                     val staticText = group.staticText
                     if (
                         !debug &&
+                            blend == null &&
                             staticText != null &&
                             (!row.animated ||
                                 time < group.sourceStart ||
@@ -69,7 +96,7 @@ internal fun DrawScope.drawPreparedRow(
                             if (time >= group.effectsEnd || !row.animated) 0f
                             else if (group.effects.lift) 4f * (1f - progress) * (1f - progress)
                             else 0f
-                        translate(group.staticPosition.x + shift, group.staticPosition.y + lift) {
+                        translate(group.staticPosition.x, group.staticPosition.y + lift) {
                             if (cachedGroup?.combined != null)
                                 with(cachedGroup.combined) { draw(alpha) }
                             else with(run.profile) { draw(staticText, drawColor, Shadow.None) }
@@ -88,6 +115,11 @@ internal fun DrawScope.drawPreparedRow(
                         } else 0
                     for (unitIndex in group.units.indices) {
                         val unit = group.units[unitIndex]
+                        val slot = groupUnitStart + unitIndex
+                        if (blend != null && !blend.visible(slot)) continue
+                        val unitAlpha = blend?.alpha(slot) ?: 1f
+                        val unitScale = blend?.scale(slot) ?: 1f
+                        val shift = blend?.dx(slot) ?: 0f
                         val progress =
                             if (!row.animated) 1f
                             else
@@ -113,6 +145,11 @@ internal fun DrawScope.drawPreparedRow(
                             }
                         withTransform({
                             scale(scale, scale, group.pivot.copy(x = group.pivot.x + shift))
+                            if (unitScale != 1f) scale(
+                                unitScale,
+                                unitScale,
+                                Offset(unit.position.x + shift + unit.width / 2f, unit.position.y + unit.text.height / 2f),
+                            )
                             translate(unit.position.x + shift, unit.position.y + lift)
                         }) {
                             val cached = cachedGroup?.units?.get(unitIndex)
@@ -123,14 +160,15 @@ internal fun DrawScope.drawPreparedRow(
                                         glows?.glow(runIndex, groupIndex, unitIndex)
                                     else null,
                                     shadowIndex,
-                                    alpha,
+                                    alpha * unitAlpha,
                                     paints,
                                 )
                             else
                                 with(run.profile) {
                                     draw(
                                         unit.text,
-                                        drawColor,
+                                        if (unitAlpha >= 1f) drawColor
+                                        else drawColor.copy(alpha = drawColor.alpha * unitAlpha),
                                         if (shadowIndex == 0) Shadow.None
                                         else paints.shadows[shadowIndex],
                                     )
@@ -147,23 +185,21 @@ internal fun DrawScope.drawPreparedRow(
             }
             // Phonetics stay anchored below their source group. The row-level sweep mask below
             // still reveals them with playback progress, while text lift/scale effects do not.
-            if (drawPhonetics && tightness < 1f) for (runIndex in row.runs.indices) {
+            if (drawPhonetics) for (runIndex in row.runs.indices) {
                 val run = row.runs[runIndex]
                 for (groupIndex in run.groups.indices) {
                     val group = run.groups[groupIndex]
                     val cachedGroup = layers?.runs?.get(runIndex)?.get(groupIndex)
-                    val shift = group.spacingShift * tightness
-                    val captionAlpha = 1f - tightness
                     for (unitIndex in group.phoneticIndices) {
                         val unit = group.units[unitIndex]
                         val layout = unit.phonetic ?: continue
                         translate(
-                            unit.position.x + unit.phoneticPosition.x + shift,
+                            unit.position.x + unit.phoneticPosition.x,
                             unit.position.y + unit.phoneticPosition.y,
                         ) {
                             val cached = cachedGroup?.units?.get(unitIndex)?.phonetic
-                            if (cached != null) with(cached) { draw(alpha * captionAlpha) }
-                            else drawText(layout, phoneticColor.copy(alpha = phoneticColor.alpha * captionAlpha))
+                            if (cached != null) with(cached) { draw(alpha) }
+                            else drawText(layout, phoneticColor)
                         }
                     }
                 }
