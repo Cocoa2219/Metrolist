@@ -25,16 +25,8 @@ import android.content.res.Configuration
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.material3.LocalContentColor
 import com.metrolist.music.ui.menu.LyricsMenu
 import com.metrolist.music.ui.menu.LyricsQuickSettings
-import dev.chrisbanes.haze.HazeInput
-import dev.chrisbanes.haze.blur.HazeBlurStyle
-import dev.chrisbanes.haze.HazeProgressive
-import dev.chrisbanes.haze.blur.hazeBlur
-import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.rememberHazeState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
@@ -47,6 +39,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
@@ -1962,6 +1955,9 @@ fun BottomSheetPlayer(
                                             showLyrics = showLyrics,
                                             showSettings = showLyricsSettings,
                                             onDismissSettings = { showLyricsSettings = false },
+                                            contentColor = TextBackgroundColor,
+                                            accentColor = textButtonColor,
+                                            onAccentColor = iconButtonColor,
                                             // Null lets the lyrics read the player every frame; only drags and Cast override it.
                                             positionProvider = { sliderPosition ?: effectivePosition.takeIf { isCasting } },
                                         )
@@ -2030,6 +2026,9 @@ fun BottomSheetPlayer(
                                             showLyrics = showLyrics,
                                             showSettings = showLyricsSettings,
                                             onDismissSettings = { showLyricsSettings = false },
+                                            contentColor = TextBackgroundColor,
+                                            accentColor = textButtonColor,
+                                            onAccentColor = iconButtonColor,
                                             // Null lets the lyrics read the player every frame; only drags and Cast override it.
                                             positionProvider = { sliderPosition ?: effectivePosition.takeIf { isCasting } },
                                         )
@@ -2094,6 +2093,9 @@ fun InlineLyricsView(
     positionProvider: () -> Long?,
     showSettings: Boolean = false,
     onDismissSettings: () -> Unit = {},
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
+    onAccentColor: Color = MaterialTheme.colorScheme.onPrimary,
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
     val currentLyrics by playerConnection.currentLyrics.collectAsStateWithLifecycle(initialValue = null)
@@ -2191,22 +2193,10 @@ fun InlineLyricsView(
     val currentSong by playerConnection.currentSong.collectAsStateWithLifecycle(initialValue = null)
     val menuState = LocalMenuState.current
     val bottomSheetPageState = LocalBottomSheetPageState.current
-    val hazeState = rememberHazeState()
-    val settingsVisibility = remember { MutableTransitionState(false) }
-    settingsVisibility.targetState = showSettings
-    // The lyrics are captured for the blur only while the settings are on screen.
-    val blurLyrics = settingsVisibility.currentState || !settingsVisibility.isIdle
-    val blurFadePx = with(LocalDensity.current) { LyricsSettingsBlurFade.toPx() }
-    // Lyrics blur in over the fade band and stay blurred behind the settings.
-    val blurStyle = remember(blurFadePx) {
-        HazeBlurStyle {
-            blurRadius(24.dp)
-            progressive(HazeProgressive.verticalGradient(startY = 0f, endY = blurFadePx))
-        }
-    }
     BackHandler(enabled = showSettings, onBack = onDismissSettings)
 
-    Box(
+    // The settings take room from the lyrics instead of covering them.
+    Column(
         modifier =
             Modifier
                 .fillMaxSize()
@@ -2215,8 +2205,8 @@ fun InlineLyricsView(
         Box(
             modifier =
                 Modifier
-                    .fillMaxSize()
-                    .then(if (blurLyrics) Modifier.hazeSource(hazeState) else Modifier),
+                    .fillMaxWidth()
+                    .weight(1f),
             contentAlignment = Alignment.Center,
         ) {
             when {
@@ -2254,51 +2244,43 @@ fun InlineLyricsView(
             }
         }
         AnimatedVisibility(
-            visibleState = settingsVisibility,
-            enter = fadeIn() + slideInVertically { it / 2 },
-            exit = fadeOut() + slideOutVertically { it / 2 },
-            modifier = Modifier.align(Alignment.BottomCenter),
+            visible = showSettings,
+            enter = fadeIn() + expandVertically(expandFrom = Alignment.Top),
+            exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Top),
         ) {
-            Box {
-                Spacer(
+            LyricsQuickSettings(
+                lyricsProvider = { currentLyrics },
+                song = currentSong?.song,
+                contentColor = contentColor,
+                accentColor = accentColor,
+                onAccentColor = onAccentColor,
+                onMoreOptions = {
+                    val metadata = mediaMetadata ?: return@LyricsQuickSettings
+                    onDismissSettings()
+                    menuState.show {
+                        LyricsMenu(
+                            lyricsProvider = { currentLyrics },
+                            songProvider = { currentSong?.song },
+                            mediaMetadataProvider = { metadata },
+                            onDismiss = menuState::dismiss,
+                            onShowOffsetDialog = {
+                                bottomSheetPageState.show {
+                                    ShowOffsetDialog(songProvider = { currentSong?.song })
+                                }
+                            },
+                        )
+                    }
+                },
+                onDone = onDismissSettings,
+                modifier =
                     Modifier
-                        .matchParentSize()
-                        .hazeBlur(HazeInput.Sources(hazeState), blurStyle),
-                )
-                CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
-                    LyricsQuickSettings(
-                        lyricsProvider = { currentLyrics },
-                        song = currentSong?.song,
-                        onMoreOptions = {
-                            val metadata = mediaMetadata ?: return@LyricsQuickSettings
-                            onDismissSettings()
-                            menuState.show {
-                                LyricsMenu(
-                                    lyricsProvider = { currentLyrics },
-                                    songProvider = { currentSong?.song },
-                                    mediaMetadataProvider = { metadata },
-                                    onDismiss = menuState::dismiss,
-                                    onShowOffsetDialog = {
-                                        bottomSheetPageState.show {
-                                            ShowOffsetDialog(songProvider = { currentSong?.song })
-                                        }
-                                    },
-                                )
-                            }
-                        },
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(top = LyricsSettingsBlurFade)
-                                .padding(horizontal = PlayerHorizontalPadding),
-                    )
-                }
-            }
+                        .fillMaxWidth()
+                        .padding(horizontal = PlayerHorizontalPadding),
+            )
         }
     }
 }
 
-private val LyricsSettingsBlurFade = 48.dp
 
 @Composable
 private fun PlayerMoreMenuButton(

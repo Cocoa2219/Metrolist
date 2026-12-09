@@ -257,7 +257,6 @@ dependencies {
     implementation(libs.coroutines.guava)
 
     implementation(libs.activity)
-    implementation(libs.haze.blur)
     implementation(libs.hilt.navigation)
     implementation(libs.datastore)
 
