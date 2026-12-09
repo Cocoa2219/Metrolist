@@ -10,6 +10,7 @@ internal class RowRenderState(private val row: PreparedRow) {
     private val captionSweep =
         SweepTrack(row.captionSweepStarts, row.captionSweepEnds, row.captionSweepLeft, row.captionSweepRight)
     internal val layerPaint = Paint()
+    internal val glyphFrame = GlyphFrame()
     internal val mask: Brush =
         Brush.horizontalGradient(
             if (row.rtl) listOf(Color.White.copy(alpha = FocusedRowUnlitAlpha), Color.White)

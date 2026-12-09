@@ -1,5 +1,3 @@
-// Modified by Metrolist: fully hidden reveals drop their blur so they are not rendered offscreen, and
-// adds LocalCaptionTightness.
 package com.mocharealm.accompanist.lyrics.ui.internal.effects
 
 import androidx.compose.animation.*
@@ -7,6 +5,7 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.AlignmentLine
 import androidx.compose.ui.layout.layout
@@ -22,9 +21,6 @@ internal class LyricsCaptionTransitions {
 
 internal val LocalLyricsCaptionTransitions = staticCompositionLocalOf<LyricsCaptionTransitions?> { null }
 
-/** How far words have slid to their caption-free places, read only while drawing. */
-internal val LocalCaptionTightness = staticCompositionLocalOf<() -> Float> { { 0f } }
-
 /** Transition owns size and effects together, so exit content survives until both have settled. */
 @Composable
 internal fun LyricsReveal(
@@ -34,19 +30,8 @@ internal fun LyricsReveal(
     origin: TransformOrigin = TransformOrigin.Center,
     content: @Composable () -> Unit,
 ) {
-    val density = LocalDensity.current
-    val blur =
-        remember(density) {
-            Array<RenderEffect?>(65) {
-                if (it == 0) null
-                else
-                    BlurEffect(
-                        8f * density.density * it / 64f,
-                        8f * density.density * it / 64f,
-                        TileMode.Decal,
-                    )
-            }
-        }
+    val density = LocalDensity.current.density
+    val blur = remember(density) { lyricsRevealBlurEffects(density) }
     val visibility = remember { MutableTransitionState(if (animateInitial) false else visible) }
     visibility.targetState = visible
     val captionTransitions = LocalLyricsCaptionTransitions.current
@@ -61,6 +46,7 @@ internal fun LyricsReveal(
         transition.animateFloat(transitionSpec = { LyricsRevealSpring }, label = "lyricsReveal") {
             if (it) 1f else 0f
         }
+    val shouldDraw = remember(progress) { derivedStateOf { progress.value > 0f } }
     // Retain the fixed-size content until this same progress has completely settled.
     // Height and effects share one spring, including interrupted/reversed transitions.
     if (keepContent || visibility.currentState || visibility.targetState) {
@@ -102,10 +88,9 @@ internal fun LyricsReveal(
                     scaleX = revealScale(value)
                     scaleY = scaleX
                     alpha = revealAlpha(value)
-                    // A RenderEffect forces an offscreen pass even at alpha 0; hidden captions kept for
-                    // measurement would otherwise each cost a blurred layer every frame.
-                    renderEffect = if (value <= 0f) null else blur[revealBlurIndex(value)]
+                    renderEffect = if (value > 0f) blur[revealBlurIndex(value)] else null
                 }
+                .drawWithContent { if (shouldDraw.value) drawContent() }
         ) {
             content()
         }

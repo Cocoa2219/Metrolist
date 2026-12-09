@@ -1,8 +1,8 @@
 // Modified by Metrolist: keeps a space between adjacent word captions, starts captions of
 // end-aligned words after their leading space, moves a caption that would be split across
-// wrapped rows to a line caption, records where words sit without captions, times each
-// caption by the source syllables it reads, splits words only when wider than the full width,
-// never breaks rows inside a captioned syllable, and lets a caption span every part of its syllable.
+// wrapped rows to a line caption, times each caption by the source syllables it reads, splits
+// words only when wider than the full width, never breaks rows inside a captioned syllable, and
+// lets a caption span every part of its syllable.
 package com.mocharealm.accompanist.lyrics.ui.internal.preparation
 
 import com.mocharealm.accompanist.lyrics.ui.internal.text.*
@@ -33,6 +33,14 @@ private data class PreparedAtom(
     val group: PreparedGroup,
     val sourceText: String,
     val phoneticGapBefore: Float = 0f,
+)
+
+/** Row assembly products, including the per-unit row index and x used to blend both variants. */
+private class PreparedRowLayout(
+    val rows: List<PreparedRow>,
+    val rowOf: IntArray,
+    val xOf: FloatArray,
+    val height: Float,
 )
 
 /**
@@ -204,60 +212,68 @@ private fun prepareLine(
             ),
             line.syllables,
         )
+    val localeTag = style.localeList?.firstOrNull()?.toLanguageTag()
+    val groupAccompaniment = accompaniment || !animate
+    // Captions belong to the aligned variant only; the compact variant reuses the same shaping
+    // with phonetic-free units, so no text is measured twice.
+    val runs = mutableListOf<PreparedProfileRun>()
+    val compactRuns = mutableListOf<PreparedProfileRun>()
     var captionSplit = false
-    val runs =
-        resolveProfiles(line.syllables, profiles, leadingWhitespace = rightAligned).map { run ->
-            PreparedProfileRun(
-                run.profile,
-                buildList {
-                    for (source in run.groups) {
-                        // Duet lines wrap at a narrower layout width, but a word that still fits
-                        // the full width overflows it as its own row instead of being split.
-                        val fragments =
-                            run.profile.wrap(
-                                run.profile.prepare(measuredLine, source, measurer, style),
-                                measurer,
-                                width,
-                            )
-                        // A caption joined onto a group's first unit cannot follow its text onto
-                        // later rows.
-                        if (
-                            fragments.size > 1 &&
-                                fragments.first().any { !it.phonetic.isNullOrBlank() } &&
-                                fragments.drop(1).all { row -> row.all { it.phonetic.isNullOrBlank() } }
-                        ) captionSplit = true
-                        for (fragment in fragments) {
-                            val units =
-                                fragment.map { text ->
-                                    PreparedTextUnit(
-                                        text,
-                                        if (showPhonetic)
-                                            text.phonetic
-                                                ?.takeIf { it.isNotBlank() }
-                                                ?.let {
-                                                    measurer.measure(
-                                                        it,
-                                                        animatedPhoneticStyle,
-                                                        softWrap = true,
-                                                        constraints =
-                                                            Constraints(
-                                                                maxWidth =
-                                                                    layoutWidth
-                                                                        .toInt()
-                                                                        .coerceAtLeast(1)
-                                                            ),
-                                                    )
-                                                }
-                                        else null,
-                                    )
-                                }
-                            if (units.isNotEmpty())
-                                add(PreparedGroup(units, accompaniment || !animate, run.profile))
-                        }
+    for (run in resolveProfiles(line.syllables, profiles, leadingWhitespace = rightAligned)) {
+        val groups = mutableListOf<PreparedGroup>()
+        val compactGroups = mutableListOf<PreparedGroup>()
+        for (source in run.groups) {
+            // Duet lines wrap at a narrower layout width, but a word that still fits the full
+            // width overflows it as its own row instead of being split.
+            val fragments =
+                run.profile.wrap(
+                    run.profile.prepare(measuredLine, source, measurer, style),
+                    measurer,
+                    width,
+                )
+            // A caption joined onto a group's first unit cannot follow its text onto later rows.
+            if (
+                fragments.size > 1 &&
+                    fragments.first().any { !it.phonetic.isNullOrBlank() } &&
+                    fragments.drop(1).all { row -> row.all { it.phonetic.isNullOrBlank() } }
+            ) captionSplit = true
+            for (fragment in fragments) {
+                val units =
+                    fragment.map { text ->
+                        PreparedTextUnit(
+                            text,
+                            if (showPhonetic)
+                                text.phonetic
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?.let {
+                                        measurer.measure(
+                                            it,
+                                            animatedPhoneticStyle,
+                                            softWrap = true,
+                                            constraints =
+                                                Constraints(
+                                                    maxWidth =
+                                                        layoutWidth.toInt().coerceAtLeast(1)
+                                                ),
+                                        )
+                                    }
+                            else null,
+                        )
                     }
-                },
-            )
+                if (units.isEmpty()) continue
+                groups.add(PreparedGroup(units, groupAccompaniment, run.profile))
+                compactGroups.add(
+                    PreparedGroup(
+                        units.map { PreparedTextUnit(it.text, null) },
+                        groupAccompaniment,
+                        run.profile,
+                    )
+                )
+            }
         }
+        runs.add(PreparedProfileRun(run.profile, groups))
+        compactRuns.add(PreparedProfileRun(run.profile, compactGroups))
+    }
     if (captionSplit && showPhonetic && line.phonetic.isNullOrBlank()) {
         // Such a line shows its pronunciation as one caption below all of its rows, which wraps.
         val caption = buildString {
@@ -278,9 +294,6 @@ private fun prepareLine(
             layoutWidth, fontScale,
         ).also { cache[line] = it }
     }
-    val phoneticSpaceWidth by lazy(LazyThreadSafetyMode.NONE) {
-        measurer.measure(" ", animatedPhoneticStyle, softWrap = false).size.width.toFloat()
-    }
     // A syllable split by script (2人 is 2 + 人) has its caption on the first group. The caption
     // spans the following parts, so it widens the whole syllable rather than the first part alone.
     fun sourceSyllable(unit: PreparedTextUnit) = measuredLine.sourceFor(unit.text.start, unit.text.end)?.source
@@ -294,7 +307,10 @@ private fun prepareLine(
             next.captionOwner = group
         }
     }
-    val atoms = buildList {
+    val phoneticSpaceWidth by lazy(LazyThreadSafetyMode.NONE) {
+        measurer.measure(" ", animatedPhoneticStyle, softWrap = false).size.width.toFloat()
+    }
+    fun atomsOf(runs: List<PreparedProfileRun>) = buildList {
         for (run in runs) for (group in run.groups) {
             val atom = PreparedAtom(run.profile, group, group.preparedSourceText())
             // End-aligned lines move spaces to the front of words; captions start at the word.
@@ -318,7 +334,117 @@ private fun prepareLine(
             )
         }
     }
+    val atoms = atomsOf(runs)
+    // A caption that fits inside its word reserves no width, so hiding pronunciation cannot move
+    // a unit or change a break; those lines keep the single geometry they always had.
+    val captionsReserveWidth =
+        runs.any { run -> run.groups.any { it.width > it.textWidth } } ||
+            atoms.any { it.phoneticGapBefore > 0f }
+    val compactAtoms = if (captionsReserveWidth) atomsOf(compactRuns) else emptyList()
+    val primary = layoutRows(
+        atoms, measuredLine, width, rightAligned, rtl, density, animate, sweepFadeWidth, layoutWidth,
+        localeTag,
+    )
+    val compactLayout =
+        if (compactAtoms.isEmpty()) null
+        else
+            layoutRows(
+                compactAtoms, measuredLine, width, rightAligned, rtl, density, animate,
+                sweepFadeWidth, layoutWidth, localeTag,
+            )
+    val unitCount = primary.xOf.size
+    val binding =
+        compactLayout?.let { compact ->
+            LineVariantBinding(
+                slide = FloatArray(unitCount) { compact.xOf[it] - primary.xOf[it] },
+                reflow = BooleanArray(unitCount) { compact.rowOf[it] != primary.rowOf[it] },
+            )
+        }
+    val nested =
+        (line as? KaraokeLine.MainKaraokeLine)?.accompanimentLines.orEmpty().map {
+            prepareLine(
+                it, profiles, measurer, normalStyle, accompanimentStyle, phoneticStyle,
+                translationStyle, width, density, showPhonetic, animate, cache, sweepWidths,
+                layoutWidth, fontScale,
+            )
+        }
+    val mainTextStart = line.syllables.minOfOrNull { it.start } ?: line.start
+    fun textStart(nestedLine: PreparedLine) =
+        nestedLine.source.syllables.minOfOrNull { it.start } ?: nestedLine.source.start
+    val orderedNested = nested.sortedBy { textStart(it) }
+    val before = orderedNested.filter { textStart(it) < mainTextStart }
+    val after = orderedNested.filter { textStart(it) >= mainTextStart }
+    val translationText = line.translation?.takeIf { it.isNotBlank() }
+    val wrappedTranslation =
+        translationText?.let {
+            wrapTextWithBalancedLineBreaks(it, animatedTranslationStyle, layoutWidth, measurer)
+        }
+    val linePhoneticText = line.phonetic?.takeIf { showPhonetic && it.isNotBlank() }
+    val wrappedPhonetic =
+        linePhoneticText?.let { phonetic ->
+            val translationRows = wrappedTranslation?.split(Regex("\\r\\n|\\r|\\n")).orEmpty()
+            val aligned = alignPhoneticLineBreaks(phonetic, translationRows)
+            wrapTextWithBalancedLineBreaks(aligned, animatedPhoneticStyle, layoutWidth, measurer)
+        }
+    fun captionLayout(text: String?, style: TextStyle) =
+        text?.let {
+            measurer.measure(
+                it,
+                style.copy(textAlign = if (rightAligned) TextAlign.Right else TextAlign.Left),
+                constraints = Constraints(maxWidth = layoutWidth.toInt().coerceAtLeast(1)),
+            )
+        }
+    val translationLayout = captionLayout(wrappedTranslation, animatedTranslationStyle)
+    val phoneticLayout = captionLayout(wrappedPhonetic, animatedPhoneticStyle)
+    val compactLine =
+        compactLayout?.let { compact ->
+            PreparedLine(
+                line,
+                compactRuns,
+                compact.rows,
+                width,
+                compact.height,
+                rightAligned,
+                before.map { it.compact ?: it },
+                after.map { it.compact ?: it },
+                translationLayout,
+                phoneticLayout,
+            )
+        }
+    return PreparedLine(
+            line,
+            runs,
+            primary.rows,
+            width,
+            primary.height,
+            rightAligned,
+            before,
+            after,
+            translationLayout,
+            phoneticLayout,
+            compactLine,
+            binding,
+        )
+        .also { cache[line] = it }
+}
+
+/** Assemble rows from atoms: breaks, row geometry, sweep arrays and per-unit positions. */
+private fun layoutRows(
+    atoms: List<PreparedAtom>,
+    measuredLine: MeasuredLyricsLine,
+    width: Float,
+    rightAligned: Boolean,
+    rtl: Boolean,
+    density: Float,
+    animate: Boolean,
+    sweepFadeWidth: Float,
+    layoutWidth: Float,
+    localeTag: String?,
+): PreparedRowLayout {
     val rows = mutableListOf<PreparedRow>()
+    val rowOf = IntArray(atoms.sumOf { it.group.units.size }) { -1 }
+    val xOf = FloatArray(rowOf.size)
+    var rowUnitStart = 0
     var rowRuns = mutableListOf<PreparedProfileRun>()
     var rowGroups = mutableListOf<PreparedGroup>()
     val rowGaps = mutableListOf<Float>()
@@ -337,6 +463,7 @@ private fun prepareLine(
             rowProfile = null
             return
         }
+        val rowIndex = rows.size
         var baseline = 0f
         var descent = 0f
         var phoneticTextHeight = 0f
@@ -353,10 +480,6 @@ private fun prepareLine(
         val phoneticHeight = phoneticTextHeight + phoneticGap
         val left = if (rightAligned) width - rowWidth else 0f
         var x = if (rtl) left + rowWidth else left
-        // Where each group sits in the same row without captions: no caption gaps or widths.
-        val tightRowWidth = rowRuns.sumOf { run -> run.groups.sumOf { it.textWidth.toDouble() } }.toFloat()
-        val tightLeft = if (rightAligned) width - tightRowWidth else 0f
-        var tightX = if (rtl) tightLeft + tightRowWidth else tightLeft
         val starts = mutableListOf<Int>()
         val ends = mutableListOf<Int>()
         val lefts = mutableListOf<Float>()
@@ -371,15 +494,13 @@ private fun prepareLine(
         var sweepEnd = Int.MIN_VALUE
         val windows = mutableListOf<RenderWindow>()
         var groupIndex = 0
+        var flat = 0
         for (run in rowRuns) for (group in run.groups) {
             val gap = rowGaps[groupIndex++]
             x += if (rtl) -gap else gap
             val groupLeft = if (rtl) x - group.width else x
             val groupRtl = group.preparedSourceText().isRtl(fallback = rtl)
             val textLeft = groupLeft + if (groupRtl) group.width - group.textWidth else 0f
-            val tightTextLeft = if (rtl) tightX - group.textWidth else tightX
-            tightX += if (rtl) -group.textWidth else group.textWidth
-            group.spacingShift = tightTextLeft - textLeft
             val unitEffects =
                 group.effects.scale || (group.effects.glow && !group.effects.glowAsGroup)
             val groupGlowEnd =
@@ -395,6 +516,9 @@ private fun prepareLine(
                         textLeft + unit.text.left - group.shapingLeft
                     else if (groupRtl) localX - unit.width else localX
                 unit.position = Offset(unitX, top + baseline - unit.text.baseline)
+                rowOf[rowUnitStart + flat] = rowIndex
+                xOf[rowUnitStart + flat] = unitX
+                flat++
                 unit.phoneticPosition =
                     Offset(
                         groupLeft +
@@ -544,8 +668,10 @@ private fun prepareLine(
                 captionSweepEnds = IntArray(captionOrder.size) { captionEnds[captionOrder[it]] },
                 captionSweepLeft = FloatArray(captionOrder.size) { captionLefts[captionOrder[it]] },
                 captionSweepRight = FloatArray(captionOrder.size) { captionRights[captionOrder[it]] },
+                unitStart = rowUnitStart,
             )
         )
+        rowUnitStart += flat
         previousPhoneticSpacing = if (hasPhonetics) wrappedRowSpacing else 0f
         top += phoneticHeight + baseline + descent + previousPhoneticSpacing
         rowRuns = mutableListOf()
@@ -580,108 +706,35 @@ private fun prepareLine(
             measuredLine.sourceFor(last.text.start, last.text.end)?.source === source
     }
     var segmentStart = 0
-    var rowsMatchTight = true
     for (index in atoms.indices) {
         if (index > segmentStart && atoms[index].group.units.first().text.breakBefore) {
-            rowsMatchTight = rowsMatchTight and appendBalancedRows(
+            appendBalancedRows(
                 atoms,
                 segmentStart,
                 index,
                 layoutWidth,
-                style.localeList?.firstOrNull()?.toLanguageTag(),
+                localeTag,
                 ::splitsCaptionedSyllable,
                 ::appendRows,
             )
             segmentStart = index
         }
     }
-    rowsMatchTight = rowsMatchTight and appendBalancedRows(
+    appendBalancedRows(
         atoms,
         segmentStart,
         atoms.size,
         layoutWidth,
-        style.localeList?.firstOrNull()?.toLanguageTag(),
+        localeTag,
         ::splitsCaptionedSyllable,
         ::appendRows,
     )
-    // Words can only slide to their caption-free places if those keep the same rows.
-    if (!rowsMatchTight) for (row in rows) for (run in row.runs) for (group in run.groups) group.spacingShift = 0f
-    val nested =
-        (line as? KaraokeLine.MainKaraokeLine)?.accompanimentLines.orEmpty().map {
-            prepareLine(
-                it,
-                profiles,
-                measurer,
-                normalStyle,
-                accompanimentStyle,
-                phoneticStyle,
-                translationStyle,
-                width,
-                density,
-                showPhonetic,
-                animate,
-                cache,
-                sweepWidths,
-                layoutWidth,
-                fontScale,
-            )
-        }
-    val mainTextStart = line.syllables.minOfOrNull { it.start } ?: line.start
-    fun textStart(nestedLine: PreparedLine) =
-        nestedLine.source.syllables.minOfOrNull { it.start } ?: nestedLine.source.start
-    val orderedNested = nested.sortedBy { textStart(it) }
-    val translationText = line.translation?.takeIf { it.isNotBlank() }
-    val wrappedTranslation =
-        translationText?.let {
-            wrapTextWithBalancedLineBreaks(
-                it,
-                animatedTranslationStyle,
-                layoutWidth,
-                measurer,
-            )
-        }
-    val linePhoneticText = line.phonetic?.takeIf { showPhonetic && it.isNotBlank() }
-    val wrappedPhonetic =
-        linePhoneticText?.let { phonetic ->
-            val translationRows =
-                wrappedTranslation?.split(Regex("\\r\\n|\\r|\\n")).orEmpty()
-            val aligned = alignPhoneticLineBreaks(phonetic, translationRows)
-            wrapTextWithBalancedLineBreaks(
-                aligned,
-                animatedPhoneticStyle,
-                layoutWidth,
-                measurer,
-            )
-        }
-    return PreparedLine(
-            line,
-            runs,
-            rows,
-            width,
-            (top - previousPhoneticSpacing).coerceAtLeast(0f),
-            rightAligned,
-            orderedNested.filter { textStart(it) < mainTextStart },
-            orderedNested.filter { textStart(it) >= mainTextStart },
-            wrappedTranslation?.let {
-                measurer.measure(
-                    it,
-                    animatedTranslationStyle.copy(
-                        textAlign = if (rightAligned) TextAlign.Right else TextAlign.Left
-                    ),
-                    constraints = Constraints(maxWidth = layoutWidth.toInt().coerceAtLeast(1)),
-                )
-            },
-            wrappedPhonetic?.let {
-                measurer.measure(
-                    it,
-                    animatedPhoneticStyle.copy(
-                        textAlign = if (rightAligned) TextAlign.Right else TextAlign.Left
-                    ),
-                    constraints = Constraints(maxWidth = layoutWidth.toInt().coerceAtLeast(1)),
-                )
-            },
-        )
-        .also { cache[line] = it }
+    return PreparedRowLayout(
+        rows,
+        rowOf,
+        xOf,
+        (top - previousPhoneticSpacing).coerceAtLeast(0f),
+    )
 }
 
 /** Add only the missing caption separation when either word is wider in pronunciation. */
@@ -769,8 +822,8 @@ private fun appendBalancedRows(
     localeTag: String?,
     keepTogether: (PreparedAtom, PreparedAtom) -> Boolean,
     appendRows: (Int, Int) -> Unit,
-): Boolean {
-    if (start >= end) return true
+) {
+    if (start >= end) return
     val text = buildString { for (index in start until end) append(atoms[index].sourceText) }
     val legalOffsets = lineBreakBoundaries(text, localeTag).toSet()
     val atomOffsets = IntArray(end - start + 1)
@@ -816,14 +869,7 @@ private fun appendBalancedRows(
             appendRows(rowStart, start + rowEnd)
             rowStart = start + rowEnd
         }
-        val tightWidths = FloatArray(end - start + 1)
-        for (index in start until end) {
-            tightWidths[index - start + 1] = tightWidths[index - start] + atoms[index].group.textWidth
-        }
-        return selected ==
-            balancedLineBreaks(end - start, candidates, maxWidth) { from, to ->
-                rowWidth(from, to, tightWidths[to] - tightWidths[from])
-            }
+        return
     }
 
     // A single indivisible drawable can exceed the viewport. Preserve it as an overflow row,
@@ -842,7 +888,6 @@ private fun appendBalancedRows(
         rowWidth += gap + group.width
     }
     appendRows(rowStart, end)
-    return false
 }
 
 private fun PreparedTextUnit.isBlank(): Boolean {

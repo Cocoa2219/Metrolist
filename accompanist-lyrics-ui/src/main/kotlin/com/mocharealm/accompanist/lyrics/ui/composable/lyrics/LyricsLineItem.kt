@@ -1,8 +1,6 @@
 // Modified by Metrolist: adds highlightVerticalPadding for the press highlight, and steps the focus blur radius.
 package com.mocharealm.accompanist.lyrics.ui.composable.lyrics
 
-import com.mocharealm.accompanist.lyrics.ui.internal.effects.lyricsVisualLayer
-
 import androidx.compose.animation.core.EaseInOut
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -15,24 +13,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.RenderEffect
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
-import com.mocharealm.gaze.capsule.ContinuousRoundedRectangle
+import com.mocharealm.accompanist.lyrics.ui.internal.effects.LyricsFocusBlurEffects
+import com.mocharealm.accompanist.lyrics.ui.internal.effects.lyricsVisualLayer
+import com.kyant.shapes.RoundedRectangle
 import kotlin.math.roundToInt
 
 private const val FocusBlurStep = 2
-
-private val FocusBlurEffects =
-    Array<RenderEffect?>(65) { index ->
-        if (index == 0) null else BlurEffect(index.toFloat(), index.toFloat(), TileMode.Clamp)
-    }
 
 @Composable
 fun LyricsLineItem(
@@ -90,7 +82,7 @@ fun LyricsLineItem(
                 val step =
                     if (radius < 0.5f) 0
                     else (radius / FocusBlurStep).roundToInt().coerceAtLeast(1) * FocusBlurStep
-                renderEffect = FocusBlurEffects[step.coerceIn(0, 64)]
+                renderEffect = LyricsFocusBlurEffects[step.coerceIn(0, 64)]
             }
     ) {
         // Clip the ripple, never the lyrics that can draw beyond their animated layout height.
@@ -103,7 +95,7 @@ fun LyricsLineItem(
                         val placeable = measurable.measure(constraints.offset(vertical = 2 * pad))
                         layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(0, -pad) }
                     }
-                    .clip(ContinuousRoundedRectangle(8.dp))
+                    .clip(RoundedRectangle(8.dp))
                     .combinedClickable(onClick = onLineClicked, onLongClick = onLinePressed)
             )
         content()

@@ -6,9 +6,6 @@ import androidx.compose.ui.graphics.Color
 import com.mocharealm.accompanist.lyrics.ui.preparation.PreparedLine
 import com.mocharealm.accompanist.lyrics.ui.preparation.PreparedLyrics
 import com.mocharealm.accompanist.lyrics.ui.internal.rendering.LyricsRenderResources
-import com.mocharealm.accompanist.lyrics.ui.internal.scene.LyricsLayoutRequest
-import com.mocharealm.accompanist.lyrics.ui.internal.scene.LyricsScene
-import com.mocharealm.accompanist.lyrics.ui.internal.scene.LyricsSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
@@ -47,8 +44,7 @@ internal fun rememberLyricsScene(
     val sceneState = remember(prepared, timeline) {
         mutableStateOf<LyricsScene?>(null)
     }
-    // Keep the complete previous color variant attached while its replacement is prepared.
-    LaunchedEffect(sceneState, color, request.density, request.direction) {
+    LaunchedEffect(sceneState, request.density, request.direction) {
         val resources = withContext(Dispatchers.Default) {
             LyricsRenderResources(prepared, color, request.density, request.direction)
         }
@@ -68,5 +64,6 @@ internal fun rememberLyricsScene(
     }
     val scene = sceneState.value ?: return published[0]
     published[0] = scene
+    SideEffect { scene.resources.updateColor(color) }
     return scene
 }

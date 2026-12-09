@@ -69,7 +69,6 @@ import com.mocharealm.accompanist.lyrics.ui.composable.lyrics.LyricsAnchor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -85,9 +84,6 @@ import kotlin.math.roundToInt
 private const val LAST_LINE_FALLBACK_MS = 5000
 private const val CLOCK_RESAMPLE_NANOS = 1_000_000_000L
 private const val CLOCK_HOLD_LIMIT_MS = 1000
-
-/** Long enough for Accompanist's caption reveal spring to settle. */
-private const val CAPTION_HIDE_MS = 1000L
 
 /**
  * Playback position for Accompanist, after its sample's PlaybackClock: the player is sampled on its
@@ -179,11 +175,11 @@ fun AccompanistLyricsView(
     // whole scene for every new SyncedLyrics, so those bursts are debounced into one rebuild.
     // Cleared translations stay in the scene and are only hidden, so turning them off animates the
     // rows away like romanization does instead of rebuilding the lyrics.
-    // Word captions widen their words even while hidden, so they leave the scene once hidden.
+    // Word captions stay in the scene once shown: hiding them switches each line to the layout
+    // Accompanist prepares without captions, so only the first time they are shown rebuilds.
     val phoneticsInScene = remember { MutableStateFlow(showPhonetic) }
     LaunchedEffect(showPhonetic) {
-        if (!showPhonetic) delay(CAPTION_HIDE_MS)
-        phoneticsInScene.value = showPhonetic
+        if (showPhonetic) phoneticsInScene.value = true
     }
     val content by remember(lines, respectAgentPositioning) {
         if (lines.isEmpty()) {
