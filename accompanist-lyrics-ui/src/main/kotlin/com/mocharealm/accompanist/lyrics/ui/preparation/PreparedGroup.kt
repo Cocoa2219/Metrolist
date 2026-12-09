@@ -1,5 +1,6 @@
 // Modified by Metrolist: adds captionInset, so captions start at the word rather than its leading space,
-// and caption credit, so a caption shared with the next groups of its syllable widens only the whole.
+// spacingShift, so words can slide to their caption-free positions, and caption credit, so a
+// caption shared with the next groups of its syllable widens only the whole.
 package com.mocharealm.accompanist.lyrics.ui.preparation
 
 import androidx.compose.ui.geometry.Offset
@@ -10,7 +11,7 @@ import com.mocharealm.accompanist.lyrics.ui.internal.effects.Swell
 class PreparedGroup
 internal constructor(
     val units: List<PreparedTextUnit>,
-    internal val accompaniment: Boolean,
+    accompaniment: Boolean,
     profile: LyricsProfile,
 ) {
     val sharedLayout =
@@ -28,6 +29,8 @@ internal constructor(
     val width: Float get() = maxOf(textWidth, phoneticWidth - captionCredit)
     /** How far captions start after the group's left edge, past its leading whitespace. */
     internal var captionInset = 0f
+    /** Horizontal move to where this group sits once captions are removed, when rows allow it. */
+    internal var spacingShift = 0f
     private val textUnits = units.map { it.text }
     val staticText = profile.combine(textUnits)
     internal val phoneticIndices = units.indices.filter { units[it].phonetic != null }.toIntArray()

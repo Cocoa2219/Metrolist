@@ -69,6 +69,7 @@ import com.mocharealm.accompanist.lyrics.ui.composable.lyrics.LyricsAnchor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -84,6 +85,9 @@ import kotlin.math.roundToInt
 private const val LAST_LINE_FALLBACK_MS = 5000
 private const val CLOCK_RESAMPLE_NANOS = 1_000_000_000L
 private const val CLOCK_HOLD_LIMIT_MS = 1000
+
+/** Long enough for Accompanist's caption reveal spring to settle. */
+private const val CAPTION_HIDE_MS = 1000L
 
 /**
  * Playback position for Accompanist, after its sample's PlaybackClock: the player is sampled on its
@@ -175,11 +179,11 @@ fun AccompanistLyricsView(
     // whole scene for every new SyncedLyrics, so those bursts are debounced into one rebuild.
     // Cleared translations stay in the scene and are only hidden, so turning them off animates the
     // rows away like romanization does instead of rebuilding the lyrics.
-    // Word captions stay in the scene once shown: hiding them switches each line to the layout
-    // Accompanist prepares without captions, so only the first time they are shown rebuilds.
+    // Word captions widen their words even while hidden, so they leave the scene once hidden.
     val phoneticsInScene = remember { MutableStateFlow(showPhonetic) }
     LaunchedEffect(showPhonetic) {
-        if (showPhonetic) phoneticsInScene.value = true
+        if (!showPhonetic) delay(CAPTION_HIDE_MS)
+        phoneticsInScene.value = showPhonetic
     }
     val content by remember(lines, respectAgentPositioning) {
         if (lines.isEmpty()) {
@@ -303,16 +307,20 @@ internal fun List<LyricsEntry>.toSyncedLyrics(
         val languageTag = romanized?.let { phoneticLanguageTag(entry.text, japaneseSong) }
         val phonetic = romanized.takeIf { languageTag == null }
         val alignment = if (respectAgentPositioning && entry.agent == "v2") KaraokeAlignment.End else KaraokeAlignment.Unspecified
-        // The source's own word romanization (TTML), under the same conditions as generated ones.
-        val sourceWordCaptions = wordCaptions && romanized != null
-        val syllables = entry.words?.takeIf { it.isNotEmpty() }?.flatMap { word ->
+        val wordSplits = entry.words.orEmpty().map { word ->
+            if (wordCaptions && languageTag != null) LyricsPhonetics.wordRanges(word.text, languageTag) else null
+        }
+        // The source's own word romanization (TTML), under the same conditions as generated ones. A
+        // source caption covers a whole phrase, so a line with phrases split into words is captioned
+        // word by word by the phonetics engine instead; a wrapped phrase would leave its caption behind.
+        val sourceWordCaptions = wordCaptions && romanized != null && wordSplits.all { it == null }
+        val syllables = entry.words?.takeIf { it.isNotEmpty() }?.withIndex()?.flatMap { (wordIndex, word) ->
             val wordStart = (word.startTime * 1000).toInt()
             val wordEnd = (word.endTime * 1000).toInt().coerceAtLeast(wordStart)
             val sourcePhonetic = word.phonetic.takeIf { sourceWordCaptions }
             // Pieces timed by phrase are split into words, so each caption stays with its word
             // when the phrase wraps instead of the line falling back to one caption below it.
-            val parts = if (wordCaptions && languageTag != null && sourcePhonetic == null)
-                LyricsPhonetics.wordRanges(word.text, languageTag) else null
+            val parts = wordSplits[wordIndex].takeIf { sourcePhonetic == null }
             if (parts == null) listOf(
                 KaraokeSyllable(
                     content = if (word.hasTrailingSpace) "${word.text} " else word.text,

@@ -1,4 +1,4 @@
-// Fork of com.mocharealm.accompanist:lyrics-ui 2.0.1 (Apache-2.0, see LICENSE), flattened from
+// Fork of com.mocharealm.accompanist:lyrics-ui 2.0.0-rc.2 (Apache-2.0, see LICENSE), flattened from
 // Kotlin Multiplatform to an Android-only library so Metrolist can change its rendering.
 plugins {
     id("com.android.library")
@@ -33,7 +33,6 @@ dependencies {
     implementation(libs.compose.ui)
     implementation(libs.compose.animation)
     implementation(libs.material3)
-    implementation(libs.kyant.shapes)
-    implementation(libs.androidx.tracing)
+    implementation(libs.gaze.capsule)
     api(libs.accompanist.lyrics.core)
 }

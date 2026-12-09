@@ -30,6 +30,4 @@ internal constructor(
     internal val captionSweepEnds: IntArray = IntArray(0),
     internal val captionSweepLeft: FloatArray = FloatArray(0),
     internal val captionSweepRight: FloatArray = FloatArray(0),
-    /** Index of this row's first unit in the line-wide order shared by both variants. */
-    val unitStart: Int = 0,
 )
