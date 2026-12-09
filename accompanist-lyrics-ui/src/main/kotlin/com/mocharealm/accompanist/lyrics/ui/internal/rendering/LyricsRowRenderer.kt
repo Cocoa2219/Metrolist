@@ -1,5 +1,5 @@
 // Modified by Metrolist: blends each unit between a line's two geometries, after Accompanist 2.0.1;
-// captions sweep on their own track.
+// captions sweep on their own track, and ruby is drawn above the text.
 package com.mocharealm.accompanist.lyrics.ui.internal.rendering
 
 import androidx.compose.ui.geometry.Offset
@@ -31,6 +31,9 @@ internal class UnitBlend(
     fun alpha(unit: Int): Float = if (binding.slides(unit)) 1f else revealAlpha(progress)
 
     fun scale(unit: Int): Float = if (binding.slides(unit)) 1f else revealScale(progress)
+
+    /** Ruby has no slide of its own, so each copy's ruby cross-fades with its geometry. */
+    fun rubyAlpha(): Float = revealAlpha(progress)
 
     fun dx(unit: Int): Float =
         if (alignedCopy && binding.slides(unit)) binding.slideOffset(unit, alignment) else 0f
@@ -182,6 +185,10 @@ internal fun DrawScope.drawPreparedRow(
                         }
                     }
                 }
+            }
+            if (drawOriginal && row.ruby.isNotEmpty()) {
+                val rubyColor = blend?.let { drawColor.copy(alpha = drawColor.alpha * it.rubyAlpha()) } ?: drawColor
+                for (ruby in row.ruby) translate(ruby.x, ruby.y) { drawText(ruby.layout, rubyColor) }
             }
             // Phonetics stay anchored below their source group. The row-level sweep mask below
             // still reveals them with playback progress, while text lift/scale effects do not.

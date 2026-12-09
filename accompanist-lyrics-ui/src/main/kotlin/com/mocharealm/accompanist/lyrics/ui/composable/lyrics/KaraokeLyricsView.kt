@@ -1,7 +1,8 @@
 // Modified by Metrolist: adds sungLineAlpha and onSceneShown, reads lines from the scene so a retained scene stays consistent,
-// and limits the focus blur to lines near the viewport with a capped radius.
+// limits the focus blur to lines near the viewport with a capped radius, and takes ruby readings.
 package com.mocharealm.accompanist.lyrics.ui.composable.lyrics
 
+import com.mocharealm.accompanist.lyrics.ui.preparation.LyricsRubyProvider
 import com.mocharealm.accompanist.lyrics.ui.internal.layout.lyricsAutoScroll
 import com.mocharealm.accompanist.lyrics.ui.internal.layout.settledHeight
 import com.mocharealm.accompanist.lyrics.ui.internal.rendering.PreparedLineText
@@ -96,6 +97,8 @@ fun KaraokeLyricsView(
     useBlurEffect: Boolean = true,
     showTranslation: Boolean = true,
     showPhonetic: Boolean = true,
+    /** Readings drawn above the text, such as furigana; changing it prepares the lyrics again. */
+    ruby: LyricsRubyProvider? = null,
     anchor: LyricsAnchor = LyricsAnchor.Fixed(64.dp),
     topFade: LyricsFade = LyricsFade.ToAnchor(16.dp),
     bottomFade: LyricsFade = LyricsFade.Fraction(0.5f),
@@ -132,7 +135,7 @@ fun KaraokeLyricsView(
         val scene = rememberLyricsScene(
             LyricsLayoutRequest(
                 lyrics, profiles, measurer, normalLineTextStyle, accompanimentLineTextStyle,
-                phoneticTextStyle, width, density, direction, translationTextStyle,
+                phoneticTextStyle, width, density, direction, translationTextStyle, ruby,
             ),
             textColor,
             timeProvider,

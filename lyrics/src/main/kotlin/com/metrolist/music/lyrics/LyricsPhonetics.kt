@@ -135,6 +135,66 @@ object LyricsPhonetics : PhoneticProvider {
     private fun TextRange.isShortKana(text: String) =
         end - start <= 2 && (start until end).all { text[it] in '\u3041'..'\u309F' }
 
+    /** Hiragana [reading] of the kanji in [start] until [end] of a line. */
+    data class Furigana(val start: Int, val end: Int, val reading: String)
+
+    private val furiganaCache = object : LinkedHashMap<String, List<Furigana>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Furigana>>) = size > 512
+    }
+
+    /**
+     * Readings of each kanji run in Japanese [text]. Kana inside a word is matched against its reading,
+     * so \u6C17\u3065\u3044\u305F reads \u304D over \u6C17 alone; a word whose kana cannot be matched is read as a whole.
+     */
+    fun furigana(text: String): List<Furigana> {
+        if (text.none(::isKanji)) return emptyList()
+        synchronized(furiganaCache) { furiganaCache[text] }?.let { return it }
+        val parsed = engine.parse(text, ParseOptions(hints = listOf(LanguageHint(TextRange(0, text.length), JAPANESE))))
+        val result = buildList {
+            for (span in parsed.spans) for (unit in span.selected?.pronunciation?.units.orEmpty()) {
+                val range = unit.sourceRange ?: continue
+                val reading = unit.value.toHiragana()
+                if ((range.start until range.end).none { isKanji(text[it]) } || reading.any(::isKanji)) continue
+                addAll(alignReading(text, range.start, range.end, reading))
+            }
+        }
+        synchronized(furiganaCache) { furiganaCache[text] = result }
+        return result
+    }
+
+    private fun isKanji(char: Char) =
+        char in '\u4E00'..'\u9FFF' || char in '\u3400'..'\u4DBF' || char in '\uF900'..'\uFAFF' || char == '\u3005' || char == '\u30F6'
+
+    private fun String.toHiragana() = map { if (it in '\u30A1'..'\u30F6') it - 0x60 else it }.joinToString("")
+
+    /** Splits [reading] of text[start, end) at its kana, leaving one reading per kanji run. */
+    private fun alignReading(text: String, start: Int, end: Int, reading: String): List<Furigana> {
+        val runs = mutableListOf<IntRange>()
+        var index = start
+        while (index < end) {
+            val kanji = isKanji(text[index])
+            val from = index
+            while (index < end && isKanji(text[index]) == kanji) index++
+            runs += from until index
+        }
+        val pattern = runs.joinToString("", "^", "$") { run ->
+            if (isKanji(text[run.first])) "(.+?)" else Regex.escape(text.substring(run.first, run.last + 1).toHiragana())
+        }
+        val match = Regex(pattern).find(reading)
+        if (match == null) {
+            // Unmatched kana (a reading the dictionary spells differently) leaves the word read as a whole.
+            val first = (start until end).first { isKanji(text[it]) }
+            val last = (start until end).last { isKanji(text[it]) }
+            val prefix = text.substring(start, first).toHiragana()
+            val suffix = text.substring(last + 1, end).toHiragana()
+            val core = reading.removePrefix(prefix).removeSuffix(suffix).ifEmpty { return emptyList() }
+            return listOf(Furigana(first, last + 1, core))
+        }
+        return runs.filter { isKanji(text[it.first]) }.mapIndexed { group, run ->
+            Furigana(run.first, run.last + 1, match.groupValues[group + 1])
+        }
+    }
+
     override val phoneticLevel = PhoneticLevel.LINE
 
     override fun getPhonetic(string: String): String = getPhonetic(string, null)

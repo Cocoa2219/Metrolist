@@ -5,6 +5,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import com.mocharealm.accompanist.lyrics.core.model.SyncedLyrics
+import com.mocharealm.accompanist.lyrics.ui.preparation.LyricsRubyProvider
 import com.mocharealm.accompanist.lyrics.ui.preparation.prepareLyrics
 import com.mocharealm.accompanist.lyrics.ui.profile.LyricsProfile
 
@@ -20,10 +21,11 @@ internal data class LyricsLayoutRequest(
     val density: Density,
     val direction: LayoutDirection,
     val translationStyle: TextStyle,
+    val ruby: LyricsRubyProvider? = null,
 ) {
     fun prepare() = prepareLyrics(
         lyrics, profiles, measurer, normalStyle, accompanimentStyle, phoneticStyle,
         width, density.density, true, fontScale = density.fontScale,
-        translationStyle = translationStyle,
+        translationStyle = translationStyle, ruby = ruby,
     )
 }

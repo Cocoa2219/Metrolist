@@ -27,6 +27,7 @@ fun prepareLyrics(
     showPhonetic: Boolean,
     fontScale: Float = 1f,
     translationStyle: TextStyle,
+    ruby: LyricsRubyProvider? = null,
 ): PreparedLyrics =
     prepareLyricsInternal(
         lyrics,
@@ -40,6 +41,7 @@ fun prepareLyrics(
         showPhonetic,
         fontScale,
         translationStyle,
+        ruby,
     )
 
 /** Prepare one line for callers that own a line cache. */
@@ -56,6 +58,7 @@ fun prepareLyricsLine(
     animate: Boolean = true,
     fontScale: Float = 1f,
     translationStyle: TextStyle,
+    ruby: LyricsRubyProvider? = null,
 ): PreparedLine =
     prepareLyricsLineInternal(
         line,
@@ -70,4 +73,5 @@ fun prepareLyricsLine(
         animate,
         fontScale,
         translationStyle,
+        ruby,
     )

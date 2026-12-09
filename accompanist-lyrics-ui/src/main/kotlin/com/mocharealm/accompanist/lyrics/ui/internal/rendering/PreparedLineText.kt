@@ -1,6 +1,6 @@
 // Modified by Metrolist: draws the line romanization above the translation, the translation at
 // TranslationAlpha, and switches each line between its geometries with and without word captions
-// the way Accompanist 2.0.1 does.
+// the way Accompanist 2.0.1 does, leaving each row the room its ruby needs above it.
 package com.mocharealm.accompanist.lyrics.ui.internal.rendering
 
 import androidx.compose.animation.core.animateFloatAsState
@@ -23,6 +23,7 @@ import com.mocharealm.accompanist.lyrics.ui.internal.effects.LyricsRevealProgres
 import com.mocharealm.accompanist.lyrics.ui.internal.effects.rememberLineVariantTransition
 import com.mocharealm.accompanist.lyrics.ui.preparation.LineVariantBinding
 import com.mocharealm.accompanist.lyrics.ui.preparation.PreparedRow
+import kotlin.math.roundToInt
 import com.mocharealm.accompanist.lyrics.ui.internal.effects.LyricsReveal
 import com.mocharealm.accompanist.lyrics.ui.internal.effects.LyricsRevealSpring
 import com.mocharealm.accompanist.lyrics.ui.internal.diagnostics.traceLyrics
@@ -124,6 +125,14 @@ internal fun PreparedLineText(
                     val compactLayers = compactRaster?.rows?.getOrNull(band)
                     val followingRow = alignedRows.getOrNull(band + 1)
                     val followingGap = followingRow?.phoneticSpacingBefore ?: 0f
+                    RubySpacer(
+                        when {
+                            compact == null ->
+                                if (showPhonetic) alignedRow?.rubySpacingBefore else alignedRow?.rubySpacingBeforeBare
+                            targetAligned -> alignedRow?.rubySpacingBefore
+                            else -> compactRow?.rubySpacingBefore
+                        } ?: 0f
+                    )
                     when {
                         // No compact geometry: captions own no width, so only they collapse.
                         compact == null && alignedRow != null -> {
@@ -258,6 +267,18 @@ private class BandRenderEnv(
     /** 1 exposes the aligned geometry, 0 the compact one. */
     val alignedness: () -> Float,
 )
+
+/** Room above a band for ruby that would otherwise overlap the band or captions above it. */
+@Composable
+private fun RubySpacer(target: Float) {
+    val height = animateFloatAsState(target, LyricsRevealSpring, label = "rubySpacing")
+    if (target <= 0f && height.value <= 0f) return
+    Spacer(
+        Modifier.layout { _, constraints ->
+            layout(constraints.minWidth, constraints.constrainHeight(height.value.roundToInt().coerceAtLeast(0))) {}
+        }
+    )
+}
 
 /** One band's text layer; blended bands paint both geometries inside the same box. */
 @Composable

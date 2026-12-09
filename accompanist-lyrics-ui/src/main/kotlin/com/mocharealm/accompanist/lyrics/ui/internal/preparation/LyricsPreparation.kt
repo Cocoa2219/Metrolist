@@ -2,7 +2,8 @@
 // end-aligned words after their leading space, moves a caption that would be split across
 // wrapped rows to a line caption, times each caption by the source syllables it reads, splits
 // words only when wider than the full width, never breaks rows inside a captioned syllable, and
-// lets a caption span every part of its syllable.
+// lets a caption span every part of its syllable. Draws ruby above the text, growing a row only by
+// as much as its ruby would otherwise overlap the row above.
 package com.mocharealm.accompanist.lyrics.ui.internal.preparation
 
 import com.mocharealm.accompanist.lyrics.ui.internal.text.*
@@ -11,12 +12,15 @@ import com.mocharealm.accompanist.lyrics.ui.preparation.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextMotion
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.isSpecified
 import com.mocharealm.accompanist.lyrics.core.model.SyncedLyrics
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeAlignment
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeLine
@@ -34,6 +38,25 @@ private data class PreparedAtom(
     val sourceText: String,
     val phoneticGapBefore: Float = 0f,
 )
+
+private const val RubyScale = 0.42f
+private const val RubyGap = 2f
+/** How far, in dp, a first row's ruby may rise into the line's vertical padding. */
+private const val FirstRowRubyAllowance = 6f
+
+/** Measured ruby of one line, with where each unit's layout text starts in the line. */
+private class RubyLayout(
+    val spans: List<Pair<LyricsRuby, TextLayoutResult>>,
+    val unitOffsets: Map<PreparedTextUnit, Int>,
+    val fontPx: Float,
+    val rubyPx: Float,
+) {
+    fun lineRange(unit: PreparedTextUnit): IntRange? {
+        val offset = unitOffsets[unit] ?: return null
+        val range = unit.text.sourceRange ?: return null
+        return offset + range.min until offset + range.max
+    }
+}
 
 /** Row assembly products, including the per-unit row index and x used to blend both variants. */
 private class PreparedRowLayout(
@@ -59,6 +82,7 @@ internal fun prepareLyricsInternal(
     showPhonetic: Boolean,
     fontScale: Float = 1f,
     translationStyle: TextStyle,
+    ruby: LyricsRubyProvider? = null,
 ): PreparedLyrics {
     val cache = mutableMapOf<KaraokeLine, PreparedLine>()
     val sweepWidths = mutableMapOf<TextStyle, Float>()
@@ -93,6 +117,7 @@ internal fun prepareLyricsInternal(
                         sweepWidths,
                         layoutWidth,
                         fontScale,
+                        ruby,
                     )
                 is SyncedLine ->
                     prepareLine(
@@ -119,6 +144,7 @@ internal fun prepareLyricsInternal(
                         sweepWidths,
                         layoutWidth,
                         fontScale,
+                        ruby,
                     )
                 else -> null
             }
@@ -140,6 +166,7 @@ internal fun prepareLyricsLineInternal(
     animate: Boolean = true,
     fontScale: Float = 1f,
     translationStyle: TextStyle,
+    ruby: LyricsRubyProvider? = null,
 ): PreparedLine =
     prepareLine(
         line,
@@ -156,6 +183,7 @@ internal fun prepareLyricsLineInternal(
         mutableMapOf(),
         mutableMapOf(),
         fontScale = fontScale,
+        ruby = ruby,
     )
 
 private fun prepareLine(
@@ -174,6 +202,7 @@ private fun prepareLine(
     sweepWidths: MutableMap<TextStyle, Float>,
     layoutWidth: Float = width,
     fontScale: Float = 1f,
+    ruby: LyricsRubyProvider? = null,
 ): PreparedLine {
     cache[line]?.let {
         return it
@@ -219,10 +248,17 @@ private fun prepareLine(
     val runs = mutableListOf<PreparedProfileRun>()
     val compactRuns = mutableListOf<PreparedProfileRun>()
     var captionSplit = false
+    val lineText = measuredLine.layout.layoutInput.text.text
+    // Where each unit's layout text starts in the line, so ruby can find the units it reads.
+    val unitOffsets = java.util.IdentityHashMap<PreparedTextUnit, Int>()
+    var sourceOffset = 0
     for (run in resolveProfiles(line.syllables, profiles, leadingWhitespace = rightAligned)) {
         val groups = mutableListOf<PreparedGroup>()
         val compactGroups = mutableListOf<PreparedGroup>()
         for (source in run.groups) {
+            val sourceText = source.joinToString("") { it.content }
+            val groupOffset = sourceOffset.takeIf { lineText.startsWith(sourceText, it) }
+            sourceOffset += sourceText.length
             // Duet lines wrap at a narrower layout width, but a word that still fits the full
             // width overflows it as its own row instead of being split.
             val fragments =
@@ -261,14 +297,14 @@ private fun prepareLine(
                         )
                     }
                 if (units.isEmpty()) continue
+                val compactUnits = units.map { PreparedTextUnit(it.text, null) }
+                if (groupOffset != null) for (index in units.indices) {
+                    if (units[index].text.layout.layoutInput.text.text != sourceText) continue
+                    unitOffsets[units[index]] = groupOffset
+                    unitOffsets[compactUnits[index]] = groupOffset
+                }
                 groups.add(PreparedGroup(units, groupAccompaniment, run.profile))
-                compactGroups.add(
-                    PreparedGroup(
-                        units.map { PreparedTextUnit(it.text, null) },
-                        groupAccompaniment,
-                        run.profile,
-                    )
-                )
+                compactGroups.add(PreparedGroup(compactUnits, groupAccompaniment, run.profile))
             }
         }
         runs.add(PreparedProfileRun(run.profile, groups))
@@ -291,7 +327,7 @@ private fun prepareLine(
         return prepareLine(
             captioned, profiles, measurer, normalStyle, accompanimentStyle, phoneticStyle,
             translationStyle, width, density, showPhonetic, animate, cache, sweepWidths,
-            layoutWidth, fontScale,
+            layoutWidth, fontScale, ruby,
         ).also { cache[line] = it }
     }
     // A syllable split by script (2人 is 2 + 人) has its caption on the first group. The caption
@@ -341,16 +377,35 @@ private fun prepareLine(
         runs.any { run -> run.groups.any { it.width > it.textWidth } } ||
             atoms.any { it.phoneticGapBefore > 0f }
     val compactAtoms = if (captionsReserveWidth) atomsOf(compactRuns) else emptyList()
+    val rubyLayout = ruby?.ruby(line)?.takeIf { it.isNotEmpty() }?.let { spans ->
+        val rubyStyle = style.copy(
+            fontSize = if (style.fontSize.isSpecified) style.fontSize * RubyScale else phoneticStyle.fontSize,
+            lineHeight = TextUnit.Unspecified,
+            lineHeightStyle = null,
+        )
+        fun TextLayoutResult.fontPx(fallback: Float) =
+            layoutInput.style.fontSize.takeIf { it.isSpecified }?.let { with(layoutInput.density) { it.toPx() } }
+                ?: fallback
+        val measured = spans.filter { it.text.isNotBlank() && it.start < it.end && it.end <= lineText.length }
+            .map { it to measurer.measure(it.text, rubyStyle, softWrap = false) }
+        if (measured.isEmpty()) null
+        else RubyLayout(
+            measured,
+            unitOffsets,
+            measuredLine.layout.fontPx(measuredLine.layout.firstBaseline),
+            measured.first().second.fontPx(measured.first().second.firstBaseline),
+        )
+    }
     val primary = layoutRows(
         atoms, measuredLine, width, rightAligned, rtl, density, animate, sweepFadeWidth, layoutWidth,
-        localeTag,
+        localeTag, rubyLayout,
     )
     val compactLayout =
         if (compactAtoms.isEmpty()) null
         else
             layoutRows(
                 compactAtoms, measuredLine, width, rightAligned, rtl, density, animate,
-                sweepFadeWidth, layoutWidth, localeTag,
+                sweepFadeWidth, layoutWidth, localeTag, rubyLayout,
             )
     val unitCount = primary.xOf.size
     val binding =
@@ -365,7 +420,7 @@ private fun prepareLine(
             prepareLine(
                 it, profiles, measurer, normalStyle, accompanimentStyle, phoneticStyle,
                 translationStyle, width, density, showPhonetic, animate, cache, sweepWidths,
-                layoutWidth, fontScale,
+                layoutWidth, fontScale, ruby,
             )
         }
     val mainTextStart = line.syllables.minOfOrNull { it.start } ?: line.start
@@ -440,6 +495,7 @@ private fun layoutRows(
     sweepFadeWidth: Float,
     layoutWidth: Float,
     localeTag: String?,
+    rubyLayout: RubyLayout? = null,
 ): PreparedRowLayout {
     val rows = mutableListOf<PreparedRow>()
     val rowOf = IntArray(atoms.sumOf { it.group.units.size }) { -1 }
@@ -453,6 +509,8 @@ private fun layoutRows(
     var top = 0f
     val wrappedRowSpacing = 8f * density
     var previousPhoneticSpacing = 0f
+    var previousRow: PreparedRow? = null
+    var previousBaseline = 0f
     fun flushRun() {
         if (rowGroups.isNotEmpty()) rowRuns.add(PreparedProfileRun(rowProfile!!, rowGroups))
         rowGroups = mutableListOf()
@@ -478,6 +536,41 @@ private fun layoutRows(
         }
         val phoneticGap = if (hasPhonetics) 4f * density else 0f
         val phoneticHeight = phoneticTextHeight + phoneticGap
+        // Ruby belongs to the row holding its first character.
+        val rowRuby = rubyLayout?.let { layout ->
+            layout.spans.indices.filter { index ->
+                val start = layout.spans[index].first.start
+                rowRuns.any { run -> run.groups.any { group -> group.units.any { unit ->
+                    layout.lineRange(unit)?.let { start >= it.first && start < it.last + 1 } == true
+                } } }
+            }
+        }.orEmpty()
+        var rubySpacing = 0f
+        var rubySpacingBare = 0f
+        var rubyBaseline = 0f
+        if (rubyLayout != null && rowRuby.isNotEmpty()) {
+            val fontPx = rubyLayout.fontPx
+            val rubyPx = rubyLayout.rubyPx
+            // Glyph ink is estimated from the em box: CJK glyphs rise about 0.88em above the
+            // baseline and kana descend about 0.12em below it.
+            rubyBaseline = baseline - 0.88f * fontPx - RubyGap * density - 0.12f * rubyPx
+            val inkTop = rubyBaseline - 0.88f * rubyPx
+            val previous = previousRow
+            if (previous == null) {
+                // The first row reads into the line's own padding before it needs more room.
+                rubySpacing = (-inkTop - FirstRowRubyAllowance * density).coerceAtLeast(0f)
+                rubySpacingBare = rubySpacing
+            } else {
+                val textBottom = previous.top + previousBaseline + 0.2f * fontPx
+                val captionBottom =
+                    if (previous.phoneticHeight > 0f) previous.top + previous.height else textBottom
+                fun spacing(obstacle: Float, rowTop: Float) =
+                    (obstacle + RubyGap * density - inkTop - rowTop).coerceAtLeast(0f)
+                rubySpacing = spacing(captionBottom, top)
+                rubySpacingBare = spacing(textBottom, previous.top + previous.height - previous.phoneticHeight)
+            }
+            top += rubySpacing
+        }
         val left = if (rightAligned) width - rowWidth else 0f
         var x = if (rtl) left + rowWidth else left
         val starts = mutableListOf<Int>()
@@ -638,6 +731,30 @@ private fun layoutRows(
                     RenderWindow(previous.start, maxOf(previous.end, window.end))
             else mergedWindows.add(window)
         }
+        val rubies = rubyLayout?.let { layout ->
+            rowRuby.mapNotNull { index ->
+                val (span, text) = layout.spans[index]
+                var left = Float.POSITIVE_INFINITY
+                var right = Float.NEGATIVE_INFINITY
+                for (run in rowRuns) for (group in run.groups) for (unit in group.units) {
+                    val range = layout.lineRange(unit) ?: continue
+                    val offset = layout.unitOffsets[unit] ?: continue
+                    val from = maxOf(span.start, range.first)
+                    val to = minOf(span.end, range.last + 1)
+                    if (from >= to) continue
+                    fun x(at: Int) = unit.position.x - unit.text.left +
+                        unit.text.layout.getHorizontalPosition(at - offset, usePrimaryDirection = true)
+                    left = minOf(left, x(from), x(to))
+                    right = maxOf(right, x(from), x(to))
+                }
+                if (left > right) null
+                else PreparedRuby(
+                    text,
+                    (left + right - text.size.width) / 2f,
+                    top + rubyBaseline - text.firstBaseline,
+                )
+            }
+        }.orEmpty()
         val padding = maxOf(32f * density, rowWidth * 0.15f)
         rows.add(
             PreparedRow(
@@ -669,8 +786,13 @@ private fun layoutRows(
                 captionSweepLeft = FloatArray(captionOrder.size) { captionLefts[captionOrder[it]] },
                 captionSweepRight = FloatArray(captionOrder.size) { captionRights[captionOrder[it]] },
                 unitStart = rowUnitStart,
+                ruby = rubies,
+                rubySpacingBefore = rubySpacing,
+                rubySpacingBeforeBare = rubySpacingBare,
             )
         )
+        previousRow = rows.last()
+        previousBaseline = baseline
         rowUnitStart += flat
         previousPhoneticSpacing = if (hasPhonetics) wrappedRowSpacing else 0f
         top += phoneticHeight + baseline + descent + previousPhoneticSpacing

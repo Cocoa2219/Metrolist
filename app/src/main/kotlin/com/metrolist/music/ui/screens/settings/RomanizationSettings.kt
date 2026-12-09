@@ -37,6 +37,7 @@ import com.metrolist.music.LocalPlayerAwareWindowInsets
 import com.metrolist.music.R
 import com.metrolist.music.constants.ChineseReading
 import com.metrolist.music.constants.ChineseReadingKey
+import com.metrolist.music.constants.LyricsFuriganaKey
 import com.metrolist.music.constants.LyricsRomanizeAsMainKey
 import com.metrolist.music.constants.LyricsRomanizeCyrillicByLineKey
 import com.metrolist.music.constants.LyricsRomanizeList
@@ -96,6 +97,8 @@ fun RomanizationSettings(
         LyricsRomanizeAsMainKey,
         defaultValue = false
     )
+
+    val (lyricsFurigana, onLyricsFuriganaChange) = rememberPreference(LyricsFuriganaKey, defaultValue = true)
 
     val (lyricsRomanizeCyrillicByLine, onLyricsRomanizeCyrillicByLineChange) = rememberPreference(
         LyricsRomanizeCyrillicByLineKey,
@@ -157,6 +160,26 @@ fun RomanizationSettings(
                         )
                     },
                     icon = painterResource(R.drawable.queue_music)
+                ),
+                Material3SettingsItem(
+                    title = { Text(stringResource(R.string.lyrics_furigana)) },
+                    description = { Text(stringResource(R.string.lyrics_furigana_desc)) },
+                    trailingContent = {
+                        Switch(
+                            checked = lyricsFurigana,
+                            onCheckedChange = onLyricsFuriganaChange,
+                            thumbContent = {
+                                Icon(
+                                    painter = painterResource(
+                                        id = if (lyricsFurigana) R.drawable.check else R.drawable.close
+                                    ),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(SwitchDefaults.IconSize),
+                                )
+                            }
+                        )
+                    },
+                    icon = painterResource(R.drawable.language_korean_latin)
                 ),
                 Material3SettingsItem(
                     title = { Text(stringResource(R.string.line_by_line_option_title)) },

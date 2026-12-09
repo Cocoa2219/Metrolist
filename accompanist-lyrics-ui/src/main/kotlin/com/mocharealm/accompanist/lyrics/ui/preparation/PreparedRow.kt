@@ -1,4 +1,4 @@
-// Modified by Metrolist: captions sweep along their own width.
+// Modified by Metrolist: captions sweep along their own width, and rows carry ruby.
 package com.mocharealm.accompanist.lyrics.ui.preparation
 
 import androidx.compose.ui.geometry.Rect
@@ -32,4 +32,10 @@ internal constructor(
     internal val captionSweepRight: FloatArray = FloatArray(0),
     /** Index of this row's first unit in the line-wide order shared by both variants. */
     val unitStart: Int = 0,
+    /** Readings drawn above this row's text, in line coordinates. */
+    val ruby: List<PreparedRuby> = emptyList(),
+    /** Room added above this row so its ruby clears the row above and its captions. */
+    val rubySpacingBefore: Float = 0f,
+    /** The same room when the row above shows no captions. */
+    val rubySpacingBeforeBare: Float = 0f,
 )

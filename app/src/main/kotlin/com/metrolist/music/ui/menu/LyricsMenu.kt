@@ -89,6 +89,7 @@ import com.metrolist.music.ui.component.NewAction
 import com.metrolist.music.ui.component.NewActionGrid
 import com.metrolist.music.ui.component.TextFieldDialog
 import com.metrolist.music.viewmodels.LyricsMenuViewModel
+import com.metrolist.music.constants.LyricsFuriganaKey
 import com.metrolist.music.constants.OpenRouterApiKey
 import com.metrolist.music.constants.DeeplApiKey
 import com.metrolist.music.constants.AiProviderKey
@@ -465,6 +466,7 @@ fun LyricsMenu(
     var isChecked by remember { mutableStateOf(songProvider()?.romanizeLyrics ?: true) }
 
     var lyricsOffset by rememberSaveable { mutableIntStateOf(songProvider()?.lyricsOffset ?: 0) }
+    val (furigana, onFuriganaChange) = rememberPreference(LyricsFuriganaKey, defaultValue = true)
 
     // Sync isChecked with song changes
     LaunchedEffect(songProvider()) {
@@ -767,6 +769,39 @@ fun LyricsMenu(
                                         Icon(
                                             painter = painterResource(
                                                 id = if (isChecked) R.drawable.check else R.drawable.close
+                                            ),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(SwitchDefaults.IconSize)
+                                        )
+                                    },
+                                    colors = SwitchDefaults.colors(
+                                        uncheckedThumbColor = MaterialTheme.colorScheme.primaryContainer,
+                                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                        checkedTrackColor = MaterialTheme.colorScheme.primary
+                                    )
+                                )
+                            }
+                        )
+                    )
+
+                    add(
+                        Material3MenuItemData(
+                            title = { Text(text = stringResource(R.string.lyrics_furigana)) },
+                            icon = {
+                                Icon(
+                                    painter = painterResource(R.drawable.language_korean_latin),
+                                    contentDescription = null,
+                                )
+                            },
+                            onClick = { onFuriganaChange(!furigana) },
+                            trailingContent = {
+                                Switch(
+                                    checked = furigana,
+                                    onCheckedChange = onFuriganaChange,
+                                    thumbContent = {
+                                        Icon(
+                                            painter = painterResource(
+                                                id = if (furigana) R.drawable.check else R.drawable.close
                                             ),
                                             contentDescription = null,
                                             modifier = Modifier.size(SwitchDefaults.IconSize)

@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import com.metrolist.music.constants.LyricsFuriganaKey
 import com.metrolist.music.constants.AccompanistAdditiveBlendKey
 import com.metrolist.music.constants.AccompanistAutoResumeDefault
 import com.metrolist.music.constants.AccompanistAutoResumeKey
@@ -52,6 +53,8 @@ import com.metrolist.music.constants.AccompanistSungLineOpacityKey
 import com.metrolist.music.lyrics.LyricsEntry
 import com.metrolist.music.lyrics.LyricsPhonetics
 import com.metrolist.music.utils.dataStore
+import com.mocharealm.accompanist.lyrics.ui.preparation.LyricsRuby
+import com.mocharealm.accompanist.lyrics.ui.preparation.LyricsRubyProvider
 import com.mocharealm.accompanist.lyrics.core.model.ISyncedLine
 import com.mocharealm.accompanist.lyrics.core.model.SyncedLyrics
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeAlignment
@@ -224,6 +227,8 @@ fun AccompanistLyricsView(
         )
     }
 
+    val japaneseSong = remember(lines) { lines.any { entry -> entry.text.any(::isKana) } }
+
     // New translations arrive with their scene already shown, as if the lyrics came with them.
     val (lyrics, hasTranslation) = content ?: return
     val s = settings ?: return
@@ -238,6 +243,7 @@ fun AccompanistLyricsView(
         breathingDotsDefaults = remember(textColor) { KaraokeBreathingDotsDefaults(breathingDotsColor = textColor) },
         blendMode = if (additiveBlend && s.additiveBlend) BlendMode.Plus else BlendMode.SrcOver,
         showPhonetic = showPhonetic,
+        ruby = FuriganaRuby.takeIf { japaneseSong && s.furigana },
         showTranslation = hasTranslation,
         normalLineTextStyle = normalLineTextStyle,
         useBlurEffect = s.blur,
@@ -263,6 +269,7 @@ private data class AccompanistViewSettings(
     val focusPosition: Float,
     val scrollDuration: Float,
     val autoResume: Float,
+    val furigana: Boolean,
 ) {
     constructor(prefs: Preferences) : this(
         fontSize = prefs[AccompanistFontSizeKey] ?: AccompanistFontSizeDefault,
@@ -275,7 +282,13 @@ private data class AccompanistViewSettings(
         focusPosition = prefs[AccompanistFocusPositionKey] ?: AccompanistFocusPositionDefault,
         scrollDuration = prefs[AccompanistScrollDurationKey] ?: AccompanistScrollDurationDefault,
         autoResume = prefs[AccompanistAutoResumeKey] ?: AccompanistAutoResumeDefault,
+        furigana = prefs[LyricsFuriganaKey] ?: true,
     )
+}
+
+private val FuriganaRuby = LyricsRubyProvider { line ->
+    LyricsPhonetics.furigana(line.syllables.joinToString("") { it.content })
+        .map { LyricsRuby(it.start, it.end, it.reading) }
 }
 
 /**
