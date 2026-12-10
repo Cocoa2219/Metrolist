@@ -1,6 +1,6 @@
 package com.metrolist.extraction
 
-import android.content.Context
+import co.touchlab.kermit.Logger
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.Thumbnail
 import com.metrolist.innertube.models.Thumbnails
@@ -22,7 +22,11 @@ import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import timber.log.Timber
+import com.metrolist.music.core.PlatformContext
+import com.metrolist.music.core.currentTimeMillis
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
+import kotlin.concurrent.Volatile
 import kotlin.time.Clock
 
 /** The sole stream extraction entry point for the phone and watch apps. */
@@ -32,7 +36,7 @@ object InnerTubeXPlayer {
     private const val DEFAULT_STREAM_TTL_SECONDS = 5 * 60
 
     @Volatile
-    private var applicationContext: Context? = null
+    private var applicationContext: PlatformContext? = null
 
     @Volatile
     private var tokenProvider: TokenProvider? = null
@@ -41,15 +45,15 @@ object InnerTubeXPlayer {
     private var currentBundle: ExtractionBundle? = null
 
     private val bundleMutex = Mutex()
-    private val streamClientFailures = java.util.concurrent.ConcurrentHashMap<String, FailedStreamClients>()
+    private val lock = SynchronizedObject()
+    private val streamClientFailures = mutableMapOf<String, FailedStreamClients>()
 
     /** [tokenProvider] supplies PoTokens; the watch passes one with no providers since it has no WebView. */
-    @Synchronized
     fun initialize(
-        context: Context,
+        context: PlatformContext,
         tokenProvider: TokenProvider,
-    ) {
-        if (applicationContext == null) applicationContext = context.applicationContext
+    ) = synchronized(lock) {
+        if (applicationContext == null) applicationContext = context
         if (this.tokenProvider == null) this.tokenProvider = tokenProvider
     }
 
@@ -107,14 +111,13 @@ object InnerTubeXPlayer {
     fun markStreamClientFailed(
         videoId: String,
         clientName: String,
-        nowMs: Long = System.currentTimeMillis(),
-    ) {
-        streamClientFailures.compute(videoId) { _, failures ->
-            FailedStreamClients(failures?.clientNames.orEmpty() + clientName, nowMs)
-        }
+        nowMs: Long = currentTimeMillis(),
+    ) = synchronized(lock) {
+        streamClientFailures[videoId] =
+            FailedStreamClients(streamClientFailures[videoId]?.clientNames.orEmpty() + clientName, nowMs)
     }
 
-    fun clearStreamClientFailures() {
+    fun clearStreamClientFailures() = synchronized(lock) {
         streamClientFailures.clear()
     }
 
@@ -133,7 +136,7 @@ object InnerTubeXPlayer {
             }
         if (alternative != null) return alternative
 
-        Timber.tag(TAG).w("Alternate stream clients exhausted; retrying all clients at low quality")
+        Logger.w("Alternate stream clients exhausted; retrying all clients at low quality", tag = TAG)
         return extract(emptySet(), true)
     }
 
@@ -141,14 +144,14 @@ object InnerTubeXPlayer {
 
     internal fun failedStreamClients(
         videoId: String,
-        nowMs: Long = System.currentTimeMillis(),
-    ): Set<String> {
+        nowMs: Long = currentTimeMillis(),
+    ): Set<String> = synchronized(lock) {
         val failures = streamClientFailures[videoId] ?: return emptySet()
         if ((nowMs - failures.failedAtMs) !in 0 until STREAM_CLIENT_FAILURE_TTL_MS) {
-            streamClientFailures.remove(videoId, failures)
+            streamClientFailures.remove(videoId)
             return emptySet()
         }
-        return failures.clientNames
+        failures.clientNames
     }
 
     private suspend fun bundle(): ExtractionBundle {
@@ -193,7 +196,7 @@ object InnerTubeXPlayer {
     }
 
     private val configRepository: PlayerConfigRepository by lazy {
-        AndroidPlayerConfigRepository(requireNotNull(applicationContext) { "InnerTubeXPlayer is not initialized" })
+        StoredPlayerConfigRepository(requireNotNull(applicationContext) { "InnerTubeXPlayer is not initialized" })
     }
 
     private val logger =
@@ -201,10 +204,10 @@ object InnerTubeXPlayer {
             val details = event.details.entries.joinToString(prefix = " [", postfix = "]") { "${it.key}=${it.value}" }
             val message = event.message + details.takeUnless { event.details.isEmpty() }.orEmpty()
             when (event.level) {
-                InnerTubeLogLevel.DEBUG -> Timber.tag(event.tag).d(message)
-                InnerTubeLogLevel.INFO -> Timber.tag(event.tag).i(message)
-                InnerTubeLogLevel.WARN -> Timber.tag(event.tag).w(message)
-                InnerTubeLogLevel.ERROR -> Timber.tag(event.tag).e(message)
+                InnerTubeLogLevel.DEBUG -> Logger.d(message, tag = event.tag)
+                InnerTubeLogLevel.INFO -> Logger.i(message, tag = event.tag)
+                InnerTubeLogLevel.WARN -> Logger.w(message, tag = event.tag)
+                InnerTubeLogLevel.ERROR -> Logger.e(message, tag = event.tag)
             }
         }
 
@@ -233,24 +236,24 @@ object InnerTubeXPlayer {
         val failedAtMs: Long,
     )
 
-    private class AndroidPlayerConfigRepository(context: Context) : PlayerConfigRepository {
-        private val preferences = context.getSharedPreferences("innertubex_player_config", Context.MODE_PRIVATE)
+    private class StoredPlayerConfigRepository(context: PlatformContext) : PlayerConfigRepository {
+        private val store = PlayerConfigStore(context)
 
         override val enabled: Boolean = true
         override val sourceUrl: String = PLAYER_CONFIG_URL
         override val defaultSourceUrl: String = PLAYER_CONFIG_URL
         override var cachedJson: String
-            get() = preferences.getString("json", "").orEmpty()
-            set(value) = preferences.edit().putString("json", value).apply()
+            get() = store.getString("json")
+            set(value) = store.putString("json", value)
         override var cachedAtMs: Long
-            get() = preferences.getLong("cached_at_ms", 0L)
-            set(value) = preferences.edit().putLong("cached_at_ms", value).apply()
+            get() = store.getLong("cached_at_ms")
+            set(value) = store.putLong("cached_at_ms", value)
         override var cachedSourceUrl: String
-            get() = preferences.getString("source_url", "").orEmpty()
-            set(value) = preferences.edit().putString("source_url", value).apply()
+            get() = store.getString("source_url")
+            set(value) = store.putString("source_url", value)
         override var cachedEtag: String
-            get() = preferences.getString("etag", "").orEmpty()
-            set(value) = preferences.edit().putString("etag", value).apply()
+            get() = store.getString("etag")
+            set(value) = store.putString("etag", value)
 
         private companion object {
             const val PLAYER_CONFIG_URL =
@@ -351,4 +354,15 @@ object InnerTubeXPlayer {
             useRangeChunks = this.useRangeChunks,
         )
     }
+}
+
+/** Small persistent key-value store for the cached player config; missing keys read as "" and 0. */
+internal expect class PlayerConfigStore(context: PlatformContext) {
+    fun getString(key: String): String
+
+    fun putString(key: String, value: String)
+
+    fun getLong(key: String): Long
+
+    fun putLong(key: String, value: Long)
 }

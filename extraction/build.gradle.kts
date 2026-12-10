@@ -1,30 +1,33 @@
 plugins {
-    id("com.android.library")
-}
-
-android {
-    namespace = "com.metrolist.extraction"
-    compileSdk = 37
-
-    defaultConfig {
-        minSdk = 26
-    }
-
-    compileOptions {
-        isCoreLibraryDesugaringEnabled = true
-        sourceCompatibility = JavaVersion.VERSION_21
-        targetCompatibility = JavaVersion.VERSION_21
-    }
+    id("org.jetbrains.kotlin.multiplatform")
+    id("com.android.kotlin.multiplatform.library")
 }
 
 kotlin {
     jvmToolchain(21)
-}
+    compilerOptions.freeCompilerArgs.add("-Xexpect-actual-classes")
 
-dependencies {
-    api(project(":innertube"))
-    api(libs.media3)
-    implementation(libs.timber)
-    coreLibraryDesugaring(libs.desugaring)
-    testImplementation(libs.junit)
+    android {
+        namespace = "com.metrolist.extraction"
+        compileSdk = 37
+        minSdk = 26
+        withHostTest {}
+    }
+
+    iosArm64()
+    iosSimulatorArm64()
+
+    sourceSets {
+        commonMain.dependencies {
+            api(project(":innertube"))
+            api(project(":shared:core"))
+            implementation(libs.atomicfu)
+        }
+        androidMain.dependencies {
+            api(libs.media3)
+        }
+        getByName("androidHostTest").dependencies {
+            implementation(libs.junit)
+        }
+    }
 }
