@@ -120,3 +120,5 @@ app/src/main/cpp/coverart/
 .cortexkit
 .mcp.json
 *.har
+
+iosApp/*.xcodeproj

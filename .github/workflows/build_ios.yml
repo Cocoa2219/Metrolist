@@ -17,9 +17,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  shared_framework:
-    name: Shared framework
-    runs-on: macos-latest
+  ios_app:
+    name: iOS app
+    runs-on: macos-26
     timeout-minutes: 45
 
     steps:
@@ -45,3 +45,18 @@ jobs:
           ./gradlew --console=plain
           :shared:presentation:linkDebugFrameworkIosSimulatorArm64
           :shared:presentation:linkDebugFrameworkIosArm64
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate --spec iosApp/project.yml
+
+      - name: Build app for the simulator
+        run: >
+          xcodebuild
+          -project iosApp/Metrolist.xcodeproj
+          -scheme Metrolist
+          -configuration Debug
+          -destination "generic/platform=iOS Simulator"
+          CODE_SIGNING_ALLOWED=NO
+          build
