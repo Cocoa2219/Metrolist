@@ -11,18 +11,21 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Simple NetworkConnectivityObserver based on OuterTune's implementation
  * Provides network connectivity monitoring for auto-play functionality
  */
-class NetworkConnectivityObserver(context: Context) {
+actual class NetworkConnectivityObserver actual constructor(context: Context) {
     private val connectivityManager =
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
     private val _networkStatus = MutableStateFlow(isCurrentlyConnected())
-    val networkStatus = _networkStatus.asStateFlow()
+    actual val networkStatus: StateFlow<Boolean> = _networkStatus.asStateFlow()
+
+    actual val isMetered: Boolean get() = connectivityManager.isActiveNetworkMetered
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -52,14 +55,14 @@ class NetworkConnectivityObserver(context: Context) {
         }
     }
 
-    fun unregister() {
+    actual fun unregister() {
         connectivityManager.unregisterNetworkCallback(networkCallback)
     }
     
     /**
      * Check current connectivity state synchronously
      */
-    fun isCurrentlyConnected(): Boolean {
+    actual fun isCurrentlyConnected(): Boolean {
         return try {
             val activeNetwork = connectivityManager.activeNetwork
             val networkCapabilities = connectivityManager.getNetworkCapabilities(activeNetwork)
