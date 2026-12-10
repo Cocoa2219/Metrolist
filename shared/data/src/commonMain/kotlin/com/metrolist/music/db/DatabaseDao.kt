@@ -1993,6 +1993,9 @@ interface DatabaseDao {
         raw(RoomRawQuery("PRAGMA wal_checkpoint(FULL)"))
     }
 
+    @Query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+    suspend fun userTableNames(): List<String>
+
     // Podcast methods
 
     @Query("SELECT * FROM podcast WHERE bookmarkedAt IS NOT NULL ORDER BY bookmarkedAt DESC")
