@@ -20,6 +20,7 @@ struct RootView: View {
             tabs
         } else {
             ProgressView().task {
+                try? await SessionKt.startSettingsSync(conjunction: String(localized: "and"))
                 account = try? await SessionKt.restoreSession()
                 restored = true
             }

@@ -3,12 +3,30 @@ package com.metrolist.music.ios
 import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.utils.LoginChannel
 import com.metrolist.music.utils.completeLogin
+import com.metrolist.music.utils.initializeSettings
 import com.metrolist.music.utils.logout
+import com.metrolist.music.utils.observeSettings
 import com.metrolist.music.utils.restoreSession
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 // The shared session functions, without the context parameter Swift has no use for.
 
 private val context get() = PlatformContext.INSTANCE
+
+private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+/**
+ * Applies the stored settings to the API clients and keeps them in step; call once at launch.
+ * [conjunction] is the localized "and" that joins artist names.
+ */
+@Throws(Throwable::class)
+suspend fun startSettingsSync(conjunction: String) {
+    // ponytail: no Last.fm keys on iOS yet; pass them in from the build once scrobbling is ported.
+    initializeSettings(context, lastFmApiKey = "", lastFmSecret = "", artistConjunctions = listOf(conjunction))
+    observeSettings(context, applicationScope, onInvalidCookie = { logout(context) })
+}
 
 @Throws(Throwable::class)
 suspend fun restoreSession(): String? = restoreSession(context)
