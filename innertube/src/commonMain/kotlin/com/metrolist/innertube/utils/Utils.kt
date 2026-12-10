@@ -3,7 +3,8 @@ package com.metrolist.innertube.utils
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.pages.LibraryPage
 import com.metrolist.innertube.pages.PlaylistPage
-import java.security.MessageDigest
+import io.ktor.util.sha1
+import kotlin.jvm.JvmName
 
 @JvmName("completedLibrary")
 suspend fun Result<PlaylistPage>.completed(): Result<PlaylistPage> = runCatching {
@@ -48,9 +49,9 @@ suspend fun Result<LibraryPage>.completed(): Result<LibraryPage> = runCatching {
     page.copy(items = items, continuation = null)
 }
 
-fun ByteArray.toHex(): String = joinToString(separator = "") { eachByte -> "%02x".format(eachByte) }
+fun ByteArray.toHex(): String = toHexString()
 
-fun sha1(str: String): String = MessageDigest.getInstance("SHA-1").digest(str.toByteArray()).toHex()
+fun sha1(str: String): String = sha1(str.encodeToByteArray()).toHex()
 
 fun parseCookieString(cookie: String): Map<String, String> =
     cookie.split("; ")

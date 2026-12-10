@@ -20,6 +20,7 @@ kotlin {
             export(project(":shared:core"))
             export(project(":shared:data"))
             export(project(":shared:playback"))
+            export(project(":innertube"))
         }
     }
 
@@ -28,6 +29,7 @@ kotlin {
             api(project(":shared:core"))
             api(project(":shared:data"))
             api(project(":shared:playback"))
+            api(project(":innertube"))
         }
     }
 }

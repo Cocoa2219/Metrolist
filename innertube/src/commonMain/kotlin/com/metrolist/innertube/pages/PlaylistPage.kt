@@ -8,7 +8,7 @@ import com.metrolist.innertube.models.Run
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.splitBySeparator
 import com.metrolist.innertube.utils.parseTime
-import timber.log.Timber
+import co.touchlab.kermit.Logger
 
 data class PlaylistPage(
     val playlist: PlaylistItem,
@@ -48,7 +48,7 @@ data class PlaylistPage(
                     ?.text ?: return null
 
             if (secondaryLineRuns == null) {
-                Timber.w("PlaylistPage.fromMusicResponsiveListItemRenderer: Song '$title' - NO SECONDARY LINE (flexColumns[1] is null)")
+                Logger.w("PlaylistPage.fromMusicResponsiveListItemRenderer: Song '$title' - NO SECONDARY LINE (flexColumns[1] is null)")
             }
 
             val artists = PageHelper.extractArtists(secondaryLineRuns)

@@ -1,6 +1,7 @@
 package com.metrolist.innertube
 
 import com.metrolist.innertube.models.MediaInfo
+import com.metrolist.music.core.ioDispatcher
 import com.metrolist.innertube.models.ReturnYouTubeDislikeResponse
 import com.metrolist.innertube.models.YouTubeClient
 import com.metrolist.innertube.models.YouTubeLocale
@@ -9,8 +10,9 @@ import com.metrolist.innertubex.InnerTube as InnerTubeX
 import com.metrolist.innertubex.InnerTubeHttpException
 import com.metrolist.innertubex.models.response.PlayerResponse
 import io.ktor.client.HttpClient
+import io.ktor.client.HttpClientConfig
 import io.ktor.client.call.body
-import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.engine.ProxyConfig
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.compression.ContentEncoding
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
@@ -25,18 +27,14 @@ import io.ktor.http.Url
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
-import io.ktor.utils.io.jvm.javaio.toByteReadChannel
-import kotlinx.coroutines.Dispatchers
+import io.ktor.utils.io.ByteReadChannel
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
-import java.io.File
-import java.io.IOException
-import java.io.InputStream
-import java.net.Proxy
-import java.util.Locale
-import java.util.concurrent.TimeUnit
+import kotlinx.io.IOException
 
 /**
  * Compatibility facade that keeps Metrolist's parsed response models while InnerTubeX owns
@@ -45,11 +43,12 @@ import java.util.concurrent.TimeUnit
 class InnerTube(
     client: HttpClient? = null,
 ) {
-    private var configuredProxy: Proxy? = null
+    private var configuredProxy: ProxyConfig? = null
     private var configuredProxyAuth: String? = null
     private var httpClient = client ?: createClient()
     private var innerTubeX = InnerTubeX(httpClient)
     private var transportGeneration = 0L
+    private val lock = SynchronizedObject()
 
     class ExtractionTransport internal constructor(
         val innerTube: InnerTubeX,
@@ -87,7 +86,7 @@ class InnerTube(
             innerTubeX.cookie = value
         }
 
-    var proxy: Proxy?
+    var proxy: ProxyConfig?
         get() = configuredProxy
         set(value) {
             if (configuredProxy == value) return
@@ -109,8 +108,7 @@ class InnerTube(
             innerTubeX.useLoginForBrowse = value
         }
 
-    @Synchronized
-    private fun recreateTransport() {
+    private fun recreateTransport() = synchronized(lock) {
         val session = innerTubeX.sessionSnapshot()
         innerTubeX.close()
         httpClient.close()
@@ -130,17 +128,18 @@ class InnerTube(
         transportGeneration++
     }
 
-    @Synchronized
     fun extractionTransport(): ExtractionTransport =
-        ExtractionTransport(
-            innerTube = innerTubeX,
-            httpClient = httpClient,
-            generation = transportGeneration,
-        )
+        synchronized(lock) {
+            ExtractionTransport(
+                innerTube = innerTubeX,
+                httpClient = httpClient,
+                generation = transportGeneration,
+            )
+        }
 
     @OptIn(ExperimentalSerializationApi::class)
     private fun createClient() =
-        HttpClient(OkHttp) {
+        createPlatformHttpClient(configuredProxy, configuredProxyAuth) {
             // InnerTubeX handles endpoint-specific status validation and transient retries.
             expectSuccess = false
 
@@ -157,27 +156,6 @@ class InnerTube(
             install(ContentEncoding) {
                 gzip(0.9F)
                 deflate(0.8F)
-            }
-
-            engine {
-                config {
-                    connectionPool(okhttp3.ConnectionPool(10, 5, TimeUnit.MINUTES))
-                    connectTimeout(30, TimeUnit.SECONDS)
-                    readTimeout(60, TimeUnit.SECONDS)
-                    writeTimeout(60, TimeUnit.SECONDS)
-                    protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
-                    retryOnConnectionFailure(true)
-                    cache(okhttp3.Cache(File(System.getProperty("java.io.tmpdir"), "http_cache"), 50L * 1024L * 1024L))
-                    configuredProxy?.let(::proxy)
-                    configuredProxyAuth?.let { auth ->
-                        proxyAuthenticator { _, response ->
-                            response.request
-                                .newBuilder()
-                                .header("Proxy-Authorization", auth)
-                                .build()
-                        }
-                    }
-                }
             }
 
             install(HttpTimeout) {
@@ -375,12 +353,9 @@ class InnerTube(
     suspend fun uploadSong(
         filename: String,
         contentLength: Long,
-        content: () -> InputStream,
-    ) = withContext(Dispatchers.IO) {
-        innerTubeX
-            .uploadSong(filename, contentLength) {
-                content().toByteReadChannel(Dispatchers.IO)
-            }.requireSuccess("uploadSong")
+        content: () -> ByteReadChannel,
+    ) = withContext(ioDispatcher) {
+        innerTubeX.uploadSong(filename, contentLength, content).requireSuccess("uploadSong")
     }
 
     suspend fun deletePrivatelyOwnedEntity(entityId: String) =
@@ -478,3 +453,10 @@ class InnerTube(
             )
         }
 }
+
+/** The platform HTTP engine with [block] applied; Android keeps its OkHttp pool, cache and proxy authentication. */
+internal expect fun createPlatformHttpClient(
+    proxy: ProxyConfig?,
+    proxyAuth: String?,
+    block: HttpClientConfig<*>.() -> Unit,
+): HttpClient

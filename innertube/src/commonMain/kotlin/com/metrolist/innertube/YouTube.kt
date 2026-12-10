@@ -71,6 +71,8 @@ import com.metrolist.innertube.pages.SearchSummary
 import com.metrolist.innertube.pages.SearchSummaryPage
 import com.metrolist.innertubex.models.YouTubeClient.Companion.WEB
 import com.metrolist.innertubex.models.YouTubeClient.Companion.WEB_REMIX
+import io.ktor.client.engine.ProxyConfig
+import io.ktor.utils.io.ByteReadChannel
 import io.ktor.client.call.body
 import io.ktor.client.statement.bodyAsText
 import kotlinx.coroutines.async
@@ -78,10 +80,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import timber.log.Timber
-import java.io.FilterInputStream
-import java.io.InputStream
-import java.net.Proxy
+import co.touchlab.kermit.Logger
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -119,7 +118,7 @@ object YouTube {
         set(value) {
             innerTube.cookie = value
         }
-    var proxy: Proxy?
+    var proxy: ProxyConfig?
         get() = innerTube.proxy
         set(value) {
             innerTube.proxy = value
@@ -1242,7 +1241,7 @@ object YouTube {
         log: (String) -> Unit,
     ): Result<PodcastPage> =
         runCatching {
-            Timber.d("Fetching podcast with ID: $podcastId")
+            Logger.d("Fetching podcast with ID: $podcastId")
             val response =
                 innerTube
                     .browse(
@@ -1251,8 +1250,8 @@ object YouTube {
                         setLogin = true,
                     ).body<BrowseResponse>()
 
-            Timber.d("Response received, twoColumnBrowseResultsRenderer: ${response.contents?.twoColumnBrowseResultsRenderer != null}")
-            Timber.d("singleColumnBrowseResultsRenderer: ${response.contents?.singleColumnBrowseResultsRenderer != null}")
+            Logger.d("Response received, twoColumnBrowseResultsRenderer: ${response.contents?.twoColumnBrowseResultsRenderer != null}")
+            Logger.d("singleColumnBrowseResultsRenderer: ${response.contents?.singleColumnBrowseResultsRenderer != null}")
 
             // Try twoColumn first (standard layout)
             var header =
@@ -1280,18 +1279,18 @@ object YouTube {
                         ?.contents
                         ?.firstOrNull()
                         ?.musicResponsiveHeaderRenderer
-                Timber.d("Using singleColumn layout, header found: ${header != null}")
+                Logger.d("Using singleColumn layout, header found: ${header != null}")
             }
 
-            Timber.d("Header title: ${header?.title?.runs?.firstOrNull()?.text}")
+            Logger.d("Header title: ${header?.title?.runs?.firstOrNull()?.text}")
 
             // Debug: Log button structure
             header?.buttons?.forEachIndexed { i, button ->
-                Timber.d(
+                Logger.d(
                     "[PODCAST] Button[$i]: menuRenderer=${button.menuRenderer != null}, toggleButtonRenderer=${button.toggleButtonRenderer != null}, playButtonRenderer=${button.musicPlayButtonRenderer != null}",
                 )
                 button.menuRenderer?.items?.forEachIndexed { j, item ->
-                    Timber.d(
+                    Logger.d(
                         "[PODCAST] Button[$i].menuItems[$j]: toggle=${item.toggleMenuServiceItemRenderer?.defaultIcon?.iconType}, nav=${item.menuNavigationItemRenderer?.icon?.iconType}",
                     )
                     // Check for SUBSCRIBE button (like artists have)
@@ -1299,11 +1298,11 @@ object YouTube {
                         val channelIds =
                             item.toggleMenuServiceItemRenderer.defaultServiceEndpoint.subscribeEndpoint
                                 ?.channelIds
-                        Timber.d("[PODCAST] Found SUBSCRIBE button! channelIds=$channelIds")
+                        Logger.d("[PODCAST] Found SUBSCRIBE button! channelIds=$channelIds")
                     }
                 }
                 button.toggleButtonRenderer?.let { toggle ->
-                    Timber.d(
+                    Logger.d(
                         "[PODCAST] Button[$i].toggleButtonRenderer: defaultIcon=${toggle.defaultIcon?.iconType}, defaultToken=${toggle.defaultServiceEndpoint?.feedbackEndpoint?.feedbackToken?.take(
                             30,
                         )}, subscribeChannelIds=${toggle.defaultServiceEndpoint?.subscribeEndpoint?.channelIds}",
@@ -1328,7 +1327,7 @@ object YouTube {
                     ?.firstOrNull()
             // isSelected indicates user is currently subscribed (toggle is in "toggled" state)
             val isChannelSubscribed = subscribeToggle?.isSelected == true
-            Timber.d("[PODCAST] Extracted channelId for subscription: $channelId, isSubscribed: $isChannelSubscribed")
+            Logger.d("[PODCAST] Extracted channelId for subscription: $channelId, isSubscribed: $isChannelSubscribed")
 
             // Extract library tokens from the header's menu buttons OR toggle buttons
             var libraryTokens =
@@ -1356,14 +1355,14 @@ object YouTube {
                                     // BOOKMARK: default=remove, toggled=add
                                     PageHelper.LibraryFeedbackTokens(toggledToken, defaultToken)
                                 }
-                            Timber.d(
+                            Logger.d(
                                 "[PODCAST] Found toggle button with library tokens - add: ${libraryTokens.addToken != null}, remove: ${libraryTokens.removeToken != null}",
                             )
                         }
                     }
                 }
             }
-            Timber.d("[PODCAST] Library tokens - add: ${libraryTokens?.addToken != null}, remove: ${libraryTokens?.removeToken != null}")
+            Logger.d("[PODCAST] Library tokens - add: ${libraryTokens?.addToken != null}, remove: ${libraryTokens?.removeToken != null}")
 
             val podcastItem =
                 PodcastItem(
@@ -1432,19 +1431,19 @@ object YouTube {
 
             // Try twoColumn for episodes
             val secondaryContents = response.contents?.twoColumnBrowseResultsRenderer?.secondaryContents
-            Timber.d("secondaryContents null: ${secondaryContents == null}")
-            Timber.d("secondaryContents.sectionListRenderer null: ${secondaryContents?.sectionListRenderer == null}")
-            Timber.d("sectionListRenderer.contents size: ${secondaryContents?.sectionListRenderer?.contents?.size ?: 0}")
+            Logger.d("secondaryContents null: ${secondaryContents == null}")
+            Logger.d("secondaryContents.sectionListRenderer null: ${secondaryContents?.sectionListRenderer == null}")
+            Logger.d("sectionListRenderer.contents size: ${secondaryContents?.sectionListRenderer?.contents?.size ?: 0}")
 
             secondaryContents?.sectionListRenderer?.contents?.forEachIndexed { index, content ->
-                Timber.d(
+                Logger.d(
                     "Content[$index]: musicShelfRenderer=${content.musicShelfRenderer != null}, musicPlaylistShelfRenderer=${content.musicPlaylistShelfRenderer != null}, gridRenderer=${content.gridRenderer != null}",
                 )
                 content.musicShelfRenderer?.let { shelf ->
-                    Timber.d("musicShelfRenderer.contents size: ${shelf.contents?.size ?: 0}")
+                    Logger.d("musicShelfRenderer.contents size: ${shelf.contents?.size ?: 0}")
                 }
                 content.musicPlaylistShelfRenderer?.let { shelf ->
-                    Timber.d("musicPlaylistShelfRenderer.contents size: ${shelf.contents.size}")
+                    Logger.d("musicPlaylistShelfRenderer.contents size: ${shelf.contents.size}")
                 }
             }
 
@@ -1465,7 +1464,7 @@ object YouTube {
                         ?.firstOrNull()
                         ?.musicPlaylistShelfRenderer
                         ?.contents
-                Timber.d("Trying musicPlaylistShelfRenderer: ${episodeContents?.size ?: 0}")
+                Logger.d("Trying musicPlaylistShelfRenderer: ${episodeContents?.size ?: 0}")
             }
 
             // Fallback to singleColumn
@@ -1482,20 +1481,20 @@ object YouTube {
                         ?.find { it.musicShelfRenderer != null }
                         ?.musicShelfRenderer
                         ?.contents
-                Timber.d("Using singleColumn for episodes, found: ${episodeContents?.size ?: 0}")
+                Logger.d("Using singleColumn for episodes, found: ${episodeContents?.size ?: 0}")
             }
 
-            Timber.d("Episode contents count: ${episodeContents?.size ?: 0}")
+            Logger.d("Episode contents count: ${episodeContents?.size ?: 0}")
 
             // Get episodes from musicMultiRowListItemRenderer (used for podcasts)
             val multiRowItems = episodeContents?.mapNotNull { it.musicMultiRowListItemRenderer } ?: emptyList()
-            Timber.d("multiRowItems count: ${multiRowItems.size}")
+            Logger.d("multiRowItems count: ${multiRowItems.size}")
 
             multiRowItems.take(2).forEachIndexed { idx, renderer ->
-                Timber.d("Episode[$idx] title: ${renderer.title?.runs?.firstOrNull()?.text}")
-                Timber.d("Episode[$idx] subtitle: ${renderer.subtitle?.runs?.map { it.text }}")
-                Timber.d("Episode[$idx] videoId: ${renderer.onTap?.watchEndpoint?.videoId}")
-                Timber.d("Episode[$idx] thumbnail: ${renderer.thumbnail?.getThumbnailUrl()}")
+                Logger.d("Episode[$idx] title: ${renderer.title?.runs?.firstOrNull()?.text}")
+                Logger.d("Episode[$idx] subtitle: ${renderer.subtitle?.runs?.map { it.text }}")
+                Logger.d("Episode[$idx] videoId: ${renderer.onTap?.watchEndpoint?.videoId}")
+                Logger.d("Episode[$idx] thumbnail: ${renderer.thumbnail?.getThumbnailUrl()}")
             }
 
             val episodes =
@@ -1503,7 +1502,7 @@ object YouTube {
                     PodcastPage.fromMusicMultiRowListItemRenderer(renderer, podcastItem)
                 }
 
-            Timber.d("Parsed episodes: ${episodes.size}")
+            Logger.d("Parsed episodes: ${episodes.size}")
 
             PodcastPage(
                 podcast = podcastItem,
@@ -1539,13 +1538,13 @@ object YouTube {
         params: String? = null,
     ): Result<HomePage> =
         runCatching {
-            Timber.d("home() called with continuation=$continuation, params=$params")
+            Logger.d("home() called with continuation=$continuation, params=$params")
             if (continuation != null) {
                 return@runCatching homeContinuation(continuation).getOrThrow()
             }
 
             val response = innerTube.browse(WEB_REMIX, browseId = "FEmusic_home", params = params).body<BrowseResponse>()
-            Timber.d("home() response received")
+            Logger.d("home() response received")
             val continuation =
                 response.contents
                     ?.singleColumnBrowseResultsRenderer
@@ -1564,22 +1563,22 @@ object YouTube {
                     ?.tabRenderer
                     ?.content
                     ?.sectionListRenderer
-            Timber.d("home() sectionListRender contents size: ${sectionListRender?.contents?.size ?: 0}")
+            Logger.d("home() sectionListRender contents size: ${sectionListRender?.contents?.size ?: 0}")
             val carousels = sectionListRender?.contents?.mapNotNull { it.musicCarouselShelfRenderer } ?: emptyList()
-            Timber.d("home() carousels count: ${carousels.size}")
+            Logger.d("home() carousels count: ${carousels.size}")
             val sections =
                 carousels
                     .mapNotNull {
                         HomePage.Section.fromMusicCarouselShelfRenderer(it)
                     }.toMutableList()
-            Timber.d("home() sections parsed: ${sections.size}")
+            Logger.d("home() sections parsed: ${sections.size}")
             val chips =
                 sectionListRender
                     ?.header
                     ?.chipCloudRenderer
                     ?.chips
                     ?.mapNotNull { HomePage.Chip.fromChipCloudChipRenderer(it) }
-            Timber.d("home() chips: ${chips?.size ?: 0}")
+            Logger.d("home() chips: ${chips?.size ?: 0}")
             HomePage(chips, sections, continuation)
         }
 
@@ -2071,7 +2070,7 @@ object YouTube {
                     val artists = PageHelper.extractArtists(secondColumn.runs)
                     
                     if (artists.isEmpty()) {
-                        Timber.w("convertMusicResponsiveListItemRenderer: Song '$title' (id=${renderer.videoId}) has EMPTY artists list")
+                        Logger.w("convertMusicResponsiveListItemRenderer: Song '$title' (id=${renderer.videoId}) has EMPTY artists list")
                     }
 
                     val thirdColumn =
@@ -2120,7 +2119,7 @@ object YouTube {
                     val videoId = renderer.navigationEndpoint.watchEndpoint?.videoId ?: return null
                     
                     if (artists.isEmpty()) {
-                        Timber.w("convertMusicTwoRowItem: Song '$title' (id=$videoId) has EMPTY artists list from ${subtitle.size} subtitle runs")
+                        Logger.w("convertMusicTwoRowItem: Song '$title' (id=$videoId) has EMPTY artists list from ${subtitle.size} subtitle runs")
                     }
                     
                     SongItem(
@@ -2250,7 +2249,7 @@ object YouTube {
         save: Boolean,
     ) = runCatching {
         val playlistId = podcastId.removePrefix("MPSP")
-        Timber.d("[PODCAST_API] savePodcast: podcastId=$podcastId, playlistId=$playlistId, save=$save")
+        Logger.d("[PODCAST_API] savePodcast: podcastId=$podcastId, playlistId=$playlistId, save=$save")
         if (save) {
             innerTube.likePlaylist(WEB_REMIX, playlistId)
         } else {
@@ -2278,7 +2277,7 @@ object YouTube {
     }
 
     suspend fun libraryPodcastChannels(): Result<LibraryPage> {
-        Timber.d("[PODCAST_API] libraryPodcastChannels: calling browse with FEmusic_library_non_music_audio_channels_list")
+        Logger.d("[PODCAST_API] libraryPodcastChannels: calling browse with FEmusic_library_non_music_audio_channels_list")
         return runCatching {
             val response =
                 innerTube
@@ -2337,13 +2336,13 @@ object YouTube {
                 continuation = null,
             )
         }.also { result ->
-            result.onFailure { e -> Timber.e(e, "[PODCAST_API] libraryPodcastChannels FAILED") }
-            result.onSuccess { Timber.d("[PODCAST_API] libraryPodcastChannels SUCCESS: ${it.items.size} items") }
+            result.onFailure { e -> Logger.e("[PODCAST_API] libraryPodcastChannels FAILED", e) }
+            result.onSuccess { Logger.d("[PODCAST_API] libraryPodcastChannels SUCCESS: ${it.items.size} items") }
         }
     }
 
     suspend fun libraryPodcastEpisodes(): Result<LibraryPage> {
-        Timber.d("[PODCAST_API] libraryPodcastEpisodes: calling browse with FEmusic_library_non_music_audio_list")
+        Logger.d("[PODCAST_API] libraryPodcastEpisodes: calling browse with FEmusic_library_non_music_audio_list")
         return runCatching {
             val response =
                 innerTube
@@ -2389,8 +2388,8 @@ object YouTube {
                 continuation = null,
             )
         }.also { result ->
-            result.onFailure { e -> Timber.e(e, "[PODCAST_API] libraryPodcastEpisodes FAILED") }
-            result.onSuccess { Timber.d("[PODCAST_API] libraryPodcastEpisodes SUCCESS: ${it.items.size} items") }
+            result.onFailure { e -> Logger.e("[PODCAST_API] libraryPodcastEpisodes FAILED", e) }
+            result.onSuccess { Logger.d("[PODCAST_API] libraryPodcastEpisodes SUCCESS: ${it.items.size} items") }
         }
     }
 
@@ -2409,7 +2408,7 @@ object YouTube {
      * Returns new episodes from saved/subscribed podcasts.
      */
     suspend fun newEpisodes(): Result<List<SongItem>> {
-        Timber.d("[PODCAST_API] newEpisodes: calling browse with VLRDPN")
+        Logger.d("[PODCAST_API] newEpisodes: calling browse with VLRDPN")
         return runCatching {
             val response =
                 innerTube
@@ -2451,27 +2450,27 @@ object YouTube {
                 })
             }
 
-            Timber.d("[PODCAST_API] newEpisodes: ${sections.size} section(s) found (${twoColumn?.tabs?.size ?: 0} tab(s), secondary has ${twoColumn?.secondaryContents?.sectionListRenderer?.contents?.size ?: 0})")
+            Logger.d("[PODCAST_API] newEpisodes: ${sections.size} section(s) found (${twoColumn?.tabs?.size ?: 0} tab(s), secondary has ${twoColumn?.secondaryContents?.sectionListRenderer?.contents?.size ?: 0})")
 
             // Log all section types
             sections.forEachIndexed { idx, section ->
-                Timber.d("[PODCAST_API] section[$idx]: hasCarousel=${section.musicCarouselShelfRenderer != null} hasShelf=${section.musicShelfRenderer != null} hasPlaylistShelf=${section.musicPlaylistShelfRenderer != null} hasCardShelf=${section.musicCardShelfRenderer != null} hasGrid=${section.gridRenderer != null} hasItemSection=${section.itemSectionRenderer != null}")
+                Logger.d("[PODCAST_API] section[$idx]: hasCarousel=${section.musicCarouselShelfRenderer != null} hasShelf=${section.musicShelfRenderer != null} hasPlaylistShelf=${section.musicPlaylistShelfRenderer != null} hasCardShelf=${section.musicCardShelfRenderer != null} hasGrid=${section.gridRenderer != null} hasItemSection=${section.itemSectionRenderer != null}")
                 section.musicCarouselShelfRenderer?.let { carousel ->
                     val carouselTitle = carousel.header?.musicCarouselShelfBasicHeaderRenderer?.title?.runs?.joinToString("") { it.text }
-                    Timber.d("[PODCAST_API]   carousel title=$carouselTitle, items=${carousel.contents.size}")
+                    Logger.d("[PODCAST_API]   carousel title=$carouselTitle, items=${carousel.contents.size}")
                 }
                 section.musicShelfRenderer?.let { shelf ->
-                    Timber.d("[PODCAST_API]   shelf title=${shelf.title?.runs?.joinToString("") { it.text }}, items=${shelf.contents?.size}")
+                    Logger.d("[PODCAST_API]   shelf title=${shelf.title?.runs?.joinToString("") { it.text }}, items=${shelf.contents?.size}")
                     // Log first item's subtitle fields
                     shelf.contents?.firstOrNull()?.musicMultiRowListItemRenderer?.let { r ->
                         val subtitleText = r.subtitle?.runs?.joinToString("") { it.text }
                         val secondSubtitleText = r.secondSubtitle?.runs?.joinToString("") { it.text }
                         val secondarySubtitleText = r.secondarySubtitle?.runs?.joinToString("") { it.text }
-                        Timber.d("[PODCAST_API]   first item: subtitle='$subtitleText' secondSubtitle='$secondSubtitleText' secondarySubtitle='$secondarySubtitleText'")
+                        Logger.d("[PODCAST_API]   first item: subtitle='$subtitleText' secondSubtitle='$secondSubtitleText' secondarySubtitle='$secondarySubtitleText'")
                         val subRuns = r.subtitle?.runs
-                        Timber.d("[PODCAST_API]   subtitle runs: ${subRuns?.map { "text='${it.text}' nav=${it.navigationEndpoint?.browseEndpoint?.browseId}" }}")
+                        Logger.d("[PODCAST_API]   subtitle runs: ${subRuns?.map { "text='${it.text}' nav=${it.navigationEndpoint?.browseEndpoint?.browseId}" }}")
                         val secRuns = r.secondSubtitle?.runs
-                        Timber.d("[PODCAST_API]   secondSubtitle runs: ${secRuns?.map { "text='${it.text}' nav=${it.navigationEndpoint?.browseEndpoint?.browseId}" }}")
+                        Logger.d("[PODCAST_API]   secondSubtitle runs: ${secRuns?.map { "text='${it.text}' nav=${it.navigationEndpoint?.browseEndpoint?.browseId}" }}")
                         val menuItems = r.menu?.menuRenderer?.items?.mapIndexed { idx, item ->
                             val navText = item.menuNavigationItemRenderer?.text?.runs?.joinToString("") { it.text }
                             val navId = item.menuNavigationItemRenderer?.navigationEndpoint?.browseEndpoint?.browseId
@@ -2481,33 +2480,33 @@ object YouTube {
                             val toggleIcon = item.toggleMenuServiceItemRenderer?.defaultIcon?.iconType
                             "[$idx](navText='$navText' navId=$navId pageType=$navPageType svcText='$svcText' toggleIcon=$toggleIcon)"
                         }
-                        Timber.d("[PODCAST_API]   first item detailed menu: $menuItems")
+                        Logger.d("[PODCAST_API]   first item detailed menu: $menuItems")
                     }
                 }
                 section.musicPlaylistShelfRenderer?.let { ps ->
-                    Timber.d("[PODCAST_API]   playlistShelf playlistId=${ps.playlistId}, items=${ps.contents.size}")
+                    Logger.d("[PODCAST_API]   playlistShelf playlistId=${ps.playlistId}, items=${ps.contents.size}")
                 }
             }
 
             // Check singleColumnBrowseResultsRenderer too
             val singleColumn = response.contents?.singleColumnBrowseResultsRenderer
-            Timber.d("[PODCAST_API] singleColumn is null=${singleColumn == null}")
+            Logger.d("[PODCAST_API] singleColumn is null=${singleColumn == null}")
             if (singleColumn?.tabs != null) {
                 singleColumn.tabs.forEachIndexed { idx, tab ->
                     val tabTitle = tab.tabRenderer.title
                     val tabContent = tab.tabRenderer.content
                     val tabSectionList = tabContent?.sectionListRenderer
                     val tabSectionsSize = tabSectionList?.contents?.size ?: 0
-                    Timber.d("[PODCAST_API] singleColumn tab[$idx]: title=$tabTitle, sections=$tabSectionsSize")
+                    Logger.d("[PODCAST_API] singleColumn tab[$idx]: title=$tabTitle, sections=$tabSectionsSize")
                     tabSectionList?.contents?.forEachIndexed { sIdx, section ->
                         val shelf = section.musicShelfRenderer
                         val carousel = section.musicCarouselShelfRenderer
                         if (shelf != null) {
-                            Timber.d("[PODCAST_API]   singleCol section[$sIdx] shelf title=${shelf.title?.runs?.joinToString("") { it.text }}, items=${shelf.contents?.size}")
+                            Logger.d("[PODCAST_API]   singleCol section[$sIdx] shelf title=${shelf.title?.runs?.joinToString("") { it.text }}, items=${shelf.contents?.size}")
                         }
                         if (carousel != null) {
                             val carTitle = carousel.header?.musicCarouselShelfBasicHeaderRenderer?.title?.runs?.joinToString("") { it.text }
-                            Timber.d("[PODCAST_API]   singleCol section[$sIdx] carousel title=$carTitle, items=${carousel.contents.size}")
+                            Logger.d("[PODCAST_API]   singleCol section[$sIdx] carousel title=$carTitle, items=${carousel.contents.size}")
                         }
                     }
                 }
@@ -2596,7 +2595,7 @@ object YouTube {
                 }
             }
 
-            Timber.d("[PODCAST_API] newEpisodes SUCCESS: ${episodesList.size} items")
+            Logger.d("[PODCAST_API] newEpisodes SUCCESS: ${episodesList.size} items")
             coroutineScope {
                 episodesList.map { episode ->
                     async {
@@ -2609,7 +2608,7 @@ object YouTube {
                 }.awaitAll()
             }
         }.also { result ->
-            result.onFailure { e -> Timber.e(e, "[PODCAST_API] newEpisodes FAILED") }
+            result.onFailure { e -> Logger.e("[PODCAST_API] newEpisodes FAILED", e) }
         }
     }
 
@@ -2694,7 +2693,7 @@ object YouTube {
      */
     suspend fun episodesForLater(): Result<List<SongItem>> =
         runCatching {
-            Timber.d("[PODCAST_API] episodesForLater: calling browse with VLSE")
+            Logger.d("[PODCAST_API] episodesForLater: calling browse with VLSE")
             val response =
                 innerTube
                     .browse(
@@ -3094,9 +3093,6 @@ object YouTube {
         playlistId: String? = null,
     ): Result<List<SongItem>> =
         runCatching {
-            if (videoIds != null) {
-                assert(videoIds.size <= MAX_GET_QUEUE_SIZE) // Max video limit
-            }
             innerTube
                 .getQueue(WEB_REMIX, videoIds, playlistId)
                 .body<GetQueueResponse>()
@@ -3130,7 +3126,7 @@ object YouTube {
                             .transcriptCueRenderer.cue.simpleText
                             .trim('♪')
                             .trim(' ')
-                    "[%02d:%02d.%03d]$text".format(time / 60000, (time / 1000) % 60, time % 1000)
+                    "[${(time / 60000).pad(2)}:${((time / 1000) % 60).pad(2)}.${(time % 1000).pad(3)}]$text"
                 }!!
         }
 
@@ -3251,7 +3247,7 @@ object YouTube {
             return innerTube.getMediaInfo(videoId)
         }
 
-    @JvmInline
+    @kotlin.jvm.JvmInline
     value class SearchFilter(
         val value: String,
     ) {
@@ -3274,30 +3270,21 @@ object YouTube {
      * Upload a song to YouTube Music without buffering the file in memory.
      * @param filename The name of the file
      * @param contentLength The file size in bytes
+     * @param onProgress Called with 0 and 0.05 before the upload and 1 after it; [content] reports the rest
      * @param content Opens the file for streaming
-     * @param onProgress Callback for upload progress (0.0 to 1.0)
      * @return true if upload succeeded
      */
-    suspend fun uploadSong(
+    suspend fun uploadSongChannel(
         filename: String,
         contentLength: Long,
-        content: () -> InputStream,
         onProgress: ((Float) -> Unit)? = null,
+        content: () -> ByteReadChannel,
     ): Result<Boolean> =
         runCatching {
             require(contentLength in 1 until MAX_UPLOAD_SIZE)
             onProgress?.invoke(0f)
             onProgress?.invoke(0.05f)
-            val uploadResponse =
-                innerTube.uploadSong(
-                    filename = filename,
-                    contentLength = contentLength,
-                    content = {
-                        UploadProgressInputStream(content(), contentLength) { progress ->
-                            onProgress?.invoke(0.05f + progress * 0.95f)
-                        }
-                    },
-                )
+            val uploadResponse = innerTube.uploadSong(filename, contentLength, content)
 
             val uploaded = uploadResponse.headers["X-Goog-Upload-Status"] == "final"
             if (uploaded) onProgress?.invoke(1f)
@@ -3417,29 +3404,4 @@ object YouTube {
     }
 }
 
-internal class UploadProgressInputStream(
-    input: InputStream,
-    private val contentLength: Long,
-    private val onProgress: (Float) -> Unit,
-) : FilterInputStream(input) {
-    private var bytesRead = 0L
-
-    override fun read(): Int =
-        super.read().also { value ->
-            if (value >= 0) reportBytesRead(1)
-        }
-
-    override fun read(
-        buffer: ByteArray,
-        offset: Int,
-        length: Int,
-    ): Int =
-        super.read(buffer, offset, length).also { count ->
-            if (count > 0) reportBytesRead(count)
-        }
-
-    private fun reportBytesRead(count: Int) {
-        bytesRead += count
-        onProgress((bytesRead.toFloat() / contentLength).coerceAtMost(1f))
-    }
-}
+private fun Long.pad(length: Int) = toString().padStart(length, '0')
