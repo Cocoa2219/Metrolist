@@ -2,6 +2,8 @@ import Shared
 import SwiftUI
 
 struct HomeView: View {
+    @Binding var account: String?
+
     var body: some View {
         Loader {
             try await BrowseKt.home()
@@ -10,7 +12,12 @@ struct HomeView: View {
                 ShelfList(shelves: shelves).padding(.vertical)
             }
         }
+        // Recommendations differ per account, so reload when it changes.
+        .id(account)
         .navigationTitle("home")
+        .toolbar {
+            AccountMenu(account: $account)
+        }
     }
 }
 
@@ -30,7 +37,9 @@ struct DetailView: View {
                 .padding()
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(Array(detail.tracks.enumerated()), id: \.offset) { _, track in
-                        ItemRow(item: track)
+                        ItemLink(item: track, siblings: detail.tracks) {
+                            ItemRow(item: track)
+                        }
                     }
                 }
                 .padding(.horizontal)
@@ -71,7 +80,7 @@ struct SearchView: View {
                         ForEach(Array(shelves.enumerated()), id: \.offset) { _, shelf in
                             Section(shelf.title) {
                                 ForEach(Array(shelf.items.enumerated()), id: \.offset) { _, item in
-                                    ItemLink(item: item) {
+                                    ItemLink(item: item, siblings: shelf.items) {
                                         ItemRow(item: item)
                                     }
                                 }
