@@ -22,7 +22,7 @@ extension Item {
         let songs = siblings.filter { $0.kind == ItemKind.song }
         let list = songs.isEmpty ? [self] : songs
         let index = list.firstIndex { $0.id == id } ?? 0
-        let tracks = list.map { Track(id: $0.id, title: $0.title, artist: $0.subtitle, artworkUrl: $0.thumbnail) }
+        let tracks = list.map { PlayerTrack(id: $0.id, title: $0.title, artist: $0.subtitle, artworkUrl: $0.thumbnail) }
         IosPlayer.shared.play(tracks: tracks, startIndex: Int32(index))
     }
 }

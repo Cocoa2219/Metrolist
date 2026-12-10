@@ -50,7 +50,7 @@ import platform.MediaPlayer.MPRemoteCommandCenter
 import platform.MediaPlayer.MPRemoteCommandHandlerStatusSuccess
 import platform.darwin.dispatch_get_main_queue
 
-data class Track(
+data class PlayerTrack(
     val id: String,
     val title: String,
     val artist: String?,
@@ -58,7 +58,7 @@ data class Track(
 )
 
 data class PlayerState(
-    val queue: List<Track> = emptyList(),
+    val queue: List<PlayerTrack> = emptyList(),
     val index: Int = -1,
     val isPlaying: Boolean = false,
     val isLoading: Boolean = false,
@@ -66,7 +66,7 @@ data class PlayerState(
     val durationSeconds: Double = 0.0,
     val error: String? = null,
 ) {
-    val current: Track? get() = queue.getOrNull(index)
+    val current: PlayerTrack? get() = queue.getOrNull(index)
 }
 
 /**
@@ -115,7 +115,7 @@ object IosPlayer {
         }
     }
 
-    fun play(tracks: List<Track>, startIndex: Int) {
+    fun play(tracks: List<PlayerTrack>, startIndex: Int) {
         mutableState.update { PlayerState(queue = tracks) }
         load(startIndex)
     }
