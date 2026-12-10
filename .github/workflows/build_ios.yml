@@ -60,3 +60,23 @@ jobs:
           -destination "generic/platform=iOS Simulator"
           CODE_SIGNING_ALLOWED=NO
           build
+
+      - name: Build unsigned IPA
+        run: |
+          xcodebuild \
+            -project iosApp/Metrolist.xcodeproj \
+            -scheme Metrolist \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/ios \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+          mkdir -p build/ipa/Payload
+          cp -R build/ios/Build/Products/Release-iphoneos/Metrolist.app build/ipa/Payload/
+          (cd build/ipa && zip -qry Metrolist-unsigned.ipa Payload)
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: Metrolist-unsigned-ipa
+          path: build/ipa/Metrolist-unsigned.ipa
