@@ -24,4 +24,10 @@ class CoreTest {
         assertEquals("59.99", 59.994.toFixed(2, 5))
         assertEquals("12", 12.4.toFixed(0))
     }
+
+    @Test
+    fun md5MatchesKnownVectors() {
+        assertEquals("d41d8cd98f00b204e9800998ecf8427e", md5Hex(""))
+        assertEquals("900150983cd24fb0d6963f7d28e17f72", md5Hex("abc"))
+    }
 }

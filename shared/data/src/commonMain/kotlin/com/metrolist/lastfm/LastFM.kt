@@ -3,9 +3,9 @@ package com.metrolist.lastfm
 import com.metrolist.lastfm.models.Authentication
 import com.metrolist.lastfm.models.LastFmError
 import com.metrolist.lastfm.models.TokenResponse
+import com.metrolist.music.core.md5Hex
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
-import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.defaultRequest
 import io.ktor.client.request.*
@@ -14,7 +14,6 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
-import java.security.MessageDigest
 
 object LastFM {
     var sessionKey: String? = null
@@ -25,7 +24,7 @@ object LastFM {
     }
 
     private val client by lazy {
-        HttpClient(OkHttp) {
+        HttpClient {
             install(ContentNegotiation) {
                 json(json)
             }
@@ -35,10 +34,8 @@ object LastFM {
     }
 
     private fun Map<String, String>.apiSig(secret: String): String {
-        val sorted = toSortedMap()
-        val toHash = sorted.entries.joinToString("") { it.key + it.value } + secret
-        val digest = MessageDigest.getInstance("MD5").digest(toHash.toByteArray())
-        return digest.joinToString("") { "%02x".format(it) }
+        val toHash = entries.sortedBy { it.key }.joinToString("") { it.key + it.value } + secret
+        return md5Hex(toHash)
     }
 
     private fun HttpRequestBuilder.lastfmParams(

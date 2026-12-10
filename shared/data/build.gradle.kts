@@ -29,6 +29,9 @@ kotlin {
             api(libs.datastore.core)
             api(libs.compose.runtime.annotation)
             implementation(libs.atomicfu)
+            implementation(libs.ktor.client.core)
+            implementation(libs.ktor.client.content.negotiation)
+            implementation(libs.ktor.serialization.json)
         }
         androidMain.dependencies {
             implementation(libs.core.ktx)

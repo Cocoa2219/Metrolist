@@ -5,7 +5,6 @@ import com.metrolist.shazamkit.models.ShazamRequestJson
 import com.metrolist.shazamkit.models.ShazamResponseJson
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
-import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.header
@@ -21,11 +20,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
-import timber.log.Timber
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
+import co.touchlab.kermit.Logger
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
+import com.metrolist.music.core.currentTimeMillis
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlin.random.Random
 
+@OptIn(ExperimentalUuidApi::class)
 object Shazam {
     private const val TAG = "ShazamApi"
     private const val MIN_REQUEST_INTERVAL_MS = 1000L
@@ -35,10 +38,11 @@ object Shazam {
 
     private var lastRequestTime = 0L
     private val requestMutex = Mutex()
-    private val resultCache = ConcurrentHashMap<String, CachedResult>()
+    private val cacheLock = SynchronizedObject()
+    private val resultCache = mutableMapOf<String, CachedResult>()
 
     private val client by lazy {
-        HttpClient(OkHttp) {
+        HttpClient {
             install(ContentNegotiation) {
                 json(
                     Json {
@@ -95,7 +99,7 @@ object Shazam {
         }
     }
 
-    fun clearCache() = resultCache.clear()
+    fun clearCache() = synchronized(cacheLock) { resultCache.clear() }
 
     private suspend fun executeRequest(
         signature: String,
@@ -108,18 +112,18 @@ object Shazam {
                 enforceRateLimit()
 
                 return performRecognition(signature, sampleDurationMs).also {
-                    Timber.tag(TAG).d("Request succeeded on attempt %d", attempt + 1)
+                    Logger.d("Request succeeded on attempt ${attempt + 1}", tag = TAG)
                 }
             } catch (e: Exception) {
                 lastException = e
-                Timber.tag(TAG).w(e, "Request failed on attempt %d/%d: %s", attempt + 1, MAX_RETRIES, e.message)
+                Logger.w("Request failed on attempt ${attempt + 1}/$MAX_RETRIES: ${e.message}", e, TAG)
 
                 if (e.message?.contains("429") == true ||
                     e.message?.contains("Too many requests", ignoreCase = true) == true
                 ) {
                     if (attempt < MAX_RETRIES - 1) {
                         val delayTime = calculateBackoffDelay(attempt)
-                        Timber.tag(TAG).d("Rate limited, retrying in %dms (attempt %d/%d)", delayTime, attempt + 2, MAX_RETRIES)
+                        Logger.d("Rate limited, retrying in ${delayTime}ms (attempt ${attempt + 2}/$MAX_RETRIES)", tag = TAG)
                         delay(delayTime)
                         continue
                     }
@@ -139,9 +143,9 @@ object Shazam {
         signature: String,
         sampleDurationMs: Long,
     ): RecognitionResult {
-        val timestamp = System.currentTimeMillis() / 1000
-        val uuid1 = UUID.randomUUID().toString().uppercase()
-        val uuid2 = UUID.randomUUID().toString()
+        val timestamp = currentTimeMillis() / 1000
+        val uuid1 = Uuid.random().toString().uppercase()
+        val uuid2 = Uuid.random().toString()
 
         val request =
             ShazamRequestJson(
@@ -161,7 +165,7 @@ object Shazam {
                 timezone = timezones.random(),
             )
 
-        Timber.tag(TAG).d("Sending recognition request to Shazam API")
+        Logger.d("Sending recognition request to Shazam API", tag = TAG)
         val response =
             client.post("https://amp.shazam.com/discovery/v5/en/US/android/-/tag/$uuid1/$uuid2") {
                 parameter("sync", "true")
@@ -179,7 +183,7 @@ object Shazam {
 
         if (!response.status.isSuccess()) {
             val statusCode = response.status.value
-            Timber.tag(TAG).w("Shazam API returned HTTP %d", statusCode)
+            Logger.w("Shazam API returned HTTP $statusCode", tag = TAG)
             when (statusCode) {
                 429 -> throw Exception("Too many requests")
                 404 -> throw Exception("No match found")
@@ -189,7 +193,7 @@ object Shazam {
         }
 
         val shazamResponse = response.body<ShazamResponseJson>()
-        Timber.tag(TAG).d("Shazam API response received, hasTrack=%s", shazamResponse.track != null)
+        Logger.d("Shazam API response received, hasTrack=${shazamResponse.track != null}", tag = TAG)
         return shazamResponse.toRecognitionResult()
             ?: throw Exception("No match found")
     }
@@ -198,7 +202,7 @@ object Shazam {
      * Enforce minimum time between requests
      */
     private suspend fun enforceRateLimit() {
-        val currentTime = System.currentTimeMillis()
+        val currentTime = currentTimeMillis()
         val timeSinceLastRequest = currentTime - lastRequestTime
 
         if (timeSinceLastRequest < MIN_REQUEST_INTERVAL_MS) {
@@ -206,7 +210,7 @@ object Shazam {
             delay(delayTime)
         }
 
-        lastRequestTime = System.currentTimeMillis()
+        lastRequestTime = currentTimeMillis()
     }
 
     /**
@@ -222,16 +226,16 @@ object Shazam {
     /**
      * Get result from cache
      */
-    private fun getCachedResult(key: String): RecognitionResult? {
+    private fun getCachedResult(key: String): RecognitionResult? = synchronized(cacheLock) {
         val cached = resultCache[key] ?: return null
-        val currentTime = System.currentTimeMillis()
+        val currentTime = currentTimeMillis()
 
         if (currentTime - cached.timestamp > CACHE_DURATION_MS) {
             resultCache.remove(key)
             return null
         }
 
-        return cached.result
+        cached.result
     }
 
     /**
@@ -240,13 +244,13 @@ object Shazam {
     private fun cacheResult(
         key: String,
         result: RecognitionResult,
-    ) {
+    ) = synchronized(cacheLock) {
         resultCache[key] =
             CachedResult(
-                timestamp = System.currentTimeMillis(),
+                timestamp = currentTimeMillis(),
                 result = result,
             )
-        Timber.tag(TAG).d("Result cached for key=%s (cache size=%d)", key, resultCache.size)
+        Logger.d("Result cached for key=$key (cache size=${resultCache.size})", tag = TAG)
 
         cleanupCache()
     }
@@ -256,17 +260,10 @@ object Shazam {
      */
     private fun cleanupCache() {
         if (resultCache.size < 100) return
-        Timber.tag(TAG).d("Cache cleanup: %d entries, pruning expired", resultCache.size)
-
-        val currentTime = System.currentTimeMillis()
-        val iterator = resultCache.entries.iterator()
-
-        while (iterator.hasNext()) {
-            val entry = iterator.next()
-            if (currentTime - entry.value.timestamp > CACHE_DURATION_MS) {
-                iterator.remove()
-            }
-        }
+        Logger.d("Cache cleanup: ${resultCache.size} entries, pruning expired", tag = TAG)
+        
+        val currentTime = currentTimeMillis()
+        resultCache.values.removeAll { currentTime - it.timestamp > CACHE_DURATION_MS }
     }
 
     /**
