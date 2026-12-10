@@ -98,6 +98,9 @@ output-metadata.json
 # Binary files and core dumps
 core
 core.*
+# ...but not the shared:core module or its packages
+!shared/core/
+!**/src/**/core/
 *.so
 *.bin
 .env
