@@ -6,8 +6,15 @@
 package com.metrolist.music.constants
 
 import com.metrolist.music.ui.screens.OptionStats
-import java.time.LocalDateTime
-import java.time.ZoneOffset
+import com.metrolist.music.core.LocalDateTime
+import com.metrolist.music.core.localDateTimeOf
+import com.metrolist.music.core.minusDays
+import com.metrolist.music.core.minusMonths
+import com.metrolist.music.core.minusWeeks
+import com.metrolist.music.core.minusYears
+import com.metrolist.music.core.nowLocalDateTime
+import com.metrolist.music.core.withDayOfMonth
+import com.metrolist.music.core.withMonth
 
 enum class StatPeriod {
     WEEK_1,
@@ -21,31 +28,26 @@ enum class StatPeriod {
     fun toLocalDateTime(): LocalDateTime =
         when (this) {
             WEEK_1 ->
-                LocalDateTime
-                    .now()
+                nowLocalDateTime()
                     .minusWeeks(1)
 
             MONTH_1 ->
-                LocalDateTime
-                    .now()
+                nowLocalDateTime()
                     .minusMonths(1)
 
             MONTH_3 ->
-                LocalDateTime
-                    .now()
+                nowLocalDateTime()
                     .minusMonths(3)
 
             MONTH_6 ->
-                LocalDateTime
-                    .now()
+                nowLocalDateTime()
                     .minusMonths(6)
 
             YEAR_1 ->
-                LocalDateTime
-                    .now()
+                nowLocalDateTime()
                     .minusMonths(12)
 
-            ALL -> LocalDateTime.of(1970, 1, 1, 0, 0)
+            ALL -> localDateTimeOf(1970, 1, 1)
         }
 }
 
@@ -55,22 +57,19 @@ fun statToPeriod(
 ): LocalDateTime =
     when (selection) {
         OptionStats.WEEKS -> {
-            LocalDateTime
-                .now()
+            nowLocalDateTime()
                 .minusWeeks(test.toLong())
                 .minusDays(1)
         }
 
         OptionStats.MONTHS -> {
-            LocalDateTime
-                .now()
+            nowLocalDateTime()
                 .withDayOfMonth(1)
                 .minusMonths(test.toLong())
         }
 
         OptionStats.YEARS -> {
-            LocalDateTime
-                .now()
+            nowLocalDateTime()
                 .withDayOfMonth(1)
                 .withMonth(1)
                 .minusYears(test.toLong())
@@ -79,5 +78,32 @@ fun statToPeriod(
         OptionStats.CONTINUOUS -> {
             val index = if (test >= StatPeriod.entries.size) 0 else test
             StatPeriod.entries[index].toLocalDateTime()
+        }
+    }
+
+fun MyTopFilter.toLocalDateTime(): LocalDateTime =
+    when (this) {
+        MyTopFilter.DAY -> {
+            nowLocalDateTime()
+                .minusDays(1)
+        }
+
+        MyTopFilter.WEEK -> {
+            nowLocalDateTime()
+                .minusWeeks(1)
+        }
+
+        MyTopFilter.MONTH -> {
+            nowLocalDateTime()
+                .minusMonths(1)
+        }
+
+        MyTopFilter.YEAR -> {
+            nowLocalDateTime()
+                .minusMonths(12)
+        }
+
+        MyTopFilter.ALL_TIME -> {
+            localDateTimeOf(1970, 1, 1)
         }
     }
