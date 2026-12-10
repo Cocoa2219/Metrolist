@@ -8,24 +8,15 @@ import androidx.room.immediateTransaction
 import androidx.room.migration.AutoMigrationSpec
 import androidx.room.useWriterConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import com.metrolist.music.core.appSupportDirectory
 import com.metrolist.music.core.ioDispatcher
-import platform.Foundation.NSApplicationSupportDirectory
-import platform.Foundation.NSFileManager
-import platform.Foundation.NSUserDomainMask
 
 internal actual suspend fun <R> InternalDatabase.inTransaction(block: suspend () -> R): R =
     useWriterConnection { transactor -> transactor.immediateTransaction { block() } }
 
 /** Opens (creating it on first launch) the database in Application Support. */
 fun createMusicDatabase(dbName: String = InternalDatabase.DB_NAME): MusicDatabase {
-    val directory = NSFileManager.defaultManager.URLForDirectory(
-        directory = NSApplicationSupportDirectory,
-        inDomain = NSUserDomainMask,
-        appropriateForURL = null,
-        create = true,
-        error = null,
-    )
-    val path = requireNotNull(directory?.path) { "No Application Support directory" } + "/" + dbName
+    val path = appSupportDirectory() + "/" + dbName
     return MusicDatabase(
         Room.databaseBuilder<InternalDatabase>(name = path)
             .setDriver(BundledSQLiteDriver())

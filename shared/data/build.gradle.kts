@@ -32,6 +32,7 @@ kotlin {
         }
         androidMain.dependencies {
             implementation(libs.core.ktx)
+            implementation(libs.datastore)
         }
         iosMain.dependencies {
             implementation(libs.sqlite.bundled)
