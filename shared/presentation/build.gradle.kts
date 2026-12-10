@@ -1,0 +1,33 @@
+plugins {
+    id("org.jetbrains.kotlin.multiplatform")
+    id("com.android.kotlin.multiplatform.library")
+}
+
+kotlin {
+    jvmToolchain(21)
+
+    android {
+        namespace = "com.metrolist.shared.presentation"
+        compileSdk = 37
+        minSdk = 26
+    }
+
+    // The one framework the iOS app links; it re-exports every shared layer.
+    listOf(iosArm64(), iosSimulatorArm64()).forEach { target ->
+        target.binaries.framework {
+            baseName = "Shared"
+            isStatic = true
+            export(project(":shared:core"))
+            export(project(":shared:data"))
+            export(project(":shared:playback"))
+        }
+    }
+
+    sourceSets {
+        commonMain.dependencies {
+            api(project(":shared:core"))
+            api(project(":shared:data"))
+            api(project(":shared:playback"))
+        }
+    }
+}
