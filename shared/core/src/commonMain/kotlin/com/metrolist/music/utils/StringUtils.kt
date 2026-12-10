@@ -5,6 +5,8 @@
 
 package com.metrolist.music.utils
 
+import com.metrolist.music.core.padZero
+
 fun makeTimeString(duration: Long?): String {
     if (duration == null || duration < 0) return ""
     var sec = duration / 1000
@@ -15,9 +17,9 @@ fun makeTimeString(duration: Long?): String {
     val minute = sec / 60
     sec %= 60
     return when {
-        day > 0 -> "%d:%02d:%02d:%02d".format(day, hour, minute, sec)
-        hour > 0 -> "%d:%02d:%02d".format(hour, minute, sec)
-        else -> "%d:%02d".format(minute, sec)
+        day > 0 -> "$day:${hour.padZero(2)}:${minute.padZero(2)}:${sec.padZero(2)}"
+        hour > 0 -> "$hour:${minute.padZero(2)}:${sec.padZero(2)}"
+        else -> "$minute:${sec.padZero(2)}"
     }
 }
 

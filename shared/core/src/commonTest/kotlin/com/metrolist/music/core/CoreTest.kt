@@ -1,5 +1,6 @@
 package com.metrolist.music.core
 
+import com.metrolist.music.utils.makeTimeString
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -29,5 +30,13 @@ class CoreTest {
     fun md5MatchesKnownVectors() {
         assertEquals("d41d8cd98f00b204e9800998ecf8427e", md5Hex(""))
         assertEquals("900150983cd24fb0d6963f7d28e17f72", md5Hex("abc"))
+    }
+
+    @Test
+    fun makeTimeStringMatchesTheOldFormat() {
+        assertEquals("", makeTimeString(null))
+        assertEquals("0:05", makeTimeString(5_000))
+        assertEquals("1:02:03", makeTimeString(3_723_000))
+        assertEquals("1:00:00:09", makeTimeString(86_409_000))
     }
 }
