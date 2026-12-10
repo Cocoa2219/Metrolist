@@ -13,8 +13,8 @@ import com.metrolist.music.db.entities.Song
 import com.metrolist.music.db.entities.SongEntity
 import com.metrolist.music.ui.utils.resize
 import com.metrolist.music.utils.ArtistNameAliases
-import java.io.Serializable
-import java.time.LocalDateTime
+import com.metrolist.music.core.JvmSerializable
+import com.metrolist.music.core.LocalDateTime
 
 @Immutable
 data class MediaMetadata(
@@ -35,19 +35,19 @@ data class MediaMetadata(
     val suggestedBy: String? = null,
     val isEpisode: Boolean = false,
     val uploadEntityId: String? = null,
-) : Serializable {
+) : JvmSerializable {
     val isVideoSong: Boolean
         get() = musicVideoType != null && musicVideoType != MUSIC_VIDEO_TYPE_ATV
 
     data class Artist(
         val id: String?,
         val name: String,
-    ) : Serializable
+    ) : JvmSerializable
 
     data class Album(
         val id: String,
         val title: String,
-    ) : Serializable
+    ) : JvmSerializable
 
     fun toSongEntity() =
         SongEntity(

@@ -12,7 +12,7 @@ import androidx.room.Relation
 
 @Immutable
 data class Song
-@JvmOverloads
+@kotlin.jvm.JvmOverloads
 constructor(
     @Embedded val song: SongEntity,
 

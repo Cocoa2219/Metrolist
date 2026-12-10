@@ -5,10 +5,11 @@
 
 package com.metrolist.music.db.entities
 
+import com.metrolist.music.core.nowLocalDateTime
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
-import java.time.LocalDateTime
+import com.metrolist.music.core.LocalDateTime
 
 @Entity(
     tableName = "recognition_history",
@@ -35,6 +36,6 @@ data class RecognitionHistory(
     val spotifyUrl: String? = null,
     val isrc: String? = null,
     val youtubeVideoId: String? = null,
-    val recognizedAt: LocalDateTime = LocalDateTime.now(),
+    val recognizedAt: LocalDateTime = nowLocalDateTime(),
     val liked: Boolean = false
 )

@@ -5,24 +5,23 @@
 
 package com.metrolist.music.db
 
+import com.metrolist.music.core.nowLocalDateTime
 import android.annotation.SuppressLint
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.content.ContentValues
 import androidx.core.content.contentValuesOf
 import androidx.room.AutoMigration
-import androidx.room.Database
 import androidx.room.DeleteColumn
 import androidx.room.DeleteTable
 import androidx.room.RenameColumn
 import androidx.room.Room
 import androidx.room.RoomDatabase
-import androidx.room.TypeConverters
 import androidx.room.migration.AutoMigrationSpec
 import androidx.room.migration.Migration
 import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
-import com.metrolist.music.db.daos.SpeedDialDao
 import com.metrolist.music.db.entities.AlbumArtistMap
 import com.metrolist.music.db.entities.AlbumEntity
 import com.metrolist.music.db.entities.ArtistEntity
@@ -44,200 +43,97 @@ import com.metrolist.music.db.entities.SongEntity
 import com.metrolist.music.db.entities.SortedSongAlbumMap
 import com.metrolist.music.db.entities.SortedSongArtistMap
 import com.metrolist.music.db.entities.SpeedDialItem
-import com.metrolist.music.extensions.toSQLiteQuery
-import timber.log.Timber
+import co.touchlab.kermit.Logger
 import java.io.File
 import java.text.SimpleDateFormat
 import java.time.Instant
-import java.time.LocalDateTime
+import com.metrolist.music.core.LocalDateTime
 import java.time.ZoneOffset
 import java.util.Date
 import java.util.Locale
+import androidx.sqlite.db.SimpleSQLiteQuery
 
-class MusicDatabase(
-    private val delegate: InternalDatabase,
-) : DatabaseDao by delegate.dao {
-    val speedDialDao: SpeedDialDao
-        get() = delegate.speedDialDao
+val MusicDatabase.openHelper: SupportSQLiteOpenHelper
+    get() = delegate.openHelper
 
-    val openHelper: SupportSQLiteOpenHelper
-        get() = delegate.openHelper
+internal actual suspend fun <R> InternalDatabase.inTransaction(block: suspend () -> R): R = withTransaction(block)
 
-    fun query(block: MusicDatabase.() -> Unit) =
-        with(delegate) {
-            queryExecutor.execute {
-                block(this@MusicDatabase)
-            }
+private fun String.toSQLiteQuery() = SimpleSQLiteQuery(this)
+
+/**
+ * Reads the SQLite user_version pragma from a database file without
+ * involving Room. Returns -1 if the file cannot be read.
+ */
+fun InternalDatabase.Companion.readDatabaseVersion(dbPath: String): Int {
+    return try {
+        val file = File(dbPath)
+        if (!file.exists()) return -1
+        android.database.sqlite.SQLiteDatabase.openDatabase(
+            dbPath,
+            null,
+            android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
+        ).use { rawDb ->
+            rawDb.version
         }
-
-    fun transaction(block: MusicDatabase.() -> Unit) =
-        with(delegate) {
-            transactionExecutor.execute {
-                runInTransaction {
-                    block(this@MusicDatabase)
-                }
-            }
-        }
-
-    suspend fun withTransaction(block: suspend MusicDatabase.() -> Unit) =
-        delegate.withTransaction {
-            block(this@MusicDatabase)
-        }
-
-    fun close() = delegate.close()
+    } catch (e: Exception) {
+        Logger.e("Failed to read database version from $dbPath", e, "MusicDatabase")
+        -1
+}
 }
 
-@Database(
-    entities = [
-        SongEntity::class,
-        ArtistEntity::class,
-        AlbumEntity::class,
-        PlaylistEntity::class,
-        SongArtistMap::class,
-        SongAlbumMap::class,
-        AlbumArtistMap::class,
-        PlaylistSongMap::class,
-        SearchHistory::class,
-        FormatEntity::class,
-        LyricsEntity::class,
-        Event::class,
-        RelatedSongMap::class,
-        SetVideoIdEntity::class,
-        PlayCountEntity::class,
-        RecognitionHistory::class,
-        SpeedDialItem::class,
-        PodcastEntity::class,
-    ],
-    views = [
-        SortedSongArtistMap::class,
-        SortedSongAlbumMap::class,
-        PlaylistSongMapPreview::class,
-    ],
-    version = 38,
-    exportSchema = true,
-    autoMigrations = [
-        AutoMigration(from = 2, to = 3),
-        AutoMigration(from = 3, to = 4),
-        AutoMigration(from = 4, to = 5),
-        AutoMigration(from = 5, to = 6, spec = Migration5To6::class),
-        AutoMigration(from = 6, to = 7, spec = Migration6To7::class),
-        AutoMigration(from = 7, to = 8, spec = Migration7To8::class),
-        AutoMigration(from = 8, to = 9),
-        AutoMigration(from = 9, to = 10, spec = Migration9To10::class),
-        AutoMigration(from = 10, to = 11, spec = Migration10To11::class),
-        AutoMigration(from = 11, to = 12, spec = Migration11To12::class),
-        AutoMigration(from = 12, to = 13, spec = Migration12To13::class),
-        AutoMigration(from = 13, to = 14, spec = Migration13To14::class),
-        AutoMigration(from = 14, to = 15),
-        AutoMigration(from = 15, to = 16),
-        AutoMigration(from = 16, to = 17, spec = Migration16To17::class),
-        AutoMigration(from = 17, to = 18),
-        AutoMigration(from = 18, to = 19, spec = Migration18To19::class),
-        AutoMigration(from = 19, to = 20, spec = Migration19To20::class),
-        AutoMigration(from = 20, to = 21, spec = Migration20To21::class),
-        AutoMigration(from = 21, to = 22, spec = Migration21To22::class),
-        AutoMigration(from = 22, to = 23, spec = Migration22To23::class),
-        AutoMigration(from = 23, to = 24, spec = Migration23To24::class),
-        AutoMigration(from = 24, to = 25),
-        AutoMigration(from = 25, to = 26),
-        AutoMigration(from = 26, to = 27),
-        AutoMigration(from = 27, to = 28),
-        AutoMigration(from = 28, to = 29),
-        AutoMigration(from = 29, to = 30, spec = Migration29To30::class),
-        AutoMigration(from = 30, to = 31),
-        AutoMigration(from = 31, to = 32),
-        AutoMigration(from = 32, to = 33),
-        AutoMigration(from = 33, to = 34),
-        AutoMigration(from = 34, to = 35),
-        AutoMigration(from = 35, to = 36, spec = Migration35To36::class),
-        AutoMigration(from = 36, to = 37),
-        AutoMigration(from = 37, to = 38),
-    ],
-)
-@TypeConverters(Converters::class)
-abstract class InternalDatabase : RoomDatabase() {
-    abstract val dao: DatabaseDao
-    abstract val speedDialDao: SpeedDialDao
+fun InternalDatabase.Companion.build(
+    context: Context,
+    dbName: String = InternalDatabase.DB_NAME,
+    withPragmaCallback: Boolean = true,
+): InternalDatabase {
+    val builder = Room
+        .databaseBuilder<InternalDatabase>(context, dbName)
+        .openHelperFactory(BackupBeforeMigrationFactory(context, dbName))
+        .addMigrations(
+            MIGRATION_1_2,
+            MIGRATION_21_24,
+            MIGRATION_22_24,
+            MIGRATION_24_25,
+        ).fallbackToDestructiveMigration(false)
+        .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
+        .setTransactionExecutor(
+            java.util.concurrent.Executors
+                .newFixedThreadPool(4),
+        ).setQueryExecutor(
+            java.util.concurrent.Executors
+                .newFixedThreadPool(4),
+        )
 
-    companion object {
-        const val DB_NAME = "song.db"
-
-        /**
-         * Reads the SQLite user_version pragma from a database file without
-         * involving Room. Returns -1 if the file cannot be read.
-         */
-        fun readDatabaseVersion(dbPath: String): Int {
-            return try {
-                val file = File(dbPath)
-                if (!file.exists()) return -1
-                android.database.sqlite.SQLiteDatabase.openDatabase(
-                    dbPath,
-                    null,
-                    android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
-                ).use { rawDb ->
-                    rawDb.version
+    if (withPragmaCallback) {
+        builder.addCallback(
+            object : RoomDatabase.Callback() {
+                override fun onCreate(db: SupportSQLiteDatabase) {
+                    super.onCreate(db)
+                    applyPragmaSettings(db)
                 }
-            } catch (e: Exception) {
-                Timber.tag("MusicDatabase").e(e, "Failed to read database version from $dbPath")
-                -1
-            }
-        }
 
-        fun build(
-            context: Context,
-            dbName: String = DB_NAME,
-            withPragmaCallback: Boolean = true,
-        ): InternalDatabase {
-            val builder = Room
-                .databaseBuilder(context, InternalDatabase::class.java, dbName)
-                .openHelperFactory(BackupBeforeMigrationFactory(context, dbName))
-                .addMigrations(
-                    MIGRATION_1_2,
-                    MIGRATION_21_24,
-                    MIGRATION_22_24,
-                    MIGRATION_24_25,
-                ).fallbackToDestructiveMigration(false)
-                .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-                .setTransactionExecutor(
-                    java.util.concurrent.Executors
-                        .newFixedThreadPool(4),
-                ).setQueryExecutor(
-                    java.util.concurrent.Executors
-                        .newFixedThreadPool(4),
-                )
+                override fun onOpen(db: SupportSQLiteDatabase) {
+                    super.onOpen(db)
+                    applyPragmaSettings(db)
+                }
 
-            if (withPragmaCallback) {
-                builder.addCallback(
-                    object : RoomDatabase.Callback() {
-                        override fun onCreate(db: SupportSQLiteDatabase) {
-                            super.onCreate(db)
-                            applyPragmaSettings(db)
-                        }
-
-                        override fun onOpen(db: SupportSQLiteDatabase) {
-                            super.onOpen(db)
-                            applyPragmaSettings(db)
-                        }
-
-                        override fun onDestructiveMigration(db: SupportSQLiteDatabase) {
-                            super.onDestructiveMigration(db)
-                            backupDatabase(context, dbName)
-                        }
-                    },
-                )
-            }
-
-            return builder.build()
-        }
-
-        fun newInstance(context: Context): MusicDatabase =
-            MusicDatabase(delegate = build(context))
-
-        fun newInternalDatabaseInstance(context: Context, dbName: String = DB_NAME): InternalDatabase =
-            build(context, dbName)
-
-    }
+                override fun onDestructiveMigration(db: SupportSQLiteDatabase) {
+                    super.onDestructiveMigration(db)
+                    backupDatabase(context, dbName)
+                }
+            },
+        )
 }
+
+    return builder.build()
+}
+
+fun InternalDatabase.Companion.newInstance(context: Context): MusicDatabase =
+    MusicDatabase(delegate = build(context))
+
+fun InternalDatabase.Companion.newInternalDatabaseInstance(context: Context, dbName: String = InternalDatabase.DB_NAME): InternalDatabase =
+    build(context, dbName)
+
 
 private fun applyPragmaSettings(db: SupportSQLiteDatabase) {
     try {
@@ -246,7 +142,7 @@ private fun applyPragmaSettings(db: SupportSQLiteDatabase) {
         db.query("PRAGMA wal_autocheckpoint = 1000").close()
         db.query("PRAGMA synchronous = NORMAL").close()
     } catch (e: Exception) {
-        Timber.tag("MusicDatabase").e(e, "Failed to set PRAGMA settings")
+        Logger.e("Failed to set PRAGMA settings", e, "MusicDatabase")
     }
 }
 
@@ -273,7 +169,7 @@ private fun backupDatabase(
             }
             true
         } catch (e: Exception) {
-            Timber.tag("DatabaseBackup").e(e, "Failed to copy ${src.name}")
+            Logger.e("Failed to copy ${src.name}", e, "DatabaseBackup")
             false
         }
 
@@ -285,7 +181,7 @@ private fun backupDatabase(
         File("${dbFile.absolutePath}-shm").takeIf { it.exists() }?.let {
             copyFile(it, File("$backupBase.db-shm"))
         }
-        Timber.tag("DatabaseBackup").i("Backed up database to $backupBase.db")
+        Logger.i("Backed up database to $backupBase.db", tag = "DatabaseBackup")
     }
     return if (success) File("$backupBase.db") else null
 }
@@ -324,7 +220,7 @@ private class BackupCallback(
         oldVersion: Int,
         newVersion: Int,
     ) {
-        Timber.tag("DatabaseBackup").i("Database upgrade $oldVersion -> $newVersion, backing up first")
+        Logger.i("Database upgrade $oldVersion -> $newVersion, backing up first", tag = "DatabaseBackup")
         backupDatabase(context, dbName)
         delegate.onUpgrade(db, oldVersion, newVersion)
     }
@@ -334,7 +230,7 @@ private class BackupCallback(
         oldVersion: Int,
         newVersion: Int,
     ) {
-        Timber.tag("DatabaseBackup").i("Database downgrade $oldVersion -> $newVersion, backing up first")
+        Logger.i("Database downgrade $oldVersion -> $newVersion, backing up first", tag = "DatabaseBackup")
         backupDatabase(context, dbName)
         delegate.onDowngrade(db, oldVersion, newVersion)
     }
@@ -392,8 +288,8 @@ val MIGRATION_1_2 =
                 val liked: Boolean = false,
                 val totalPlayTime: Long = 0,
                 val downloadState: Int = 0,
-                val createDate: LocalDateTime = LocalDateTime.now(),
-                val modifyDate: LocalDateTime = LocalDateTime.now(),
+                val createDate: LocalDateTime = nowLocalDateTime(),
+                val modifyDate: LocalDateTime = nowLocalDateTime(),
             )
 
             val converters = Converters()
@@ -572,8 +468,8 @@ val MIGRATION_1_2 =
                     contentValuesOf(
                         "id" to playlist.id,
                         "name" to playlist.name,
-                        "createDate" to converters.dateToTimestamp(LocalDateTime.now()),
-                        "lastUpdateTime" to converters.dateToTimestamp(LocalDateTime.now()),
+                        "createDate" to converters.dateToTimestamp(nowLocalDateTime()),
+                        "lastUpdateTime" to converters.dateToTimestamp(nowLocalDateTime()),
                     ),
                 )
             }
@@ -605,182 +501,6 @@ val MIGRATION_22_24 =
         }
     }
 
-// ===== AutoMigration Specs =====
-
-@DeleteColumn.Entries(
-    DeleteColumn(tableName = "song", columnName = "isTrash"),
-    DeleteColumn(tableName = "playlist", columnName = "author"),
-    DeleteColumn(tableName = "playlist", columnName = "authorId"),
-    DeleteColumn(tableName = "playlist", columnName = "year"),
-    DeleteColumn(tableName = "playlist", columnName = "thumbnailUrl"),
-    DeleteColumn(tableName = "playlist", columnName = "createDate"),
-    DeleteColumn(tableName = "playlist", columnName = "lastUpdateTime"),
-)
-@RenameColumn.Entries(
-    RenameColumn(
-        tableName = "song",
-        fromColumnName = "download_state",
-        toColumnName = "downloadState",
-    ),
-    RenameColumn(tableName = "song", fromColumnName = "create_date", toColumnName = "createDate"),
-    RenameColumn(tableName = "song", fromColumnName = "modify_date", toColumnName = "modifyDate"),
-)
-class Migration5To6 : AutoMigrationSpec {
-    override fun onPostMigrate(db: SupportSQLiteDatabase) {
-        db.query("SELECT id FROM playlist WHERE id NOT LIKE 'LP%'").use { cursor ->
-            while (cursor.moveToNext()) {
-                db.execSQL(
-                    "UPDATE playlist SET browseId = '${cursor.getString(0)}' WHERE id = '${cursor.getString(0)}'",
-                )
-            }
-        }
-    }
-}
-
-class Migration6To7 : AutoMigrationSpec {
-    override fun onPostMigrate(db: SupportSQLiteDatabase) {
-        db.query("SELECT id, createDate FROM song").use { cursor ->
-            while (cursor.moveToNext()) {
-                db.execSQL(
-                    "UPDATE song SET inLibrary = ${cursor.getLong(1)} WHERE id = '${cursor.getString(0)}'",
-                )
-            }
-        }
-    }
-}
-
-@DeleteColumn.Entries(
-    DeleteColumn(tableName = "song", columnName = "createDate"),
-    DeleteColumn(tableName = "song", columnName = "modifyDate"),
-)
-class Migration7To8 : AutoMigrationSpec
-
-@DeleteTable.Entries(
-    DeleteTable(tableName = "download"),
-)
-class Migration9To10 : AutoMigrationSpec
-
-@DeleteColumn.Entries(
-    DeleteColumn(tableName = "song", columnName = "downloadState"),
-    DeleteColumn(tableName = "artist", columnName = "bannerUrl"),
-    DeleteColumn(tableName = "artist", columnName = "description"),
-    DeleteColumn(tableName = "artist", columnName = "createDate"),
-)
-class Migration10To11 : AutoMigrationSpec
-
-@DeleteColumn.Entries(
-    DeleteColumn(tableName = "album", columnName = "createDate"),
-)
-class Migration11To12 : AutoMigrationSpec {
-    override fun onPostMigrate(db: SupportSQLiteDatabase) {
-        db.execSQL("UPDATE album SET bookmarkedAt = lastUpdateTime")
-        db.query("SELECT DISTINCT albumId, albumName FROM song").use { cursor ->
-            while (cursor.moveToNext()) {
-                val albumId = cursor.getString(0)
-                val albumName = cursor.getString(1)
-                db.insert(
-                    table = "album",
-                    conflictAlgorithm = SQLiteDatabase.CONFLICT_IGNORE,
-                    values =
-                        contentValuesOf(
-                            "id" to albumId,
-                            "title" to albumName,
-                            "songCount" to 0,
-                            "duration" to 0,
-                            "lastUpdateTime" to 0,
-                        ),
-                )
-            }
-        }
-        db.query("CREATE INDEX IF NOT EXISTS `index_song_albumId` ON `song` (`albumId`)")
-    }
-}
-
-class Migration12To13 : AutoMigrationSpec {
-    override fun onPostMigrate(db: SupportSQLiteDatabase) {
-    }
-}
-
-class Migration13To14 : AutoMigrationSpec {
-    @SuppressLint("Range")
-    override fun onPostMigrate(db: SupportSQLiteDatabase) {
-        db.execSQL("UPDATE playlist SET createdAt = '${Converters().dateToTimestamp(LocalDateTime.now())}'")
-        db.execSQL(
-            "UPDATE playlist SET lastUpdateTime = '${Converters().dateToTimestamp(LocalDateTime.now())}'",
-        )
-    }
-}
-
-@DeleteColumn.Entries(
-    DeleteColumn(tableName = "song", columnName = "isLocal"),
-    DeleteColumn(tableName = "song", columnName = "localPath"),
-    DeleteColumn(tableName = "artist", columnName = "isLocal"),
-    DeleteColumn(tableName = "playlist", columnName = "isLocal"),
-)
-class Migration16To17 : AutoMigrationSpec {
-    override fun onPostMigrate(db: SupportSQLiteDatabase) {
-        db.execSQL("UPDATE playlist SET bookmarkedAt = lastUpdateTime")
-        db.execSQL("UPDATE playlist SET isEditable = 1 WHERE browseId IS NOT NULL")
-    }
-}
-
-class Migration18To19 : AutoMigrationSpec {
-    override fun onPostMigrate(db: SupportSQLiteDatabase) {
-        db.execSQL("UPDATE song SET explicit = 0 WHERE explicit IS NULL")
-    }
-}
-
-class Migration19To20 : AutoMigrationSpec {
-    override fun onPostMigrate(db: SupportSQLiteDatabase) {
-        db.execSQL("UPDATE song SET explicit = 0 WHERE explicit IS NULL")
-    }
-}
-
-@DeleteColumn.Entries(
-    DeleteColumn(
-        tableName = "song",
-        columnName = "artistName",
-    ),
-)
-class Migration20To21 : AutoMigrationSpec
-
-class Migration21To22 : AutoMigrationSpec {
-    override fun onPostMigrate(db: SupportSQLiteDatabase) {
-        try {
-            db.execSQL("ALTER TABLE song ADD COLUMN libraryAddToken TEXT DEFAULT ''")
-        } catch (e: Exception) {
-            Timber.tag("Migration21To22").w(e, "Column may already exist")
-        }
-        try {
-            db.execSQL("ALTER TABLE song ADD COLUMN libraryRemoveToken TEXT DEFAULT ''")
-        } catch (e: Exception) {
-            Timber.tag("Migration21To22").w(e, "Column may already exist")
-        }
-        try {
-            db.execSQL("ALTER TABLE song ADD COLUMN romanizeLyrics INTEGER NOT NULL DEFAULT 1")
-        } catch (e: Exception) {
-            Timber.tag("Migration21To22").w(e, "Column may already exist")
-        }
-        try {
-            db.execSQL("ALTER TABLE song ADD COLUMN isDownloaded INTEGER NOT NULL DEFAULT 0")
-        } catch (e: Exception) {
-            Timber.tag("Migration21To22").w(e, "Column may already exist")
-        }
-    }
-}
-
-class Migration22To23 : AutoMigrationSpec {
-    override fun onPostMigrate(db: SupportSQLiteDatabase) {
-        // No changes needed for 22→23
-    }
-}
-
-class Migration23To24 : AutoMigrationSpec {
-    override fun onPostMigrate(db: SupportSQLiteDatabase) {
-        addVersion24ColumnsIfMissing(db)
-    }
-}
-
 val MIGRATION_24_25 =
     object : Migration(24, 25) {
         override fun migrate(db: SupportSQLiteDatabase) {
@@ -803,7 +523,161 @@ val MIGRATION_24_25 =
         }
     }
 
-class Migration29To30 : AutoMigrationSpec {
+
+// ===== AutoMigration Specs =====
+
+@DeleteColumn(tableName = "song", columnName = "isTrash")
+@DeleteColumn(tableName = "playlist", columnName = "author")
+@DeleteColumn(tableName = "playlist", columnName = "authorId")
+@DeleteColumn(tableName = "playlist", columnName = "year")
+@DeleteColumn(tableName = "playlist", columnName = "thumbnailUrl")
+@DeleteColumn(tableName = "playlist", columnName = "createDate")
+@DeleteColumn(tableName = "playlist", columnName = "lastUpdateTime")
+@RenameColumn(tableName = "song", fromColumnName = "download_state", toColumnName = "downloadState")
+@RenameColumn(tableName = "song", fromColumnName = "create_date", toColumnName = "createDate")
+@RenameColumn(tableName = "song", fromColumnName = "modify_date", toColumnName = "modifyDate")
+actual class Migration5To6 actual constructor() : AutoMigrationSpec {
+    override fun onPostMigrate(db: SupportSQLiteDatabase) {
+        db.query("SELECT id FROM playlist WHERE id NOT LIKE 'LP%'").use { cursor ->
+            while (cursor.moveToNext()) {
+                db.execSQL(
+                    "UPDATE playlist SET browseId = '${cursor.getString(0)}' WHERE id = '${cursor.getString(0)}'",
+                )
+            }
+        }
+    }
+}
+
+actual class Migration6To7 actual constructor() : AutoMigrationSpec {
+    override fun onPostMigrate(db: SupportSQLiteDatabase) {
+        db.query("SELECT id, createDate FROM song").use { cursor ->
+            while (cursor.moveToNext()) {
+                db.execSQL(
+                    "UPDATE song SET inLibrary = ${cursor.getLong(1)} WHERE id = '${cursor.getString(0)}'",
+                )
+            }
+        }
+    }
+}
+
+@DeleteColumn(tableName = "song", columnName = "createDate")
+@DeleteColumn(tableName = "song", columnName = "modifyDate")
+actual class Migration7To8 actual constructor() : AutoMigrationSpec
+
+@DeleteTable(tableName = "download")
+actual class Migration9To10 actual constructor() : AutoMigrationSpec
+
+@DeleteColumn(tableName = "song", columnName = "downloadState")
+@DeleteColumn(tableName = "artist", columnName = "bannerUrl")
+@DeleteColumn(tableName = "artist", columnName = "description")
+@DeleteColumn(tableName = "artist", columnName = "createDate")
+actual class Migration10To11 actual constructor() : AutoMigrationSpec
+
+@DeleteColumn(tableName = "album", columnName = "createDate")
+actual class Migration11To12 actual constructor() : AutoMigrationSpec {
+    override fun onPostMigrate(db: SupportSQLiteDatabase) {
+        db.execSQL("UPDATE album SET bookmarkedAt = lastUpdateTime")
+        db.query("SELECT DISTINCT albumId, albumName FROM song").use { cursor ->
+            while (cursor.moveToNext()) {
+                val albumId = cursor.getString(0)
+                val albumName = cursor.getString(1)
+                db.insert(
+                    table = "album",
+                    conflictAlgorithm = SQLiteDatabase.CONFLICT_IGNORE,
+                    values =
+                        ContentValues().apply {
+                            put("id", albumId)
+                            put("title", albumName)
+                            put("songCount", 0)
+                            put("duration", 0)
+                            put("lastUpdateTime", 0)
+                        },
+                )
+            }
+        }
+        db.query("CREATE INDEX IF NOT EXISTS `index_song_albumId` ON `song` (`albumId`)")
+    }
+}
+
+actual class Migration12To13 actual constructor() : AutoMigrationSpec {
+    override fun onPostMigrate(db: SupportSQLiteDatabase) {
+    }
+}
+
+actual class Migration13To14 actual constructor() : AutoMigrationSpec {
+    @SuppressLint("Range")
+    override fun onPostMigrate(db: SupportSQLiteDatabase) {
+        db.execSQL("UPDATE playlist SET createdAt = '${Converters().dateToTimestamp(nowLocalDateTime())}'")
+        db.execSQL(
+            "UPDATE playlist SET lastUpdateTime = '${Converters().dateToTimestamp(nowLocalDateTime())}'",
+        )
+    }
+}
+
+@DeleteColumn(tableName = "song", columnName = "isLocal")
+@DeleteColumn(tableName = "song", columnName = "localPath")
+@DeleteColumn(tableName = "artist", columnName = "isLocal")
+@DeleteColumn(tableName = "playlist", columnName = "isLocal")
+actual class Migration16To17 actual constructor() : AutoMigrationSpec {
+    override fun onPostMigrate(db: SupportSQLiteDatabase) {
+        db.execSQL("UPDATE playlist SET bookmarkedAt = lastUpdateTime")
+        db.execSQL("UPDATE playlist SET isEditable = 1 WHERE browseId IS NOT NULL")
+    }
+}
+
+actual class Migration18To19 actual constructor() : AutoMigrationSpec {
+    override fun onPostMigrate(db: SupportSQLiteDatabase) {
+        db.execSQL("UPDATE song SET explicit = 0 WHERE explicit IS NULL")
+    }
+}
+
+actual class Migration19To20 actual constructor() : AutoMigrationSpec {
+    override fun onPostMigrate(db: SupportSQLiteDatabase) {
+        db.execSQL("UPDATE song SET explicit = 0 WHERE explicit IS NULL")
+    }
+}
+
+@DeleteColumn(tableName = "song", columnName = "artistName")
+actual class Migration20To21 actual constructor() : AutoMigrationSpec
+
+actual class Migration21To22 actual constructor() : AutoMigrationSpec {
+    override fun onPostMigrate(db: SupportSQLiteDatabase) {
+        try {
+            db.execSQL("ALTER TABLE song ADD COLUMN libraryAddToken TEXT DEFAULT ''")
+        } catch (e: Exception) {
+            Logger.w("Column may already exist", e, "Migration21To22")
+        }
+        try {
+            db.execSQL("ALTER TABLE song ADD COLUMN libraryRemoveToken TEXT DEFAULT ''")
+        } catch (e: Exception) {
+            Logger.w("Column may already exist", e, "Migration21To22")
+        }
+        try {
+            db.execSQL("ALTER TABLE song ADD COLUMN romanizeLyrics INTEGER NOT NULL DEFAULT 1")
+        } catch (e: Exception) {
+            Logger.w("Column may already exist", e, "Migration21To22")
+        }
+        try {
+            db.execSQL("ALTER TABLE song ADD COLUMN isDownloaded INTEGER NOT NULL DEFAULT 0")
+        } catch (e: Exception) {
+            Logger.w("Column may already exist", e, "Migration21To22")
+        }
+    }
+}
+
+actual class Migration22To23 actual constructor() : AutoMigrationSpec {
+    override fun onPostMigrate(db: SupportSQLiteDatabase) {
+        // No changes needed for 22→23
+    }
+}
+
+actual class Migration23To24 actual constructor() : AutoMigrationSpec {
+    override fun onPostMigrate(db: SupportSQLiteDatabase) {
+        addVersion24ColumnsIfMissing(db)
+    }
+}
+
+actual class Migration29To30 actual constructor() : AutoMigrationSpec {
     override fun onPostMigrate(db: SupportSQLiteDatabase) {
         // Ensure isVideo column exists (safeguard)
         var hasIsVideo = false
@@ -839,7 +713,7 @@ class Migration29To30 : AutoMigrationSpec {
     }
 }
 
-class Migration35To36 : AutoMigrationSpec {
+actual class Migration35To36 actual constructor() : AutoMigrationSpec {
     override fun onPostMigrate(db: SupportSQLiteDatabase) {
         var hasIsCached = false
         var hasPlaybackPosition = false

@@ -5,10 +5,11 @@
 
 package com.metrolist.music.db.entities
 
+import com.metrolist.music.core.nowLocalDateTime
 import androidx.compose.runtime.Immutable
 import androidx.room.Entity
 import androidx.room.PrimaryKey
-import java.time.LocalDateTime
+import com.metrolist.music.core.LocalDateTime
 
 /**
  * Podcast library entries with YTM "Save to Library" sync support.
@@ -29,13 +30,13 @@ data class PodcastEntity(
     val thumbnailUrl: String? = null,
     val channelId: String? = null,
     val bookmarkedAt: LocalDateTime? = null,
-    val lastUpdateTime: LocalDateTime = LocalDateTime.now(),
+    val lastUpdateTime: LocalDateTime = nowLocalDateTime(),
     val libraryAddToken: String? = null,
     val libraryRemoveToken: String? = null,
 ) {
     fun toggleBookmark() = copy(
-        bookmarkedAt = if (bookmarkedAt != null) null else LocalDateTime.now(),
-        lastUpdateTime = LocalDateTime.now(),
+        bookmarkedAt = if (bookmarkedAt != null) null else nowLocalDateTime(),
+        lastUpdateTime = nowLocalDateTime(),
     )
 
     val inLibrary: Boolean get() = bookmarkedAt != null

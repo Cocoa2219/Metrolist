@@ -29,7 +29,7 @@ class HistoryDatabaseDeduplicationTest {
     private lateinit var database: InternalDatabase
 
     @Before
-    fun setUp() {
+    fun setUp() = runBlocking<Unit> {
         val context = ApplicationProvider.getApplicationContext<Context>()
         database = Room.inMemoryDatabaseBuilder(context, InternalDatabase::class.java)
             .allowMainThreadQueries()
@@ -95,7 +95,7 @@ class HistoryDatabaseDeduplicationTest {
             lastMondayStart = LAST_MONDAY.atStartOfDay(),
         ).first()
 
-    private fun insertEvent(id: Long, songId: String, timestamp: LocalDateTime) {
+    private suspend fun insertEvent(id: Long, songId: String, timestamp: LocalDateTime) {
         database.dao.insert(
             Event(
                 id = id,

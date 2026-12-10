@@ -13,6 +13,7 @@ media3 = "1.10.1" # 1.11.1 hides Android 17 media controls (#4404)
 mediarouter = "1.8.1"
 castFramework = "22.3.1"
 room = "2.8.5"
+sqlite = "2.6.2"
 hilt = "2.60.1"
 ktor = "3.6.0"
 ksp = "2.3.12"
@@ -49,6 +50,7 @@ gradle = { module = "com.android.tools.build:gradle", version.ref = "androidGrad
 activity = { module = "androidx.activity:activity-compose", version.ref = "activity" }
 hilt-navigation = { module = "androidx.hilt:hilt-navigation-compose", version.ref = "hiltNavigation" }
 datastore = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
+datastore-core = { module = "androidx.datastore:datastore-preferences-core", version.ref = "datastore" }
 
 compose-runtime = { module = "androidx.compose.runtime:runtime", version.ref = "compose" }
 compose-foundation = { module = "androidx.compose.foundation:foundation", version.ref = "compose" }
@@ -68,6 +70,7 @@ wear-ambient = { module = "androidx.wear:wear", version.ref = "wear" }
 
 materialKolor = { module = "com.materialkolor:material-kolor", version.ref = "materialKolor" }
 
+core-ktx = { module = "androidx.core:core-ktx", version = "1.18.0" }
 appcompat = { module = "androidx.appcompat:appcompat", version.ref = "appcompat" }
 browser = { module = "androidx.browser:browser", version.ref = "browser" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
@@ -97,6 +100,8 @@ mediarouter = { module = "androidx.mediarouter:mediarouter", version.ref = "medi
 cast-framework = { module = "com.google.android.gms:play-services-cast-framework", version.ref = "castFramework" }
 
 room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
+sqlite-bundled = { module = "androidx.sqlite:sqlite-bundled", version.ref = "sqlite" }
+compose-runtime-annotation = { module = "androidx.compose.runtime:runtime-annotation", version.ref = "compose" }
 room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }
 
 hilt = { module = "com.google.dagger:hilt-android", version.ref = "hilt" }
@@ -135,4 +140,5 @@ compose-compiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "
 hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
 kotlin-ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
+room = { id = "androidx.room", version.ref = "room" }
 protobuf = { id = "com.google.protobuf", version = "0.10.0" }

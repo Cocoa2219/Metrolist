@@ -5,6 +5,8 @@
 
 package com.metrolist.music.db.entities
 
+import com.metrolist.music.core.ioDispatcher
+import com.metrolist.music.core.nowLocalDateTime
 import androidx.compose.runtime.Immutable
 import androidx.room.ColumnInfo
 import androidx.room.Entity
@@ -13,11 +15,11 @@ import com.metrolist.innertube.YouTube
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.time.LocalDateTime
+import com.metrolist.music.core.LocalDateTime
 
 private const val LOCAL_ID_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
-internal fun generateLocalId(prefix: String) = buildString {
+fun generateLocalId(prefix: String) = buildString {
     append(prefix)
     repeat(8) { append(LOCAL_ID_CHARACTERS.random()) }
 }
@@ -28,8 +30,8 @@ data class PlaylistEntity(
     @PrimaryKey val id: String = generatePlaylistId(),
     val name: String,
     val browseId: String? = null,
-    val createdAt: LocalDateTime? = LocalDateTime.now(),
-    val lastUpdateTime: LocalDateTime? = LocalDateTime.now(),
+    val createdAt: LocalDateTime? = nowLocalDateTime(),
+    val lastUpdateTime: LocalDateTime? = nowLocalDateTime(),
     @ColumnInfo(name = "isEditable", defaultValue = true.toString())
     val isEditable: Boolean = true,
     val bookmarkedAt: LocalDateTime? = null,
@@ -60,11 +62,11 @@ data class PlaylistEntity(
         }
 
     fun localToggleLike() = copy(
-        bookmarkedAt = if (bookmarkedAt != null) null else LocalDateTime.now()
+        bookmarkedAt = if (bookmarkedAt != null) null else nowLocalDateTime()
     )
 
     fun toggleLike() = localToggleLike().also {
-        CoroutineScope(Dispatchers.IO).launch {
+        CoroutineScope(ioDispatcher).launch {
             if (browseId != null)
                 YouTube.likePlaylist(browseId, bookmarkedAt == null)
         }

@@ -21,7 +21,7 @@ data class SpeedDialItem(
     val thumbnailUrl: String? = null,
     val type: String, // "SONG", "ALBUM", "ARTIST", "PLAYLIST", "LOCAL_PLAYLIST"
     val explicit: Boolean = false,
-    val createDate: Long = System.currentTimeMillis(),
+    val createDate: Long = com.metrolist.music.core.currentTimeMillis(),
     val albumId: String? = null,
     val albumName: String? = null
 ) {

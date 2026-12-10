@@ -972,7 +972,7 @@ fun LocalPlaylistHeader(
                     val bytes = uriToByteArray(context, uri)
                     YouTube
                         .uploadCustomThumbnailLink(
-                            playlist.playlist.browseId,
+                            playlist.playlist.browseId!!,
                             bytes!!,
                         ).onSuccess { newThumbnailUrl ->
                             overrideThumbnail.value = newThumbnailUrl
@@ -1122,7 +1122,7 @@ fun LocalPlaylistHeader(
 
                                                         else -> {
                                                             scope.launch(Dispatchers.IO) {
-                                                                YouTube.removeThumbnailPlaylist(playlist.playlist.browseId).onSuccess { newThumbnailUrl ->
+                                                                YouTube.removeThumbnailPlaylist(playlist.playlist.browseId!!).onSuccess { newThumbnailUrl ->
                                                                     overrideThumbnail.value = newThumbnailUrl
                                                                     database.query {
                                                                         update(playlist.playlist.copy(thumbnailUrl = newThumbnailUrl))
@@ -1203,7 +1203,7 @@ fun LocalPlaylistHeader(
 
                                                         else -> {
                                                             scope.launch(Dispatchers.IO) {
-                                                                YouTube.removeThumbnailPlaylist(playlist.playlist.browseId).onSuccess { newThumbnailUrl ->
+                                                                YouTube.removeThumbnailPlaylist(playlist.playlist.browseId!!).onSuccess { newThumbnailUrl ->
                                                                     overrideThumbnail.value = newThumbnailUrl
                                                                     database.query {
                                                                         update(playlist.playlist.copy(thumbnailUrl = newThumbnailUrl))
@@ -1244,7 +1244,7 @@ fun LocalPlaylistHeader(
         // Metadata - Song Count • Duration
         val songCount =
             if (playlist.songCount == 0 && playlist.playlist.remoteSongCount != null) {
-                playlist.playlist.remoteSongCount
+                playlist.playlist.remoteSongCount!!
             } else {
                 playlist.songCount
             }

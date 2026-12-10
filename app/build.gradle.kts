@@ -229,10 +229,6 @@ tasks.named("preBuild") {
     dependsOn(cleanLegacyProtoSources)
 }
 
-ksp {
-    arg("room.schemaLocation", "$projectDir/schemas")
-}
-
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
     compilerOptions {
         freeCompilerArgs.addAll(
@@ -301,11 +297,11 @@ dependencies {
     implementation(libs.accompanist.lyrics.phonetics.data.japanese)
     implementation(libs.accompanist.lyrics.phonetics.data.mandarin)
     implementation(libs.accompanist.lyrics.phonetics.data.cantonese)
-    ksp(libs.room.compiler)
 
     implementation(libs.hilt)
     ksp(libs.hilt.compiler)
 
+    implementation(project(":shared:data"))
     implementation(project(":innertube"))
     implementation(project(":extraction"))
     implementation(project(":lyrics"))

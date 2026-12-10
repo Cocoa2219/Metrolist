@@ -5,6 +5,8 @@
 
 package com.metrolist.music.db.entities
 
+import com.metrolist.music.core.ioDispatcher
+import com.metrolist.music.core.nowLocalDateTime
 import androidx.compose.runtime.Immutable
 import androidx.room.ColumnInfo
 import androidx.room.Entity
@@ -14,7 +16,7 @@ import com.metrolist.innertube.YouTube
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.time.LocalDateTime
+import com.metrolist.music.core.LocalDateTime
 
 @Immutable
 @Entity(
@@ -68,22 +70,22 @@ data class SongEntity(
     fun localToggleLike() =
         copy(
             liked = !liked,
-            likedDate = if (!liked) LocalDateTime.now() else null,
+            likedDate = if (!liked) nowLocalDateTime() else null,
         )
 
     fun withLibraryMembership(
         isInLibrary: Boolean,
-        addedAt: LocalDateTime = LocalDateTime.now(),
+        addedAt: LocalDateTime = nowLocalDateTime(),
     ) = copy(inLibrary = if (isInLibrary) inLibrary ?: addedAt else null)
 
     fun toggleLike(syncToYouTube: Boolean = true) =
         copy(
             liked = !liked,
-            likedDate = if (!liked) LocalDateTime.now() else null,
-            inLibrary = if (!liked) inLibrary ?: LocalDateTime.now() else inLibrary,
+            likedDate = if (!liked) nowLocalDateTime() else null,
+            inLibrary = if (!liked) inLibrary ?: nowLocalDateTime() else inLibrary,
         ).also {
             if (syncToYouTube) {
-                CoroutineScope(Dispatchers.IO).launch {
+                CoroutineScope(ioDispatcher).launch {
                     YouTube.likeVideo(id, !liked)
                 }
             }
@@ -92,11 +94,11 @@ data class SongEntity(
     fun toggleLibrary(syncToYouTube: Boolean = true) =
         copy(
             liked = if (inLibrary == null) liked else false,
-            inLibrary = if (inLibrary == null) LocalDateTime.now() else null,
+            inLibrary = if (inLibrary == null) nowLocalDateTime() else null,
             likedDate = if (inLibrary == null) likedDate else null,
         ).also {
             if (syncToYouTube) {
-                CoroutineScope(Dispatchers.IO).launch {
+                CoroutineScope(ioDispatcher).launch {
                     // Use the new reliable method that fetches fresh tokens
                     val addToLibrary = inLibrary == null
                     YouTube.toggleSongLibrary(id, addToLibrary)

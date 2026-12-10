@@ -5,8 +5,9 @@
 
 package com.metrolist.music.utils
 
-import android.content.Context
-import android.content.SharedPreferences
+import com.metrolist.music.core.PlatformContext
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -20,27 +21,25 @@ object ArtistNameAliases {
     private val _aliases = MutableStateFlow<Map<String, String>>(emptyMap())
     val aliases = _aliases.asStateFlow()
 
-    @Volatile
-    private var preferences: SharedPreferences? = null
+    private val lock = SynchronizedObject()
 
-    fun initialize(context: Context) {
+    @kotlin.concurrent.Volatile
+    private var preferences: StringStore? = null
+
+    fun initialize(context: PlatformContext) {
         if (preferences != null) return
 
-        synchronized(this) {
+        synchronized(lock) {
             if (preferences != null) return
 
-            val sharedPreferences =
-                context.applicationContext.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
-            _aliases.value =
-                sharedPreferences.all.mapNotNull { (artistId, value) ->
-                    (value as? String)?.let { artistId to it }
-                }.toMap()
-            preferences = sharedPreferences
+            val store = StringStore(context, PREFERENCES_NAME)
+            _aliases.value = store.all()
+            preferences = store
         }
     }
 
     fun set(
-        context: Context,
+        context: PlatformContext,
         artistId: String,
         channelId: String?,
         originalName: String,
@@ -55,10 +54,7 @@ object ArtistNameAliases {
                 add(nameKey(originalName))
                 currentAliases.filterValues { it == originalName }.keys.forEach(::add)
             }
-        preferences?.edit()?.apply {
-            aliasKeys.forEach { putString(it, name) }
-            apply()
-        }
+        preferences?.putAll(aliasKeys.associateWith { name })
         _aliases.update { aliases -> aliases + aliasKeys.associateWith { name } }
     }
 
@@ -87,17 +83,23 @@ object ArtistNameAliases {
     fun deserialize(serializedAliases: String): Map<String, String> = Json.decodeFromString(serializedAliases)
 
     fun restore(
-        context: Context,
+        context: PlatformContext,
         restoredAliases: Map<String, String>,
     ) {
         initialize(context)
-        preferences?.edit()?.apply {
-            clear()
-            restoredAliases.forEach(::putString)
-            commit()
-        }
+        preferences?.replaceAll(restoredAliases)
         _aliases.value = restoredAliases
     }
 
     private fun nameKey(name: String) = "name:$name"
+}
+
+/** A small persistent string map: SharedPreferences on Android, NSUserDefaults on iOS. */
+internal expect class StringStore(context: PlatformContext, name: String) {
+    fun all(): Map<String, String>
+
+    fun putAll(values: Map<String, String>)
+
+    /** Replaces every entry and waits for the write. */
+    fun replaceAll(values: Map<String, String>)
 }

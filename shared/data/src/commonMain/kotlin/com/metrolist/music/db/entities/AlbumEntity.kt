@@ -5,6 +5,8 @@
 
 package com.metrolist.music.db.entities
 
+import com.metrolist.music.core.ioDispatcher
+import com.metrolist.music.core.nowLocalDateTime
 import androidx.compose.runtime.Immutable
 import androidx.room.ColumnInfo
 import androidx.room.Entity
@@ -13,7 +15,7 @@ import com.metrolist.innertube.YouTube
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.time.LocalDateTime
+import com.metrolist.music.core.LocalDateTime
 
 @Immutable
 @Entity(tableName = "album")
@@ -28,7 +30,7 @@ data class AlbumEntity(
     val duration: Int,
     @ColumnInfo(defaultValue = "0")
     val explicit: Boolean = false,
-    val lastUpdateTime: LocalDateTime = LocalDateTime.now(),
+    val lastUpdateTime: LocalDateTime = nowLocalDateTime(),
     val bookmarkedAt: LocalDateTime? = null,
     val likedDate: LocalDateTime? = null,
     val inLibrary: LocalDateTime? = null,
@@ -38,7 +40,7 @@ data class AlbumEntity(
     val isUploaded: Boolean = false
 ) {
     fun localToggleLike() = copy(
-        bookmarkedAt = if (bookmarkedAt != null) null else LocalDateTime.now()
+        bookmarkedAt = if (bookmarkedAt != null) null else nowLocalDateTime()
     )
 
     fun toggleUploaded() = copy(
@@ -46,11 +48,11 @@ data class AlbumEntity(
     )
 
     fun toggleLibrary() = copy(
-        inLibrary = if (inLibrary != null) null else LocalDateTime.now()
+        inLibrary = if (inLibrary != null) null else nowLocalDateTime()
     )
 
     fun toggleLike() = localToggleLike().also {
-        CoroutineScope(Dispatchers.IO).launch {
+        CoroutineScope(ioDispatcher).launch {
             if (playlistId != null)
                 YouTube.likePlaylist(playlistId, bookmarkedAt == null)
         }

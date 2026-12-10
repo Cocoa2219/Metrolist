@@ -1,10 +1,15 @@
 plugins {
     id("org.jetbrains.kotlin.multiplatform")
     id("com.android.kotlin.multiplatform.library")
+    alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.kotlin.ksp)
+    alias(libs.plugins.room)
 }
 
 kotlin {
     jvmToolchain(21)
+    compilerOptions.freeCompilerArgs.add("-Xexpect-actual-classes")
+    compilerOptions.optIn.add("kotlinx.cinterop.ExperimentalForeignApi")
 
     android {
         namespace = "com.metrolist.shared.data"
@@ -20,6 +25,26 @@ kotlin {
             api(project(":shared:core"))
             api(project(":innertube"))
             api(project(":lyrics"))
+            api(libs.room.runtime)
+            api(libs.datastore.core)
+            api(libs.compose.runtime.annotation)
+            implementation(libs.atomicfu)
+        }
+        androidMain.dependencies {
+            implementation(libs.core.ktx)
+        }
+        iosMain.dependencies {
+            implementation(libs.sqlite.bundled)
         }
     }
+}
+
+room {
+    schemaDirectory("$projectDir/schemas")
+}
+
+dependencies {
+    add("kspAndroid", libs.room.compiler)
+    add("kspIosArm64", libs.room.compiler)
+    add("kspIosSimulatorArm64", libs.room.compiler)
 }

@@ -6,6 +6,7 @@ plugins {
 kotlin {
     jvmToolchain(21)
     compilerOptions.freeCompilerArgs.add("-Xexpect-actual-classes")
+    compilerOptions.optIn.add("kotlinx.cinterop.ExperimentalForeignApi")
 
     android {
         namespace = "com.metrolist.shared.core"

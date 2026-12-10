@@ -668,7 +668,7 @@ class MainActivity : FragmentActivity() {
                                             .build(),
                                     )
                                 val extractedColor = result.image?.toBitmap()?.extractThemeColor() ?: selectedThemeColor
-                                themeColorCache[song.thumbnailUrl] = extractedColor
+                                themeColorCache[song.thumbnailUrl!!] = extractedColor
                                 withFrameNanos { }
                                 themeColor = extractedColor
                             } catch (e: Exception) {

@@ -6,6 +6,7 @@
 
 package com.metrolist.music.utils
 
+import com.metrolist.music.db.openHelper
 import android.content.Context
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.AlbumItem
@@ -275,10 +276,10 @@ class SyncUtils @Inject constructor(
     private fun isPlaylistBeingModified(playlistId: String): Boolean =
         (playlistsBeingModified[playlistId]?.get() ?: 0) > 0
 
-    private fun findSongIdsWithoutArtists(songIds: Collection<String>): Set<String> =
+    private suspend fun findSongIdsWithoutArtists(songIds: Collection<String>): Set<String> =
         songIds
             .chunked(DB_QUERY_BATCH_SIZE)
-            .flatMap(database::songIdsWithoutArtists)
+            .flatMap { database.songIdsWithoutArtists(it) }
             .toSet()
 
     private suspend fun runQueuedPlaylistEdit(block: suspend () -> Unit) {
@@ -656,9 +657,9 @@ class SyncUtils @Inject constructor(
         return tables
     }
 
-    private fun safeDeleteTable(tableName: String) {
+    private suspend fun safeDeleteTable(tableName: String) {
         try {
-            database.raw(androidx.sqlite.db.SimpleSQLiteQuery("DELETE FROM $tableName"))
+            database.raw(androidx.room.RoomRawQuery("DELETE FROM $tableName"))
             Timber.d("[LOGOUT_CLEAR] Cleared table: $tableName")
         } catch (e: Exception) {
             Timber.w("[LOGOUT_CLEAR] Table $tableName error: ${e.message}")
@@ -1596,7 +1597,7 @@ class SyncUtils @Inject constructor(
                         val setVideoIdRepairs = setVideoIdBackfills(localSongs, songs.map { it.setVideoId })
                         if (metadataRepairs.isNotEmpty() || setVideoIdRepairs.isNotEmpty()) {
                             database.withTransaction {
-                                metadataRepairs.forEach(::insert)
+                                metadataRepairs.forEach { insert(it) }
                                 setVideoIdRepairs.forEach { database.update(it) }
                             }
                         }
@@ -1614,7 +1615,7 @@ class SyncUtils @Inject constructor(
 
                     database.withTransaction {
                         database.clearPlaylist(playlistId)
-                        metadataInserts.forEach(database::insert)
+                        metadataInserts.forEach { database.insert(it) }
 
                         val playlistEntity = database.playlistBlocking(playlistId)
                         if (playlistEntity != null) {

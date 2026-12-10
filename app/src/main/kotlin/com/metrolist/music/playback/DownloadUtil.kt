@@ -5,6 +5,7 @@
 
 package com.metrolist.music.playback
 
+import com.metrolist.music.constants.toInnerTubeX
 import android.content.Context
 import android.net.ConnectivityManager
 import androidx.core.content.getSystemService
@@ -287,7 +288,7 @@ constructor(
                         songUrlCache.invalidate(downloadId)
 
                         runCatching {
-                            database.updateDownloadedInfo(downloadId, false, null)
+                            runBlocking { database.updateDownloadedInfo(downloadId, false, null) }
                         }.onSuccess {
                             downloads.update { map ->
                                 map.toMutableMap().apply {
