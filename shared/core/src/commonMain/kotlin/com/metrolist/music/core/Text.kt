@@ -8,3 +8,6 @@ expect interface JvmSerializable
 
 /** Removes accents and other combining marks: "é" becomes "e". */
 expect fun String.stripDiacritics(): String
+
+/** The language's name in the device's language ("ja" gives "Japanese"), or an empty string if unknown. */
+expect fun languageDisplayName(languageTag: String): String

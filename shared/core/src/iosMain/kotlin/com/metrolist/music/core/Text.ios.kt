@@ -9,6 +9,8 @@ import platform.Foundation.NSWidthInsensitiveSearch
 import platform.Foundation.compare
 import platform.Foundation.currentLocale
 import platform.Foundation.decomposedStringWithCanonicalMapping
+import platform.Foundation.languageCode
+import platform.Foundation.localizedStringForLanguageCode
 
 @Suppress("CAST_NEVER_SUCCEEDS")
 actual fun localeCollator(): Comparator<String> {
@@ -24,3 +26,6 @@ actual interface JvmSerializable
 @Suppress("CAST_NEVER_SUCCEEDS")
 actual fun String.stripDiacritics(): String =
     (this as NSString).decomposedStringWithCanonicalMapping.filter { it.category != CharCategory.NON_SPACING_MARK }
+
+actual fun languageDisplayName(languageTag: String): String =
+    NSLocale.currentLocale.localizedStringForLanguageCode(NSLocale(localeIdentifier = languageTag).languageCode).orEmpty()

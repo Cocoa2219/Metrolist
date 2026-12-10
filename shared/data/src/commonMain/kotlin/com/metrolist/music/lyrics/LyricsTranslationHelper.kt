@@ -5,7 +5,10 @@
 
 package com.metrolist.music.lyrics
 
-import android.content.Context
+import co.touchlab.kermit.Logger
+import com.metrolist.music.core.currentTimeMillis
+import com.metrolist.music.core.ioDispatcher
+import com.metrolist.music.core.languageDisplayName
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.LyricsEntity
 import com.metrolist.music.db.entities.SongEntity
@@ -13,7 +16,6 @@ import com.metrolist.music.api.DeepLService
 import com.metrolist.music.api.OpenRouterService
 import com.metrolist.music.api.OpenRouterStreamingService
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,8 +25,6 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import timber.log.Timber
-import java.util.Locale
 
 /**
  * A helper class that provides AI-powered translation for lyrics.
@@ -117,7 +117,7 @@ object LyricsTranslationHelper {
             val current = database.lyrics(songId).first() ?: return
             database.query { upsert(current.withTranslations(update(current.storedTranslations()))) }
         } catch (e: Exception) {
-            Timber.e(e, "Failed to save translations")
+            Logger.e(e) { "Failed to save translations" }
         }
     }
 
@@ -129,7 +129,6 @@ object LyricsTranslationHelper {
         model: String,
         mode: String,
         scope: CoroutineScope,
-        context: Context,
         provider: String = "OpenRouter",
         deeplApiKey: String = "",
         deeplFormality: String = "default",
@@ -142,17 +141,17 @@ object LyricsTranslationHelper {
         _status.value = TranslationStatus.Translating
 
         translationJob =
-            scope.launch(Dispatchers.IO) {
+            scope.launch(ioDispatcher) {
                 try {
                     // Validate inputs
                     val effectiveApiKey = if (provider == "DeepL") deeplApiKey else apiKey
                     if (effectiveApiKey.isBlank()) {
-                        _status.value = TranslationStatus.Error(context.getString(com.metrolist.music.R.string.ai_error_api_key_required))
+                        _status.value = TranslationStatus.Error(null, TranslationError.API_KEY_REQUIRED)
                         return@launch
                     }
 
                     if (lyrics.isEmpty()) {
-                        _status.value = TranslationStatus.Error(context.getString(com.metrolist.music.R.string.ai_error_no_lyrics))
+                        _status.value = TranslationStatus.Error(null, TranslationError.NO_LYRICS)
                         return@launch
                     }
 
@@ -163,7 +162,7 @@ object LyricsTranslationHelper {
                         }
 
                     if (nonEmptyEntries.isEmpty()) {
-                        _status.value = TranslationStatus.Error(context.getString(com.metrolist.music.R.string.ai_error_lyrics_empty))
+                        _status.value = TranslationStatus.Error(null, TranslationError.LYRICS_EMPTY)
                         return@launch
                     }
 
@@ -187,23 +186,19 @@ object LyricsTranslationHelper {
 
                     // Validate language for all modes
                     if (targetLanguage.isBlank()) {
-                        _status.value = TranslationStatus.Error(context.getString(com.metrolist.music.R.string.ai_error_language_required))
+                        _status.value = TranslationStatus.Error(null, TranslationError.LANGUAGE_REQUIRED)
                         return@launch
                     }
 
                     // Convert language code to full language name for better AI understanding
                     val fullLanguageName =
                         LanguageCodeToName[targetLanguage]
-                            ?: try {
-                                Locale.forLanguageTag(targetLanguage).displayLanguage.takeIf { it.isNotBlank() && it != targetLanguage }
-                            } catch (e: Exception) {
-                                null
-                            }
+                            ?: languageDisplayName(targetLanguage).takeIf { it.isNotBlank() && it != targetLanguage }
                             ?: targetLanguage
 
                     val result =
                         if (provider == "DeepL") {
-                            Timber.d("Using DeepL for translation")
+                            Logger.d { "Using DeepL for translation" }
                             // DeepL only supports translation mode
                             DeepLService.translate(
                                 text = fullText,
@@ -212,7 +207,7 @@ object LyricsTranslationHelper {
                                 formality = deeplFormality,
                             )
                         } else if (useStreaming && provider != "Custom") {
-                            Timber.d("Using streaming for translation with provider: $provider")
+                            Logger.d { "Using streaming for translation with provider: $provider" }
                             // Use streaming for supported providers
                             var translatedLines: List<String>? = null
                             var hasError = false
@@ -228,26 +223,26 @@ object LyricsTranslationHelper {
                                     mode = mode,
                                     customSystemPrompt = systemPrompt,
                                 ).collect { chunk ->
-                                    Timber.v("Received streaming chunk: $chunk")
+                                    Logger.v { "Received streaming chunk: $chunk" }
                                     when (chunk) {
                                         // Partial lines are not shown: lyrics would re-layout on every chunk.
                                         // The whole translation is applied at once, like a source translation.
                                         is OpenRouterStreamingService.StreamChunk.Content -> Unit
 
                                         is OpenRouterStreamingService.StreamChunk.Complete -> {
-                                            Timber.d("Streaming complete with ${chunk.translatedLines.size} lines")
+                                            Logger.d { "Streaming complete with ${chunk.translatedLines.size} lines" }
                                             translatedLines = chunk.translatedLines
                                         }
 
                                         is OpenRouterStreamingService.StreamChunk.Error -> {
-                                            Timber.e("Streaming error: ${chunk.message}")
+                                            Logger.e { "Streaming error: ${chunk.message}" }
                                             hasError = true
                                             errorMessage = chunk.message
                                         }
                                     }
                                 }
 
-                            Timber.d("Streaming collection complete. hasError=$hasError, translatedLines=${translatedLines?.size}")
+                            Logger.d { "Streaming collection complete. hasError=$hasError, translatedLines=${translatedLines?.size}" }
                             if (hasError) {
                                 Result.failure(Exception(errorMessage))
                             } else if (translatedLines != null) {
@@ -256,7 +251,7 @@ object LyricsTranslationHelper {
                                 Result.failure(Exception("No translation received"))
                             }
                         } else {
-                            Timber.d("Using non-streaming for translation")
+                            Logger.d { "Using non-streaming for translation" }
                             // Use non-streaming for Custom provider or when streaming is disabled
                             OpenRouterService.translate(
                                 text = fullText,
@@ -283,7 +278,7 @@ object LyricsTranslationHelper {
                                         mode = mode,
                                         lines = translatedLines,
                                         model = if (provider == "DeepL") "DeepL" else model,
-                                        createdAt = System.currentTimeMillis(),
+                                        createdAt = currentTimeMillis(),
                                     ),
                                 )
                             }
@@ -325,16 +320,13 @@ object LyricsTranslationHelper {
                                 return@onFailure
                             }
 
-                            val errorMessage = error.message ?: context.getString(com.metrolist.music.R.string.ai_error_unknown)
-
                             // Show error in UI
-                            _status.value = TranslationStatus.Error(errorMessage)
+                            _status.value = TranslationStatus.Error(error.message, TranslationError.UNKNOWN)
                         }
                 } catch (e: Exception) {
                     // Ignore cancellation exceptions or if composition is no longer active
                     if (e !is kotlinx.coroutines.CancellationException && isCompositionActive) {
-                        val errorMessage = e.message ?: context.getString(com.metrolist.music.R.string.ai_error_translation_failed)
-                        _status.value = TranslationStatus.Error(errorMessage)
+                        _status.value = TranslationStatus.Error(e.message, TranslationError.TRANSLATION_FAILED)
                     }
                 }
             }
@@ -344,6 +336,9 @@ object LyricsTranslationHelper {
         data object Idle : TranslationStatus()
         data object Translating : TranslationStatus()
         data object Success : TranslationStatus()
-        data class Error(val message: String) : TranslationStatus()
+        /** [message] is the service's own error text; without one the UI shows the text for [reason]. */
+        data class Error(val message: String?, val reason: TranslationError) : TranslationStatus()
     }
+
+    enum class TranslationError { API_KEY_REQUIRED, NO_LYRICS, LYRICS_EMPTY, LANGUAGE_REQUIRED, UNKNOWN, TRANSLATION_FAILED }
 }

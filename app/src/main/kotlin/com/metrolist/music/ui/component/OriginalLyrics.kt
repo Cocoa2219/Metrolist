@@ -357,7 +357,6 @@ fun OriginalLyrics(
                     model = openRouterModel,
                     mode = translateMode,
                     scope = scope,
-                    context = context,
                     provider = aiProvider,
                     deeplApiKey = deeplApiKey,
                     deeplFormality = deeplFormality,
@@ -648,7 +647,7 @@ fun OriginalLyrics(
                                 modifier = Modifier.size(16.dp),
                             )
                             Text(
-                                text = status.message,
+                                text = status.text(),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                             )

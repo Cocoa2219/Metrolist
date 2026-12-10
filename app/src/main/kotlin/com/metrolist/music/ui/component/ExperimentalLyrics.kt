@@ -266,7 +266,6 @@ fun ExperimentalLyrics(
                     model = openRouterModel,
                     mode = translateMode,
                     scope = scope,
-                    context = context,
                     provider = aiProvider,
                     deeplApiKey = deeplApiKey,
                     deeplFormality = deeplFormality,
