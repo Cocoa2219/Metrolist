@@ -5,8 +5,7 @@
 
 package com.metrolist.music.lyrics
 
-import android.content.Context
-import android.util.LruCache
+import co.touchlab.kermit.Logger
 import com.metrolist.music.constants.LyricsProviderOrderKey
 import com.metrolist.music.constants.EnableAmllKey
 import com.metrolist.music.constants.EnableBetterLyricsKey
@@ -18,17 +17,21 @@ import com.metrolist.music.constants.EnableLyricsPlus
 import com.metrolist.music.constants.EnablePaxsenixKey
 import com.metrolist.music.constants.EnableUnisonKey
 import com.metrolist.music.constants.EnableZemerKey
+import com.metrolist.music.core.LruCache
+import com.metrolist.music.core.PlatformContext
+import com.metrolist.music.core.ioDispatcher
 import com.metrolist.music.utils.get
 import com.metrolist.music.db.entities.LyricsEntity.Companion.LYRICS_NOT_FOUND
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.utils.NetworkConnectivityObserver
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.reportException
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
@@ -36,14 +39,12 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
-import timber.log.Timber
-import java.util.concurrent.ConcurrentHashMap
 
 private const val TAG = "LyricsHelper"
 private const val PROVIDER_NONE = ""
 
 class LyricsHelper(
-    private val context: Context,
+    private val context: PlatformContext,
     private val networkConnectivity: NetworkConnectivityObserver,
 ) {
     val preferred =
@@ -57,9 +58,14 @@ class LyricsHelper(
 
     /** The player and the playback service both ask when a song starts; they share one search. */
     suspend fun getLyrics(mediaMetadata: MediaMetadata): LyricsWithProvider {
-        val search = searches.computeIfAbsent(mediaMetadata.id) { id ->
-            searchScope.async(start = CoroutineStart.LAZY) { searchLyrics(mediaMetadata) }.also { search ->
-                search.invokeOnCompletion { searches.remove(id, search) }
+        val id = mediaMetadata.id
+        val search = synchronized(searchesLock) {
+            searches.getOrPut(id) {
+                searchScope.async(start = CoroutineStart.LAZY) { searchLyrics(mediaMetadata) }.also { search ->
+                    search.invokeOnCompletion {
+                        synchronized(searchesLock) { if (searches[id] === search) searches.remove(id) }
+                    }
+                }
             }
         }
         search.start()
@@ -91,7 +97,7 @@ class LyricsHelper(
         val cleanedTitle = LyricsUtils.cleanTitleForSearch(mediaMetadata.title)
         val artists = mediaMetadata.artists.joinToString { it.name }
         val enabledProviders = orderedProviders.filter { it.isEnabled(context) }
-        Timber.tag(TAG).d("Fetching lyrics for: $cleanedTitle by $artists from ${enabledProviders.joinToString { it.name }}")
+        Logger.d(TAG) { "Fetching lyrics for: $cleanedTitle by $artists from ${enabledProviders.joinToString { it.name }}" }
 
         val best = searchBestLyrics(
             context = context,
@@ -141,7 +147,7 @@ class LyricsHelper(
             val otherProviders = enabledProviders.filter { it.name != "LyricsPlus" }
             val lyricsPlusProvider = enabledProviders.find { it.name == "LyricsPlus" }
 
-            val callbackMutex = Any()
+            val callbackMutex = SynchronizedObject()
 
             val otherJobs = otherProviders.map { provider ->
                 launch {
@@ -183,7 +189,7 @@ class LyricsHelper(
                 }.join()
             }
 
-            cache.put(cacheKey, allResult)
+            cache[cacheKey] = allResult
         }
 
         currentLyricsJob?.join()
@@ -203,8 +209,9 @@ class LyricsHelper(
         private const val MAX_CACHE_SIZE = 3
 
         // Shared across instances, since each caller is injected its own helper.
-        private val searchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        private val searches = ConcurrentHashMap<String, Deferred<LyricsWithProvider>>()
+        private val searchScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+        private val searchesLock = SynchronizedObject()
+        private val searches = mutableMapOf<String, Deferred<LyricsWithProvider>>()
     }
 }
 
@@ -219,7 +226,7 @@ data class LyricsWithProvider(
 )
 
 // The providers are shared with the watch app, so whether each is switched on comes from this app's settings.
-private fun LyricsProvider.isEnabled(context: Context): Boolean =
+private fun LyricsProvider.isEnabled(context: PlatformContext): Boolean =
     when (this) {
         BetterLyricsProvider -> context.dataStore[EnableBetterLyricsKey] ?: true
         AmllLyricsProvider -> context.dataStore[EnableAmllKey] ?: true
