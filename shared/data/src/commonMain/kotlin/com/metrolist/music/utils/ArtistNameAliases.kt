@@ -100,6 +100,8 @@ internal expect class StringStore(context: PlatformContext, name: String) {
 
     fun putAll(values: Map<String, String>)
 
+    fun remove(key: String)
+
     /** Replaces every entry and waits for the write. */
     fun replaceAll(values: Map<String, String>)
 }

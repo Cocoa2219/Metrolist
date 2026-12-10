@@ -12,5 +12,7 @@ internal actual class StringStore actual constructor(context: PlatformContext, p
 
     actual fun putAll(values: Map<String, String>) = defaults.setObject(all() + values, forKey = name)
 
+    actual fun remove(key: String) = defaults.setObject(all() - key, forKey = name)
+
     actual fun replaceAll(values: Map<String, String>) = defaults.setObject(values, forKey = name)
 }

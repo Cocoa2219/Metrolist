@@ -18,6 +18,8 @@ internal actual class StringStore actual constructor(context: PlatformContext, n
         }
     }
 
+    actual fun remove(key: String) = preferences.edit().remove(key).apply()
+
     actual fun replaceAll(values: Map<String, String>) {
         preferences.edit().apply {
             clear()

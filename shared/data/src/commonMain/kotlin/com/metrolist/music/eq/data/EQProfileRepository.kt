@@ -1,16 +1,16 @@
 package com.metrolist.music.eq.data
 
-import android.content.Context
-import android.content.SharedPreferences
-import androidx.core.content.edit
-import kotlinx.coroutines.Dispatchers
+import co.touchlab.kermit.Logger
+import com.metrolist.music.core.PlatformContext
+import com.metrolist.music.core.currentTimeMillis
+import com.metrolist.music.core.ioDispatcher
+import com.metrolist.music.utils.StringStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import timber.log.Timber
 
 /**
  * Saved EQ Profile with metadata
@@ -26,7 +26,7 @@ data class SavedEQProfile(
     val rig: String = "unknown",          // Measurement rig (e.g., HMS II.3, GRAS 43AG-7)
     val isCustom: Boolean = false,        // Whether this is a custom imported profile
     val isActive: Boolean = false,        // Whether this profile is currently active
-    val addedTimestamp: Long = System.currentTimeMillis()
+    val addedTimestamp: Long = currentTimeMillis()
 )
 
 /**
@@ -34,12 +34,9 @@ data class SavedEQProfile(
  * Handles saving, loading, and activating EQ profiles
  */
 class EQProfileRepository(
-    private val context: Context
+    context: PlatformContext
 ) {
-    private val prefs: SharedPreferences = context.getSharedPreferences(
-        "nanosonic_eq_profiles",
-        Context.MODE_PRIVATE
-    )
+    private val prefs = StringStore(context, "nanosonic_eq_profiles")
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -63,21 +60,22 @@ class EQProfileRepository(
     }
 
     /**
-     * Load all saved profiles from SharedPreferences
+     * Load all saved profiles from the store
      */
     private fun loadProfiles() {
         try {
-            val profilesJson = prefs.getString(KEY_PROFILES, null)
+            val stored = prefs.all()
+            val profilesJson = stored[KEY_PROFILES]
             if (profilesJson != null) {
                 val loadedProfiles = json.decodeFromString<List<SavedEQProfile>>(profilesJson)
                 _profiles.value = loadedProfiles
 
                 // Load active profile
-                val activeId = prefs.getString(KEY_ACTIVE_PROFILE_ID, null)
+                val activeId = stored[KEY_ACTIVE_PROFILE_ID]
                 _activeProfile.value = loadedProfiles.find { it.id == activeId }
             }
         } catch (e: Exception) {
-            Timber.tag(TAG).e(e, "Error loading EQ profiles")
+            Logger.e(e, tag = TAG) { "Error loading EQ profiles" }
             _profiles.value = emptyList()
             _activeProfile.value = null
         }
@@ -86,7 +84,7 @@ class EQProfileRepository(
     /**
      * Save a new EQ profile
      */
-    suspend fun saveProfile(profile: SavedEQProfile) = withContext(Dispatchers.IO) {
+    suspend fun saveProfile(profile: SavedEQProfile) = withContext(ioDispatcher) {
         val currentProfiles = _profiles.value.toMutableList()
 
         // Check if profile with same ID already exists
@@ -104,9 +102,8 @@ class EQProfileRepository(
             _activeProfile.value = profile
         }
 
-        // Save to SharedPreferences
         val profilesJson = json.encodeToString<List<SavedEQProfile>>(currentProfiles)
-        prefs.edit { putString(KEY_PROFILES, profilesJson) }
+        prefs.putAll(mapOf(KEY_PROFILES to profilesJson))
 
         _profiles.value = currentProfiles
     }
@@ -114,7 +111,7 @@ class EQProfileRepository(
     /**
      * Save multiple profiles at once (useful for wizard)
      */
-    suspend fun saveProfiles(profiles: List<SavedEQProfile>) = withContext(Dispatchers.IO) {
+    suspend fun saveProfiles(profiles: List<SavedEQProfile>) = withContext(ioDispatcher) {
         val currentProfiles = _profiles.value.toMutableList()
 
         val activeId = _activeProfile.value?.id
@@ -132,7 +129,7 @@ class EQProfileRepository(
         }
 
         val profilesJson = json.encodeToString<List<SavedEQProfile>>(currentProfiles)
-        prefs.edit { putString(KEY_PROFILES, profilesJson) }
+        prefs.putAll(mapOf(KEY_PROFILES to profilesJson))
 
         _profiles.value = currentProfiles
     }
@@ -140,17 +137,17 @@ class EQProfileRepository(
     /**
      * Delete a profile
      */
-    suspend fun deleteProfile(profileId: String) = withContext(Dispatchers.IO) {
+    suspend fun deleteProfile(profileId: String) = withContext(ioDispatcher) {
         val currentProfiles = _profiles.value.toMutableList()
         currentProfiles.removeAll { it.id == profileId }
 
         val profilesJson = json.encodeToString<List<SavedEQProfile>>(currentProfiles)
-        prefs.edit { putString(KEY_PROFILES, profilesJson) }
+        prefs.putAll(mapOf(KEY_PROFILES to profilesJson))
 
         // If deleted profile was active, clear active profile
         if (_activeProfile.value?.id == profileId) {
             _activeProfile.value = null
-            prefs.edit { remove(KEY_ACTIVE_PROFILE_ID) }
+            prefs.remove(KEY_ACTIVE_PROFILE_ID)
         }
 
         _profiles.value = currentProfiles
@@ -160,17 +157,17 @@ class EQProfileRepository(
      * Set a profile as active (only one profile can be active at a time)
      * Pass null to deactivate all profiles
      */
-    suspend fun setActiveProfile(profileId: String?) = withContext(Dispatchers.IO) {
+    suspend fun setActiveProfile(profileId: String?) = withContext(ioDispatcher) {
         val currentProfiles = _profiles.value
 
         if (profileId == null) {
             // Deactivate all profiles
             _activeProfile.value = null
-            prefs.edit { remove(KEY_ACTIVE_PROFILE_ID) }
+            prefs.remove(KEY_ACTIVE_PROFILE_ID)
         } else {
             val profile = currentProfiles.find { it.id == profileId }
             _activeProfile.value = profile
-            prefs.edit { putString(KEY_ACTIVE_PROFILE_ID, profileId) }
+            prefs.putAll(mapOf(KEY_ACTIVE_PROFILE_ID to profileId))
         }
     }
 
@@ -180,9 +177,9 @@ class EQProfileRepository(
     suspend fun importCustomProfile(
         name: String,
         parametricEQ: ParametricEQ
-    ) = withContext(Dispatchers.IO) {
+    ) = withContext(ioDispatcher) {
         // Generate unique ID for custom profile
-        val id = "custom_${System.currentTimeMillis()}_${name.hashCode()}"
+        val id = "custom_${currentTimeMillis()}_${name.hashCode()}"
 
         val customProfile = SavedEQProfile(
             id = id,
