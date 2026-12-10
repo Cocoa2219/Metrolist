@@ -8,8 +8,10 @@ import androidx.datastore.preferences.core.edit
 import co.touchlab.kermit.Logger
 import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.ioDispatcher
+import com.metrolist.music.extensions.toEnum
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlin.properties.ReadOnlyProperty
 
 expect val PlatformContext.dataStore: DataStore<Preferences>
 
@@ -49,3 +51,15 @@ fun <T> DataStore<Preferences>.get(
     runBlocking(ioDispatcher) {
         data.first()[key] ?: defaultValue
     }
+
+fun <T> preference(
+    context: PlatformContext,
+    key: Preferences.Key<T>,
+    defaultValue: T,
+) = ReadOnlyProperty<Any?, T> { _, _ -> context.dataStore[key] ?: defaultValue }
+
+inline fun <reified T : Enum<T>> enumPreference(
+    context: PlatformContext,
+    key: Preferences.Key<String>,
+    defaultValue: T,
+) = ReadOnlyProperty<Any?, T> { _, _ -> context.dataStore[key].toEnum(defaultValue) }

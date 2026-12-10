@@ -5,7 +5,6 @@
 
 package com.metrolist.music.lyrics
 
-import android.content.Context
 import com.metrolist.music.constants.LyricsAlbumFallbackKey
 import com.metrolist.music.constants.LyricsDurationToleranceDefault
 import com.metrolist.music.constants.LyricsEnglishNameRetryKey
@@ -13,12 +12,13 @@ import com.metrolist.music.constants.LyricsTitlePartSearchKey
 import com.metrolist.music.constants.lyricsDurationToleranceKey
 import com.metrolist.music.constants.lyricsMatchOverrideKey
 import com.metrolist.music.constants.lyricsMatchRuleKey
+import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
 
 /** Reads the matching preferences the lyrics matching settings screen writes. */
-class DataStoreLyricsMatchSettings(context: Context) : LyricsMatchSettings {
-    private val dataStore = context.applicationContext.dataStore
+class DataStoreLyricsMatchSettings(context: PlatformContext) : LyricsMatchSettings {
+    private val dataStore = context.dataStore
 
     /** The provider's own rules if the user set them, otherwise the rules for all providers. */
     override fun matchRules(provider: String): MatchRules {
