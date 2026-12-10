@@ -89,7 +89,7 @@ struct ItemRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title).lineLimit(1)
                 HStack(spacing: 4) {
-                    if item.explicit {
+                    if item.isExplicit {
                         Image(systemName: "e.square.fill").font(.caption)
                     }
                     if let subtitle = item.subtitle {

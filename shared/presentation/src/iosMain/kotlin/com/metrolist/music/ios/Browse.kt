@@ -20,7 +20,7 @@ data class Item(
     val title: String,
     val subtitle: String?,
     val thumbnail: String?,
-    val explicit: Boolean,
+    val isExplicit: Boolean,
 )
 
 data class Shelf(val title: String, val items: List<Item>)
