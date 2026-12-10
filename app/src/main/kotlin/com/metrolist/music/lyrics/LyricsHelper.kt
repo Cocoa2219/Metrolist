@@ -24,7 +24,6 @@ import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.utils.NetworkConnectivityObserver
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.reportException
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
@@ -39,15 +38,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
-import javax.inject.Inject
 
 private const val TAG = "LyricsHelper"
 private const val PROVIDER_NONE = ""
 
-class LyricsHelper
-@Inject
-constructor(
-    @ApplicationContext private val context: Context,
+class LyricsHelper(
+    private val context: Context,
     private val networkConnectivity: NetworkConnectivityObserver,
 ) {
     val preferred =

@@ -28,7 +28,6 @@ import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.playback.MusicService
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.utils.dataStore
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -42,8 +41,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.UUID
-import javax.inject.Inject
-import javax.inject.Singleton
 import kotlin.math.abs
 
 /** A set of devices playing the same thing in sync. [memberIds] is in join order, leader first. */
@@ -58,11 +55,8 @@ data class ConnectGroup(
  * linked devices, moves playback between devices and keeps sync groups aligned. Everything that
  * touches the player runs on the main thread.
  */
-@Singleton
-class ConnectPlayback
-    @Inject
-    constructor(
-        @ApplicationContext private val context: Context,
+class ConnectPlayback(
+        private val context: Context,
         val manager: ConnectManager,
     ) : ConnectManager.Listener {
         private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)

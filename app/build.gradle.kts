@@ -25,8 +25,6 @@ val workflowDebugKeystoreFile = debugKeystorePathOverride?.let(::file)
 
 plugins {
     id("com.android.application")
-    alias(libs.plugins.hilt)
-    alias(libs.plugins.kotlin.ksp)
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.protobuf)
@@ -253,7 +251,6 @@ dependencies {
     implementation(libs.coroutines.guava)
 
     implementation(libs.activity)
-    implementation(libs.hilt.navigation)
     implementation(libs.datastore)
 
     implementation(libs.compose.runtime)
@@ -298,8 +295,9 @@ dependencies {
     implementation(libs.accompanist.lyrics.phonetics.data.mandarin)
     implementation(libs.accompanist.lyrics.phonetics.data.cantonese)
 
-    implementation(libs.hilt)
-    ksp(libs.hilt.compiler)
+    implementation(libs.navigation.compose)
+    implementation(libs.koin.android)
+    implementation(libs.koin.compose)
 
     implementation(project(":shared:data"))
     implementation(project(":shared:playback"))

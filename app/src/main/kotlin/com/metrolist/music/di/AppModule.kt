@@ -5,8 +5,6 @@
 
 package com.metrolist.music.di
 
-import com.metrolist.music.db.newInternalDatabaseInstance
-import android.content.Context
 import androidx.media3.database.DatabaseProvider
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.cache.Cache
@@ -14,98 +12,144 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import com.metrolist.music.constants.MaxSongCacheSizeKey
+import com.metrolist.music.db.DatabaseDao
 import com.metrolist.music.db.InternalDatabase
 import com.metrolist.music.db.MusicDatabase
-import com.metrolist.music.listentogether.ListenTogetherClient
-import com.metrolist.music.listentogether.ListenTogetherManager
+import com.metrolist.music.db.newInternalDatabaseInstance
+import com.metrolist.music.ui.screens.wrapped.WrappedAudioService
+import com.metrolist.music.ui.screens.wrapped.WrappedManager
+import com.metrolist.music.utils.NetworkConnectivityObserver
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
-import dagger.Module
-import dagger.Provides
-import dagger.hilt.InstallIn
-import dagger.hilt.android.qualifiers.ApplicationContext
-import dagger.hilt.components.SingletonComponent
+import com.metrolist.music.connect.ConnectManager
+import com.metrolist.music.connect.ConnectPlayback
+import com.metrolist.music.eq.EqualizerService
+import com.metrolist.music.eq.data.EQProfileRepository
+import com.metrolist.music.listentogether.ListenTogetherClient
+import com.metrolist.music.listentogether.ListenTogetherManager
+import com.metrolist.music.lyrics.LyricsHelper
+import com.metrolist.music.playback.DownloadUtil
+import com.metrolist.music.playback.MediaLibrarySessionCallback
+import com.metrolist.music.ui.screens.equalizer.EQViewModel
+import com.metrolist.music.ui.screens.equalizer.wizard.WizardViewModel
+import com.metrolist.music.utils.SyncUtils
+import com.metrolist.music.viewmodels.AccountSettingsViewModel
+import com.metrolist.music.viewmodels.AccountViewModel
+import com.metrolist.music.viewmodels.AlbumViewModel
+import com.metrolist.music.viewmodels.ArtistAlbumsViewModel
+import com.metrolist.music.viewmodels.ArtistItemsViewModel
+import com.metrolist.music.viewmodels.ArtistSongsViewModel
+import com.metrolist.music.viewmodels.ArtistViewModel
+import com.metrolist.music.viewmodels.AutoPlaylistViewModel
+import com.metrolist.music.viewmodels.BackupRestoreViewModel
+import com.metrolist.music.viewmodels.BrowseViewModel
+import com.metrolist.music.viewmodels.CachePlaylistViewModel
+import com.metrolist.music.viewmodels.ChartsViewModel
+import com.metrolist.music.viewmodels.HistoryViewModel
+import com.metrolist.music.viewmodels.HomeViewModel
+import com.metrolist.music.viewmodels.LibraryAlbumsViewModel
+import com.metrolist.music.viewmodels.LibraryArtistsViewModel
+import com.metrolist.music.viewmodels.LibraryMixViewModel
+import com.metrolist.music.viewmodels.LibraryPlaylistsViewModel
+import com.metrolist.music.viewmodels.LibraryPodcastsViewModel
+import com.metrolist.music.viewmodels.LibrarySongsViewModel
+import com.metrolist.music.viewmodels.LocalPlaylistViewModel
+import com.metrolist.music.viewmodels.LocalSearchViewModel
+import com.metrolist.music.viewmodels.LyricsMenuViewModel
+import com.metrolist.music.viewmodels.LyricsViewModel
+import com.metrolist.music.viewmodels.MoodAndGenresViewModel
+import com.metrolist.music.viewmodels.NewReleaseViewModel
+import com.metrolist.music.viewmodels.OnlinePlaylistViewModel
+import com.metrolist.music.viewmodels.OnlinePodcastViewModel
+import com.metrolist.music.viewmodels.OnlineSearchSuggestionViewModel
+import com.metrolist.music.viewmodels.OnlineSearchViewModel
+import com.metrolist.music.viewmodels.PlaylistsViewModel
+import com.metrolist.music.viewmodels.StatsViewModel
+import com.metrolist.music.viewmodels.TopPlaylistViewModel
+import com.metrolist.music.viewmodels.YouTubeBrowseViewModel
+import com.metrolist.music.widget.MetrolistWidgetManager
+import com.metrolist.music.widget.PlaylistWidgetManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import javax.inject.Singleton
+import org.koin.android.ext.koin.androidContext
+import org.koin.core.module.dsl.factoryOf
+import org.koin.core.module.dsl.singleOf
+import org.koin.core.module.dsl.viewModel
+import org.koin.core.module.dsl.viewModelOf
+import org.koin.dsl.module
 
-@Module
-@InstallIn(SingletonComponent::class)
-object AppModule {
-
-    @Provides
-    @Singleton
-    @ApplicationScope
-    fun provideApplicationScope(): CoroutineScope {
-        return CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    }
-
-    @Singleton
-    @Provides
-    fun provideDao(
-        database: InternalDatabase,
-    ) = database.dao
-
-    @Singleton
-    @Provides
-    fun provideInternalDatabase(
-        @ApplicationContext context: Context,
-    ): InternalDatabase = InternalDatabase.newInternalDatabaseInstance(context)
-
-    @Singleton
-    @Provides
-    fun provideDatabase(
-        internalDatabase: InternalDatabase,
-    ): MusicDatabase = MusicDatabase(internalDatabase)
-
-    @Singleton
-    @Provides
-    fun provideDatabaseProvider(
-        @ApplicationContext context: Context,
-    ): DatabaseProvider = StandaloneDatabaseProvider(context)
-
-    @Singleton
-    @Provides
-    @PlayerCache
-    fun providePlayerCache(
-        @ApplicationContext context: Context,
-        databaseProvider: DatabaseProvider,
-    ): Cache {
-        val cacheSize = context.dataStore[MaxSongCacheSizeKey] ?: 1024
-        val evictor = when (cacheSize) {
-            -1 -> NoOpCacheEvictor()
-            else -> LeastRecentlyUsedCacheEvictor(cacheSize * 1024 * 1024L)
+val appModule =
+    module {
+        single(ApplicationScopeQualifier) { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
+        single { InternalDatabase.newInternalDatabaseInstance(androidContext()) }
+        single<DatabaseDao> { get<InternalDatabase>().dao }
+        single { MusicDatabase(get<InternalDatabase>()) }
+        single<DatabaseProvider> { StandaloneDatabaseProvider(androidContext()) }
+        single<Cache>(PlayerCacheQualifier) {
+            val cacheSize = androidContext().dataStore[MaxSongCacheSizeKey] ?: 1024
+            val evictor =
+                when (cacheSize) {
+                    -1 -> NoOpCacheEvictor()
+                    else -> LeastRecentlyUsedCacheEvictor(cacheSize * 1024 * 1024L)
+                }
+            SimpleCache(androidContext().filesDir.resolve("exoplayer"), evictor, get())
         }
-        return SimpleCache(
-            context.filesDir.resolve("exoplayer"),
-            evictor,
-            databaseProvider,
-        )
+        single<Cache>(DownloadCacheQualifier) {
+            SimpleCache(androidContext().filesDir.resolve("download"), NoOpCacheEvictor(), get())
+        }
+        single { NetworkConnectivityObserver(androidContext()) }
+        single { WrappedManager(get(), androidContext()) }
+        single { WrappedAudioService(androidContext()) }
+
+        singleOf(::ConnectManager)
+        singleOf(::ConnectPlayback)
+        single { DownloadUtil(androidContext(), get(), get(), get(DownloadCacheQualifier), get(PlayerCacheQualifier)) }
+        singleOf(::EQProfileRepository)
+        singleOf(::EqualizerService)
+        singleOf(::ListenTogetherClient)
+        singleOf(::ListenTogetherManager)
+        singleOf(::MetrolistWidgetManager)
+        single { PlaylistWidgetManager(androidContext(), get(), get(ApplicationScopeQualifier)) }
+        singleOf(::SyncUtils)
+
+        factoryOf(::LyricsHelper)
+        factoryOf(::MediaLibrarySessionCallback)
+
+        viewModelOf(::AccountSettingsViewModel)
+        viewModelOf(::AccountViewModel)
+        viewModelOf(::AlbumViewModel)
+        viewModelOf(::ArtistAlbumsViewModel)
+        viewModelOf(::ArtistItemsViewModel)
+        viewModelOf(::ArtistSongsViewModel)
+        viewModelOf(::ArtistViewModel)
+        viewModelOf(::AutoPlaylistViewModel)
+        viewModelOf(::BackupRestoreViewModel)
+        viewModelOf(::BrowseViewModel)
+        viewModel { CachePlaylistViewModel(androidContext(), get(), get(PlayerCacheQualifier)) }
+        viewModelOf(::ChartsViewModel)
+        viewModelOf(::EQViewModel)
+        viewModelOf(::HistoryViewModel)
+        viewModelOf(::HomeViewModel)
+        viewModelOf(::LibraryAlbumsViewModel)
+        viewModelOf(::LibraryArtistsViewModel)
+        viewModelOf(::LibraryMixViewModel)
+        viewModelOf(::LibraryPlaylistsViewModel)
+        viewModelOf(::LibraryPodcastsViewModel)
+        viewModelOf(::LibrarySongsViewModel)
+        viewModelOf(::LocalPlaylistViewModel)
+        viewModelOf(::LocalSearchViewModel)
+        viewModelOf(::LyricsMenuViewModel)
+        viewModelOf(::LyricsViewModel)
+        viewModelOf(::MoodAndGenresViewModel)
+        viewModelOf(::NewReleaseViewModel)
+        viewModelOf(::OnlinePlaylistViewModel)
+        viewModelOf(::OnlinePodcastViewModel)
+        viewModelOf(::OnlineSearchSuggestionViewModel)
+        viewModelOf(::OnlineSearchViewModel)
+        viewModelOf(::PlaylistsViewModel)
+        viewModelOf(::StatsViewModel)
+        viewModelOf(::TopPlaylistViewModel)
+        viewModelOf(::WizardViewModel)
+        viewModelOf(::YouTubeBrowseViewModel)
     }
-
-    @Singleton
-    @Provides
-    @DownloadCache
-    fun provideDownloadCache(
-        @ApplicationContext context: Context,
-        databaseProvider: DatabaseProvider,
-    ): Cache = SimpleCache(
-        context.filesDir.resolve("download"),
-        NoOpCacheEvictor(),
-        databaseProvider,
-    )
-
-    @Singleton
-    @Provides
-    fun provideListenTogetherClient(
-        @ApplicationContext context: Context,
-    ): ListenTogetherClient = ListenTogetherClient(context)
-
-    @Singleton
-    @Provides
-    fun provideListenTogetherManager(
-        @ApplicationContext context: Context,
-        client: ListenTogetherClient,
-    ): ListenTogetherManager = ListenTogetherManager(client, context)
-}

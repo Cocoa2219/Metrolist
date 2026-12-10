@@ -32,7 +32,6 @@ import com.metrolist.music.constants.DataSyncIdKey
 import com.metrolist.music.listentogether.ServerClock
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -62,8 +61,6 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
-import javax.inject.Inject
-import javax.inject.Singleton
 import kotlin.coroutines.resume
 
 data class ConnectDevice(
@@ -94,11 +91,8 @@ data class LinkFailure(
  * authenticated connection to every linked device that is online. Runs only while Connect is
  * enabled and [MusicService][com.metrolist.music.playback.MusicService] is alive.
  */
-@Singleton
-class ConnectManager
-    @Inject
-    constructor(
-        @ApplicationContext private val context: Context,
+class ConnectManager(
+        private val context: Context,
     ) {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val nsd = context.getSystemService(NsdManager::class.java)

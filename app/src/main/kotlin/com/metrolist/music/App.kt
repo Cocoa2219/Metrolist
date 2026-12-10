@@ -5,6 +5,11 @@
 
 package com.metrolist.music
 
+import com.metrolist.music.di.appModule
+import org.koin.android.ext.koin.androidContext
+import org.koin.core.context.startKoin
+import org.koin.android.ext.android.inject
+import com.metrolist.music.di.ApplicationScopeQualifier
 import android.app.ActivityManager
 import android.app.Application
 import android.app.NotificationChannel
@@ -29,7 +34,6 @@ import com.metrolist.kugou.KuGou
 import com.metrolist.lastfm.LastFM
 import com.metrolist.music.BuildConfig
 import com.metrolist.music.constants.*
-import com.metrolist.music.di.ApplicationScope
 import com.metrolist.music.extensions.toEnum
 import com.metrolist.music.lyrics.DataStoreLyricsMatchSettings
 import com.metrolist.music.lyrics.LyricsMatchConfig
@@ -43,7 +47,6 @@ import com.metrolist.music.utils.potoken.PoTokenGenerator
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.safeDataStoreEdit
 import com.metrolist.music.utils.reportException
-import dagger.hilt.android.HiltAndroidApp
 import com.mocharealm.accompanist.lyrics.phonetics.data.CantoneseData
 import com.mocharealm.accompanist.lyrics.phonetics.data.JapaneseData
 import com.mocharealm.accompanist.lyrics.phonetics.data.MandarinData
@@ -64,15 +67,11 @@ import java.net.Authenticator
 import java.net.PasswordAuthentication
 import java.net.Proxy
 import java.util.Locale
-import javax.inject.Inject
 
-@HiltAndroidApp
 class App :
     Application(),
     SingletonImageLoader.Factory {
-    @Inject
-    @ApplicationScope
-    lateinit var applicationScope: CoroutineScope
+    val applicationScope: CoroutineScope by inject(ApplicationScopeQualifier)
 
     override fun onCreate() {
         super.onCreate()
@@ -81,6 +80,11 @@ class App :
         // CrashActivity runs in a separate process. Starting the full app there can make that
         // process claim WebView's data directory and crash the next main-process WebView.
         if (!isMainProcess()) return
+
+        startKoin {
+            androidContext(this@App)
+            modules(appModule)
+        }
 
         // Install crash handler first
         CrashHandler.install(this)
