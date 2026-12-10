@@ -1,7 +1,6 @@
 package com.metrolist.music.eq.data
 
-import timber.log.Timber
-import java.io.File
+import co.touchlab.kermit.Logger
 
 /**
  * Parser for AutoEq ParametricEQ.txt files.
@@ -23,24 +22,6 @@ import java.io.File
 object ParametricEQParser {
 
     private const val TAG = "ParametricEQParser"
-
-    /**
-     * Parse a ParametricEQ file
-     */
-    fun parseFile(file: File): ParametricEQ {
-        if (!file.exists()) {
-            throw IllegalArgumentException("File does not exist: ${file.absolutePath}")
-        }
-
-        return parseText(file.readText())
-    }
-
-    /**
-     * Parse a ParametricEQ file from a path string
-     */
-    fun parseFile(filePath: String): ParametricEQ {
-        return parseFile(File(filePath))
-    }
 
     /**
      * Parse ParametricEQ text content
@@ -126,7 +107,7 @@ object ParametricEQParser {
                 q = q
             )
         } catch (e: Exception) {
-            Timber.tag(TAG).w(e, "Failed to parse filter line: %s", line)
+            Logger.w(e, tag = TAG) { "Failed to parse filter line: $line" }
             return null
         }
     }
