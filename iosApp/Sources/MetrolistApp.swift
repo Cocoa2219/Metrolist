@@ -4,7 +4,25 @@ import SwiftUI
 struct MetrolistApp: App {
     var body: some Scene {
         WindowGroup {
-            SearchView()
+            RootView()
         }
+    }
+}
+
+struct RootView: View {
+    var body: some View {
+        TabView {
+            Tab("home", systemImage: "house.fill") {
+                NavigationStack {
+                    HomeView().browseDestinations()
+                }
+            }
+            Tab(role: .search) {
+                NavigationStack {
+                    SearchView().browseDestinations()
+                }
+            }
+        }
+        .tabBarMinimizeBehavior(.onScrollDown)
     }
 }
