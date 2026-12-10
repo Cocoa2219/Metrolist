@@ -302,6 +302,8 @@ dependencies {
     ksp(libs.hilt.compiler)
 
     implementation(project(":shared:data"))
+    implementation(project(":shared:playback"))
+    implementation(project(":shared:presentation"))
     implementation(project(":innertube"))
     implementation(project(":extraction"))
     implementation(project(":lyrics"))

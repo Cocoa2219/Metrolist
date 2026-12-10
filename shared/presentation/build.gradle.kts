@@ -11,6 +11,7 @@ kotlin {
         namespace = "com.metrolist.shared.presentation"
         compileSdk = 37
         minSdk = 26
+        withHostTest {}
     }
 
     // The one framework the iOS app links; it re-exports every shared layer.
@@ -28,6 +29,9 @@ kotlin {
     }
 
     sourceSets {
+        commonTest.dependencies {
+            implementation(kotlin("test"))
+        }
         commonMain.dependencies {
             api(project(":shared:core"))
             api(project(":shared:data"))

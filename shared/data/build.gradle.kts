@@ -15,12 +15,16 @@ kotlin {
         namespace = "com.metrolist.shared.data"
         compileSdk = 37
         minSdk = 26
+        withHostTest {}
     }
 
     iosArm64()
     iosSimulatorArm64()
 
     sourceSets {
+        commonTest.dependencies {
+            implementation(kotlin("test"))
+        }
         commonMain.dependencies {
             api(project(":shared:core"))
             api(project(":innertube"))
@@ -36,9 +40,11 @@ kotlin {
         androidMain.dependencies {
             implementation(libs.core.ktx)
             implementation(libs.datastore)
+            implementation(libs.ktor.client.okhttp)
         }
         iosMain.dependencies {
             implementation(libs.sqlite.bundled)
+            implementation(libs.ktor.client.darwin)
         }
     }
 }
