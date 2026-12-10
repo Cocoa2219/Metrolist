@@ -43,14 +43,22 @@ struct Artwork: View {
     }
 }
 
-/// Navigates for albums, artists and playlists; songs become playable with the player.
+/// Navigates for albums, artists and playlists; plays songs.
 struct ItemLink<Label: View>: View {
     let item: Item
+    let siblings: [Item]
     @ViewBuilder let label: () -> Label
 
     var body: some View {
         if let route = Route(item) {
             NavigationLink(value: route, label: label).buttonStyle(.plain)
+        } else if item.kind == ItemKind.song {
+            Button {
+                item.play(among: siblings)
+            } label: {
+                label()
+            }
+            .buttonStyle(.plain)
         } else {
             label()
         }
@@ -105,7 +113,7 @@ struct ShelfView: View {
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(Array(shelf.items.enumerated()), id: \.offset) { _, item in
-                        ItemLink(item: item) {
+                        ItemLink(item: item, siblings: shelf.items) {
                             ItemCard(item: item)
                         }
                     }

@@ -1,6 +1,7 @@
 plugins {
     id("org.jetbrains.kotlin.multiplatform")
     id("com.android.kotlin.multiplatform.library")
+    alias(libs.plugins.skie)
 }
 
 kotlin {
@@ -22,6 +23,7 @@ kotlin {
             export(project(":shared:playback"))
             export(project(":innertube"))
             export(project(":lyrics"))
+            export(project(":extraction"))
         }
     }
 
@@ -32,6 +34,7 @@ kotlin {
             api(project(":shared:playback"))
             api(project(":innertube"))
             api(project(":lyrics"))
+            api(project(":extraction"))
         }
     }
 }

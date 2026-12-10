@@ -5,6 +5,7 @@ plugins {
 
 kotlin {
     jvmToolchain(21)
+    compilerOptions.optIn.add("kotlinx.cinterop.ExperimentalForeignApi")
 
     android {
         namespace = "com.metrolist.shared.playback"
@@ -18,6 +19,7 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             api(project(":shared:data"))
+            api(project(":extraction"))
         }
     }
 }
