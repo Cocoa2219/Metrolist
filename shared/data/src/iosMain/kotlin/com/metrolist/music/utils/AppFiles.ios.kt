@@ -14,3 +14,5 @@ internal actual fun PlatformContext.writeAppFile(name: String, text: String) =
     FileSystem.SYSTEM.write(appFile(name)) { writeUtf8(text) }.let {}
 
 internal actual fun PlatformContext.deleteAppFile(name: String) = FileSystem.SYSTEM.delete(appFile(name))
+
+internal actual fun PlatformContext.filesDirPath(): String = appSupportDirectory()

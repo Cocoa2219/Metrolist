@@ -1,15 +1,22 @@
 package com.metrolist.music.eq.data
 
-import android.content.Context
-import kotlinx.coroutines.Dispatchers
+import co.touchlab.kermit.Logger
+import com.metrolist.music.api.text
+import com.metrolist.music.core.PlatformContext
+import com.metrolist.music.core.currentTimeMillis
+import com.metrolist.music.core.ioDispatcher
+import com.metrolist.music.utils.filesDirPath
+import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.http.isSuccess
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import timber.log.Timber
-import java.io.File
-import java.util.concurrent.TimeUnit
+import okio.FileSystem
+import okio.Path
+import okio.Path.Companion.toPath
 
 /**
  * GitHub-backed search interface for AutoEq data.
@@ -18,7 +25,7 @@ import java.util.concurrent.TimeUnit
  * then fetches individual files (ParametricEQ.txt, name_index.tsv) on demand.
  * All fetched data is cached locally in the app's internal storage.
  */
-class GitHubAutoEqSearch(private val context: Context) {
+class GitHubAutoEqSearch(context: PlatformContext) {
 
     private val entries = mutableListOf<Entry>()
     private var isIndexed = false
@@ -26,16 +33,27 @@ class GitHubAutoEqSearch(private val context: Context) {
     // Cache for name_index.tsv data: Map<source, Map<headphoneName, rig>>
     private val rigLookupCache = mutableMapOf<String, Map<String, String>>()
 
-    private val cacheDir = File(context.filesDir, "autoeq_cache")
-    private val treeFile = File(cacheDir, "tree.json")
-    private val treeTimestampFile = File(cacheDir, "tree_timestamp")
+    private val fileSystem = FileSystem.SYSTEM
+    private val cacheDir = context.filesDirPath().toPath() / "autoeq_cache"
+    private val treeFile = cacheDir / "tree.json"
+    private val treeTimestampFile = cacheDir / "tree_timestamp"
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
+    private val client by lazy {
+        HttpClient {
+            install(HttpTimeout) {
+                connectTimeoutMillis = 15_000
+                socketTimeoutMillis = 30_000
+            }
+        }
+    }
+
+    private fun Path.exists() = fileSystem.exists(this)
+
+    private fun Path.readText() = fileSystem.read(this) { readUtf8() }
+
+    private fun Path.writeText(text: String) = fileSystem.write(this) { writeUtf8(text) }
 
     companion object {
         private const val TAG = "GitHubAutoEqSearch"
@@ -74,15 +92,15 @@ class GitHubAutoEqSearch(private val context: Context) {
      * Build the search index by fetching the GitHub repo tree.
      * Uses cached tree if available and not stale (<24h old).
      */
-    suspend fun buildIndex(): Boolean = withContext(Dispatchers.IO) {
+    suspend fun buildIndex(): Boolean = withContext(ioDispatcher) {
         try {
-            cacheDir.mkdirs()
+            fileSystem.createDirectories(cacheDir)
 
             val treeJson = getCachedOrFetchTree() ?: return@withContext false
             val treeResponse = json.decodeFromString<GitHubTreeResponse>(treeJson)
 
             if (treeResponse.truncated) {
-                Timber.tag(TAG).w("GitHub tree response was truncated, some entries may be missing")
+                Logger.w(tag = TAG) { "GitHub tree response was truncated, some entries may be missing" }
             }
 
             // Filter to only ParametricEQ.txt blobs under results/
@@ -105,10 +123,10 @@ class GitHubAutoEqSearch(private val context: Context) {
             entries.clear()
             entries.addAll(newEntries)
             isIndexed = true
-            Timber.tag(TAG).d("Indexed ${entries.size} entries from GitHub tree")
+            Logger.d(tag = TAG) { "Indexed ${entries.size} entries from GitHub tree" }
             true
         } catch (e: Exception) {
-            Timber.tag(TAG).e(e, "Failed to build index")
+            Logger.e(e, tag = TAG) { "Failed to build index" }
             false
         }
     }
@@ -117,7 +135,7 @@ class GitHubAutoEqSearch(private val context: Context) {
      * Parse an Entry from a GitHub tree path.
      * Expected: results/{source}/{formRig}/{headphoneName}/{headphoneName} ParametricEQ.txt
      */
-    private fun parseEntryFromPath(path: String): Entry? {
+    private suspend fun parseEntryFromPath(path: String): Entry? {
         val parts = path.split("/")
         // parts[0] = "results"
         // parts[1] = source (e.g., "crinacle")
@@ -150,38 +168,34 @@ class GitHubAutoEqSearch(private val context: Context) {
     /**
      * Returns cached tree JSON if fresh, otherwise fetches from GitHub API.
      */
-    private fun getCachedOrFetchTree(): String? {
+    private suspend fun getCachedOrFetchTree(): String? {
         // Try cached version first
         if (treeFile.exists() && treeTimestampFile.exists()) {
             val timestamp = treeTimestampFile.readText().trim().toLongOrNull() ?: 0L
-            if (System.currentTimeMillis() - timestamp < CACHE_TTL_MS) {
+            if (currentTimeMillis() - timestamp < CACHE_TTL_MS) {
                 return treeFile.readText()
             }
         }
 
         // Fetch from GitHub
         return try {
-            val request = Request.Builder()
-                .url(TREE_API_URL)
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2026-03-10")
-                .build()
-
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    Timber.tag(TAG).w("GitHub API returned ${response.code}: ${response.message}")
-                    // Fall back to stale cache if available
-                    if (treeFile.exists()) return treeFile.readText()
-                    return null
-                }
-
-                val body = response.body?.string() ?: return null
-                treeFile.writeText(body)
-                treeTimestampFile.writeText(System.currentTimeMillis().toString())
-                body
+            val response = client.get(TREE_API_URL) {
+                header("Accept", "application/vnd.github+json")
+                header("X-GitHub-Api-Version", "2026-03-10")
             }
+            if (!response.status.isSuccess()) {
+                Logger.w(tag = TAG) { "GitHub API returned ${response.status.value}: ${response.status.description}" }
+                // Fall back to stale cache if available
+                if (treeFile.exists()) return treeFile.readText()
+                return null
+            }
+
+            val body = response.text()
+            treeFile.writeText(body)
+            treeTimestampFile.writeText(currentTimeMillis().toString())
+            body
         } catch (e: Exception) {
-            Timber.tag(TAG).e(e, "Failed to fetch tree from GitHub")
+            Logger.e(e, tag = TAG) { "Failed to fetch tree from GitHub" }
             // Fall back to stale cache if available
             if (treeFile.exists()) return treeFile.readText()
             null
@@ -191,46 +205,34 @@ class GitHubAutoEqSearch(private val context: Context) {
     /**
      * Fetch a raw file from GitHub, with local caching.
      */
-    private fun fetchRawFile(repoPath: String): String? {
+    private suspend fun fetchRawFile(repoPath: String): String? {
         // Check local cache (same TTL as tree.json)
-        val cacheFile = File(cacheDir, repoPath.replace("/", File.separator))
-        if (cacheFile.exists() && System.currentTimeMillis() - cacheFile.lastModified() < CACHE_TTL_MS) {
+        val cacheFile = cacheDir / repoPath
+        val cachedAt = fileSystem.metadataOrNull(cacheFile)?.lastModifiedAtMillis
+        if (cachedAt != null && currentTimeMillis() - cachedAt < CACHE_TTL_MS) {
             return cacheFile.readText()
         }
 
         // Fetch from GitHub
         return try {
             val url = "$RAW_BASE_URL/${repoPath.encodePathSegments()}"
-            val request = Request.Builder().url(url).build()
-
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    Timber.tag(TAG).w("Failed to fetch %s: %d", repoPath, response.code)
-                    // Fall back to stale cache if available
-                    if (cacheFile.exists()) return cacheFile.readText()
-                    return null
-                }
-
-                val body = response.body?.string() ?: return null
-                cacheFile.parentFile?.mkdirs()
-                cacheFile.writeText(body)
-                body
+            val response = client.get(url)
+            if (!response.status.isSuccess()) {
+                Logger.w(tag = TAG) { "Failed to fetch $repoPath: ${response.status.value}" }
+                // Fall back to stale cache if available
+                if (cacheFile.exists()) return cacheFile.readText()
+                return null
             }
+
+            val body = response.text()
+            cacheFile.parent?.let(fileSystem::createDirectories)
+            cacheFile.writeText(body)
+            body
         } catch (e: Exception) {
-            Timber.tag(TAG).e(e, "Failed to fetch %s", repoPath)
+            Logger.e(e, tag = TAG) { "Failed to fetch $repoPath" }
             // Fall back to stale cache if available
             if (cacheFile.exists()) return cacheFile.readText()
             null
-        }
-    }
-
-    /**
-     * URL-encode path segments while preserving slashes.
-     */
-    private fun String.encodePathSegments(): String {
-        return split("/").joinToString("/") { segment ->
-            java.net.URLEncoder.encode(segment, "UTF-8")
-                .replace("+", "%20")
         }
     }
 
@@ -244,7 +246,7 @@ class GitHubAutoEqSearch(private val context: Context) {
      */
     fun searchModels(query: String, maxResults: Int = 100): Map<String, List<Entry>> {
         if (!isIndexed) {
-            Timber.tag(TAG).w("Index not built. Call buildIndex() first.")
+            Logger.w(tag = TAG) { "Index not built. Call buildIndex() first." }
             return emptyMap()
         }
 
@@ -287,14 +289,14 @@ class GitHubAutoEqSearch(private val context: Context) {
      * Load the parametric EQ for a selected entry.
      * Fetches from GitHub (with caching) and parses with ParametricEQParser.
      */
-    suspend fun loadEQ(entry: Entry): ParametricEQ? = withContext(Dispatchers.IO) {
+    suspend fun loadEQ(entry: Entry): ParametricEQ? = withContext(ioDispatcher) {
         try {
             val eqPath = getEQPath(entry)
             val content = fetchRawFile(eqPath)
                 ?: return@withContext null
             ParametricEQParser.parseText(content)
         } catch (e: Exception) {
-            Timber.tag(TAG).e(e, "Failed to load EQ for %s", entry.label)
+            Logger.e(e, tag = TAG) { "Failed to load EQ for ${entry.label}" }
             null
         }
     }
@@ -311,7 +313,7 @@ class GitHubAutoEqSearch(private val context: Context) {
      * Step 2: If unknown, look up in measurements/{source}/name_index.tsv
      * Step 3: If still unknown and source is special, use default rig
      */
-    private fun determineRig(rigFromDirectory: String, source: String, headphoneName: String): String {
+    private suspend fun determineRig(rigFromDirectory: String, source: String, headphoneName: String): String {
         if (rigFromDirectory != "unknown" && rigFromDirectory.isNotBlank()) {
             return rigFromDirectory
         }
@@ -327,7 +329,7 @@ class GitHubAutoEqSearch(private val context: Context) {
         }
     }
 
-    private fun lookupRigInNameIndex(source: String, headphoneName: String): String? {
+    private suspend fun lookupRigInNameIndex(source: String, headphoneName: String): String? {
         try {
             if (!rigLookupCache.containsKey(source)) {
                 loadNameIndexForSource(source)
@@ -338,7 +340,7 @@ class GitHubAutoEqSearch(private val context: Context) {
         }
     }
 
-    private fun loadNameIndexForSource(source: String) {
+    private suspend fun loadNameIndexForSource(source: String) {
         try {
             val indexPath = "measurements/$source/name_index.tsv"
             val content = fetchRawFile(indexPath)
@@ -386,3 +388,22 @@ class GitHubAutoEqSearch(private val context: Context) {
         return "results/${entry.source}/${entry.formDirectory}/${entry.label}/${entry.label} ParametricEQ.txt"
     }
 }
+
+/**
+ * URL-encode path segments while preserving slashes, with the same output as
+ * `URLEncoder.encode(segment, "UTF-8").replace("+", "%20")`.
+ */
+internal fun String.encodePathSegments(): String =
+    split("/").joinToString("/") { segment ->
+        buildString {
+            for (byte in segment.encodeToByteArray()) {
+                val code = byte.toInt() and 0xFF
+                val char = code.toChar()
+                if (char in 'a'..'z' || char in 'A'..'Z' || char in '0'..'9' || char in ".-*_") {
+                    append(char)
+                } else {
+                    append('%').append("0123456789ABCDEF"[code shr 4]).append("0123456789ABCDEF"[code and 0xF])
+                }
+            }
+        }
+    }

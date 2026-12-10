@@ -10,3 +10,6 @@ internal expect fun PlatformContext.readAppFile(name: String): String?
 internal expect fun PlatformContext.writeAppFile(name: String, text: String)
 
 internal expect fun PlatformContext.deleteAppFile(name: String)
+
+/** Absolute path of that directory. */
+internal expect fun PlatformContext.filesDirPath(): String

@@ -10,3 +10,5 @@ internal actual fun PlatformContext.writeAppFile(name: String, text: String) = f
 internal actual fun PlatformContext.deleteAppFile(name: String) {
     filesDir.resolve(name).delete()
 }
+
+internal actual fun PlatformContext.filesDirPath(): String = filesDir.absolutePath
