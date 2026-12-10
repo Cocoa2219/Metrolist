@@ -123,3 +123,4 @@ app/src/main/cpp/coverart/
 
 iosApp/*.xcodeproj
 iosApp/Sources/Localizable.xcstrings
+iosApp/Sources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
