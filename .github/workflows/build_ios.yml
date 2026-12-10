@@ -80,3 +80,6 @@ jobs:
         with:
           name: Metrolist-unsigned-ipa
           path: build/ipa/Metrolist-unsigned.ipa
+
+      - name: Test shared code on the simulator
+        run: ./gradlew --console=plain :shared:core:iosSimulatorArm64Test

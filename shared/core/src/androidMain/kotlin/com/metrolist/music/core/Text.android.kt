@@ -10,3 +10,8 @@ actual fun localeCollator(): Comparator<String> {
 }
 
 actual typealias JvmSerializable = java.io.Serializable
+
+private val combiningMarks = "\\p{Mn}+".toRegex()
+
+actual fun String.stripDiacritics(): String =
+    java.text.Normalizer.normalize(this, java.text.Normalizer.Form.NFD).replace(combiningMarks, "")

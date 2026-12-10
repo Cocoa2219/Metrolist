@@ -1,5 +1,7 @@
 package com.metrolist.music.core
 
+import com.metrolist.music.extensions.matchesNormalizedQuery
+import com.metrolist.music.extensions.normalizeForSearch
 import com.metrolist.music.utils.makeTimeString
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -38,5 +40,12 @@ class CoreTest {
         assertEquals("0:05", makeTimeString(5_000))
         assertEquals("1:02:03", makeTimeString(3_723_000))
         assertEquals("1:00:00:09", makeTimeString(86_409_000))
+    }
+
+    @Test
+    fun searchNormalizationDropsAccentsAndCase() {
+        assertEquals("beyonce", " Beyonc\u00e9 ".normalizeForSearch())
+        assertEquals(true, matchesNormalizedQuery("sigur ros", "Sigur R\u00f3s"))
+        assertEquals(false, matchesNormalizedQuery("abba", "Sigur R\u00f3s", null))
     }
 }
