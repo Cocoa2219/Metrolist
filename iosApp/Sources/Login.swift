@@ -7,6 +7,7 @@ struct LoginView: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var failure: String?
+    @State private var chooser: ChannelChooser?
 
     var body: some View {
         NavigationStack {
@@ -17,7 +18,8 @@ struct LoginView: View {
                 },
                 onFailure: { message in
                     failure = String(format: String(localized: "login_failed_with_error"), message)
-                }
+                },
+                onChoose: { chooser = $0 }
             )
             .ignoresSafeArea(edges: .bottom)
             .navigationTitle("login")
@@ -35,8 +37,29 @@ struct LoginView: View {
                 failure ?? "",
                 isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })
             ) {}
+            .confirmationDialog(
+                "choose_youtube_channel",
+                isPresented: Binding(get: { chooser != nil }, set: { if !$0 { chooser = nil } }),
+                titleVisibility: .visible,
+                presenting: chooser
+            ) { chooser in
+                ForEach(Array(chooser.channels.enumerated()), id: \.offset) { _, channel in
+                    Button([channel.name, channel.handle].compactMap { $0 }.joined(separator: " · ")) {
+                        chooser.pick(channel)
+                    }
+                }
+            } message: { _ in
+                Text("choose_youtube_channel_description")
+            }
+            // A session being tried out must not outlive a cancelled login.
+            .onDisappear { Task { _ = try? await SessionKt.restoreSession() } }
         }
     }
+}
+
+private struct ChannelChooser {
+    let channels: [LoginChannel]
+    let pick: (LoginChannel) -> Void
 }
 
 private struct WebSession {
@@ -49,6 +72,7 @@ private struct WebSession {
 private struct LoginWebView: UIViewRepresentable {
     let onSignedIn: (String) -> Void
     let onFailure: (String) -> Void
+    let onChoose: (ChannelChooser) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -68,28 +92,61 @@ private struct LoginWebView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate {
         private let parent: LoginWebView
         private var finishing = false
+        /// Set while the web view switches to a chosen channel; that channel's id wins over the page's.
+        private var switchingTo: LoginChannel?
+        /// The page keeps navigating while the chooser is up; don't ask twice.
+        private var choosing = false
 
         init(_ parent: LoginWebView) {
             self.parent = parent
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            guard webView.url?.host == "music.youtube.com", !finishing else { return }
+            guard webView.url?.host == "music.youtube.com", !finishing, !choosing else { return }
             finishing = true
             Task {
                 defer { finishing = false }
                 guard let session = await extractSession(from: webView) else { return }
-                do {
-                    let name = try await SessionKt.completeLogin(
-                        cookie: session.cookie,
-                        visitorData: session.visitorData,
-                        dataSyncId: session.dataSyncId,
-                        authUser: session.authUser
-                    )
-                    parent.onSignedIn(name)
-                } catch {
-                    parent.onFailure(error.localizedDescription)
+                if let channel = switchingTo {
+                    switchingTo = nil
+                    await complete(session, dataSyncId: channel.dataSyncId ?? session.dataSyncId)
+                    return
                 }
+                let channels = (try? await SessionKt.loginChannels(
+                    cookie: session.cookie,
+                    visitorData: session.visitorData,
+                    dataSyncId: session.dataSyncId,
+                    authUser: session.authUser
+                )) ?? []
+                guard !channels.isEmpty else {
+                    await complete(session, dataSyncId: session.dataSyncId)
+                    return
+                }
+                choosing = true
+                parent.onChoose(ChannelChooser(channels: channels) { [weak self, weak webView] channel in
+                    guard let self else { return }
+                    self.choosing = false
+                    if !channel.isCurrent, let link = channel.signinUrl, let url = URL(string: link) {
+                        self.switchingTo = channel
+                        webView?.load(URLRequest(url: url))
+                    } else {
+                        Task { await self.complete(session, dataSyncId: session.dataSyncId) }
+                    }
+                })
+            }
+        }
+
+        private func complete(_ session: WebSession, dataSyncId: String) async {
+            do {
+                let name = try await SessionKt.completeLogin(
+                    cookie: session.cookie,
+                    visitorData: session.visitorData,
+                    dataSyncId: dataSyncId,
+                    authUser: session.authUser
+                )
+                parent.onSignedIn(name)
+            } catch {
+                parent.onFailure(error.localizedDescription)
             }
         }
 

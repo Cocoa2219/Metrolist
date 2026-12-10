@@ -15,7 +15,6 @@ import kotlinx.coroutines.flow.first
 
 // ponytail: session restore/login/logout for iOS, mirroring App.kt and LoginScreen.kt on Android;
 // both platforms share one implementation once app startup moves to shared code.
-// Brand-channel selection after login is not offered yet: the signed-in default channel is used.
 
 private val context get() = PlatformContext.INSTANCE
 
@@ -31,6 +30,47 @@ suspend fun restoreSession(): String? {
             context.safeDataStoreEdit { it[VisitorDataKey] = fresh }
         }
     return settings[AccountNameKey]?.takeIf { settings[InnerTubeCookieKey] != null }
+}
+
+data class LoginChannel(
+    val name: String,
+    val handle: String?,
+    val isCurrent: Boolean,
+    /** Loading this in the login web view switches the session to the channel. */
+    val signinUrl: String?,
+    val dataSyncId: String?,
+)
+
+/**
+ * The channels the web session can sign in as, or an empty list when there is nothing to choose.
+ * As on Android, failing to list them does not block a first login.
+ */
+@Throws(Throwable::class)
+suspend fun loginChannels(cookie: String, visitorData: String, dataSyncId: String, authUser: String): List<LoginChannel> {
+    val id = dataSyncId.substringBefore("||")
+    YouTube.cookie = cookie
+    YouTube.visitorData = visitorData
+    YouTube.dataSyncId = id
+    YouTube.authUser = authUser.filter(Char::isDigit).ifBlank { "0" }
+    val accounts = YouTube.accountsList().getOrElse { emptyList() }
+    if (accounts.size <= 1) return emptyList()
+    val current = accounts.firstOrNull { it.pageId == id || it.dataSyncId?.substringBefore("||") == id }
+        ?: accounts.firstOrNull { it.isSelected }
+    return accounts.map { account ->
+        LoginChannel(
+            name = account.name,
+            handle = account.channelHandle,
+            isCurrent = account == current,
+            signinUrl = account.signinUrl?.let { url ->
+                when {
+                    url.startsWith("http://") || url.startsWith("https://") -> url
+                    url.startsWith("/") -> "https://music.youtube.com$url"
+                    else -> "https://music.youtube.com/$url"
+                }
+            },
+            dataSyncId = account.dataSyncId?.substringBefore("||")?.takeIf(String::isNotBlank),
+        )
+    }
 }
 
 /** Validates the web session against the account endpoint and stores it; returns the account name. */
