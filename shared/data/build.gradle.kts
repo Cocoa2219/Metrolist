@@ -19,6 +19,7 @@ kotlin {
         commonMain.dependencies {
             api(project(":shared:core"))
             api(project(":innertube"))
+            api(project(":lyrics"))
         }
     }
 }

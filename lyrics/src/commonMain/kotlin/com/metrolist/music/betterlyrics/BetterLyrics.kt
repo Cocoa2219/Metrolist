@@ -1,0 +1,95 @@
+package com.metrolist.music.betterlyrics
+
+import com.metrolist.music.betterlyrics.models.TTMLResponse
+import com.metrolist.music.lyrics.TtmlLyrics
+import io.ktor.client.HttpClient
+import io.ktor.client.call.body
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.plugins.defaultRequest
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.request.get
+import io.ktor.client.request.parameter
+import io.ktor.http.HttpStatusCode
+import io.ktor.serialization.kotlinx.json.json
+import kotlinx.serialization.json.Json
+import co.touchlab.kermit.Logger
+
+object BetterLyrics {
+    private const val TAG = "BetterLyrics"
+    private val client by lazy {
+        HttpClient {
+            install(ContentNegotiation) {
+                json(
+                    Json {
+                        isLenient = true
+                        ignoreUnknownKeys = true
+                    },
+                )
+            }
+
+            install(HttpTimeout) {
+                requestTimeoutMillis = 15000
+                connectTimeoutMillis = 10000
+                socketTimeoutMillis = 15000
+            }
+
+            defaultRequest {
+                url("https://lyrics-api.boidu.dev")
+                headers {
+                    append("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                    append("Accept", "application/json")
+                }
+            }
+
+            expectSuccess = false
+        }
+    }
+
+    private suspend fun fetchTTML(
+        artist: String,
+        title: String,
+        duration: Int = -1,
+        album: String? = null,
+    ): String? = runCatching {
+        Logger.d("Fetching TTML for: $title by $artist (dur=$duration, album=$album)", tag = TAG)
+        val response = client.get("/getLyrics") {
+            parameter("s", title)
+            parameter("a", artist)
+            if (duration > 0) {
+                parameter("d", duration)
+            }
+            if (!album.isNullOrBlank()) {
+                parameter("al", album)
+            }
+        }
+        if (response.status == HttpStatusCode.OK) {
+            val ttml = response.body<TTMLResponse>().ttml?.trim()?.takeIf { it.isNotEmpty() }
+            ttml
+        } else {
+            Logger.w("API returned status: ${response.status}", tag = TAG)
+            null
+        }
+    }.getOrElse { e ->
+        Logger.e("Exception during fetchTTML", e, TAG)
+        null
+    }
+
+    suspend fun getLyrics(
+        title: String,
+        artist: String,
+        duration: Int,
+        album: String? = null,
+    ) = runCatching {
+        // Use exact title and artist - no normalization to ensure correct sync
+        // Normalizing can return wrong lyrics (e.g., radio edit vs original)
+        val ttml =
+            fetchTTML(artist, title, duration, album)
+                ?: throw IllegalStateException("Lyrics unavailable")
+
+        // Kept as TTML, so its translations and romanization survive.
+        if (TtmlLyrics.parse(ttml).isEmpty()) {
+            throw IllegalStateException("Failed to parse lyrics")
+        }
+        ttml
+    }
+}
