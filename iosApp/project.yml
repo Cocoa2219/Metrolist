@@ -1,5 +1,6 @@
 name: Metrolist
 options:
+  preGenCommand: python3 scripts/generate_strings.py ../app/src/main/res Sources/Localizable.xcstrings
   deploymentTarget:
     iOS: "26.0"
 targets:

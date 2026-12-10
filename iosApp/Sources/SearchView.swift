@@ -31,7 +31,7 @@ struct SearchView: View {
                     ContentUnavailableView(failure, systemImage: "wifi.exclamationmark")
                 }
             }
-            .navigationTitle("Search")
+            .navigationTitle(Text("search"))
             .searchable(text: $query)
             .onSubmit(of: .search) {
                 Task { await search() }
