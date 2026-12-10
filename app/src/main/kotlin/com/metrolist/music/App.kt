@@ -45,6 +45,7 @@ import com.metrolist.extraction.InnerTubeXPlayer
 import com.metrolist.music.utils.YouTubeThumbnailInterceptor
 import com.metrolist.music.utils.potoken.PoTokenGenerator
 import com.metrolist.music.utils.dataStore
+import com.metrolist.music.utils.logout
 import com.metrolist.music.utils.safeDataStoreEdit
 import com.metrolist.music.utils.reportException
 import com.mocharealm.accompanist.lyrics.phonetics.data.CantoneseData
@@ -355,30 +356,11 @@ class App :
         suspend fun forgetAccount(context: Context) {
             Timber.d("forgetAccount: Starting logout process")
 
-            // Clear DataStore preferences
-            Timber.d("forgetAccount: Clearing DataStore preferences")
-            val cleared = context.safeDataStoreEdit { settings ->
-                settings.remove(InnerTubeCookieKey)
-                settings.remove(VisitorDataKey)
-                settings.remove(DataSyncIdKey)
-                settings.remove(InnerTubeAuthUserKey)
-                settings.remove(AccountNameKey)
-                settings.remove(AccountEmailKey)
-                settings.remove(AccountChannelHandleKey)
-            }
-            if (!cleared) {
-                Timber.e("forgetAccount: Failed to clear DataStore preferences — proceeding with in-memory cleanup only")
+            if (logout(context)) {
+                Timber.d("forgetAccount: DataStore preferences and YouTube object auth state cleared")
             } else {
-                Timber.d("forgetAccount: DataStore preferences cleared")
+                Timber.e("forgetAccount: Failed to clear DataStore preferences — in-memory cleanup only")
             }
-
-            // Immediately clear YouTube object's auth state
-            Timber.d("forgetAccount: Clearing YouTube object auth state")
-            YouTube.cookie = null
-            YouTube.visitorData = null
-            YouTube.dataSyncId = null
-            YouTube.authUser = "0"
-            Timber.d("forgetAccount: YouTube object auth state cleared")
 
             // Clear WebView cookies to prevent auto-relogin
             Timber.d("forgetAccount: Clearing WebView CookieManager")
