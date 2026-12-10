@@ -12,7 +12,8 @@ import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
-import io.ktor.client.statement.bodyAsText
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsBytes
 import io.ktor.http.ContentType
 import io.ktor.http.content.TextContent
 import io.ktor.http.withCharset
@@ -73,13 +74,13 @@ object OpenRouterService {
                             relaxed = relaxed,
                         )
                     val response =
-                        client.post(baseUrl.ifBlank { OpenRouterDefaultBaseUrl }) {
+                        client.post(requireHttpUrl(baseUrl.ifBlank { OpenRouterDefaultBaseUrl })) {
                             if (apiKey.isNotBlank()) header("Authorization", "Bearer ${apiKey.trim()}")
                             header("HTTP-Referer", "https://github.com/MetrolistGroup/Metrolist")
                             header("X-Title", "Metrolist")
                             setBody(TextContent(body.toString(), jsonMediaType))
                         }
-                    val responseBody = response.bodyAsText()
+                    val responseBody = response.text()
                     val code = response.status.value
                     if (code !in 200..299) {
                         val error = apiErrorMessage(responseBody, code, response.status.description)
@@ -351,3 +352,14 @@ internal fun apiErrorMessage(
     }.getOrNull()
         .takeUnless { it.isNullOrBlank() }
         ?: "HTTP $code: $message"
+
+// OkHttp refused a URL without a scheme; Ktor would resolve it against localhost and send the API key there.
+internal fun requireHttpUrl(url: String): String {
+    require(url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
+        "Expected URL scheme 'http' or 'https' but no colon was found"
+    }
+    return url
+}
+
+// Like OkHttp's string(): drops a byte-order mark, and unlike bodyAsText() does not throw on a malformed Content-Type.
+internal suspend fun HttpResponse.text(): String = bodyAsBytes().decodeToString().removePrefix("\uFEFF")

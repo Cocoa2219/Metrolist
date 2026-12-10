@@ -11,7 +11,6 @@ import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
-import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.content.TextContent
 import io.ktor.http.withCharset
@@ -93,7 +92,7 @@ object DeepLService {
                     header("Authorization", "DeepL-Auth-Key ${apiKey.trim()}")
                     setBody(TextContent(jsonBody.toString(), JSON))
                 }
-                val responseBody = response.bodyAsText()
+                val responseBody = response.text()
                 val code = response.status.value
 
                 if (code !in 200..299) {

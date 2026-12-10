@@ -6,6 +6,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class OpenRouterServiceTest {
@@ -101,5 +102,11 @@ class OpenRouterServiceTest {
                 .content
                 .startsWith("Romanize"),
         )
+    }
+
+    @Test
+    fun `a base url without a scheme is rejected`() {
+        assertEquals("https://example.com/v1", requireHttpUrl("https://example.com/v1"))
+        assertFailsWith<IllegalArgumentException> { requireHttpUrl("api.example.com/v1/chat/completions") }
     }
 }

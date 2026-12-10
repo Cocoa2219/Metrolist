@@ -14,7 +14,6 @@ import io.ktor.client.request.header
 import io.ktor.client.request.preparePost
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsChannel
-import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.content.TextContent
 import io.ktor.http.withCharset
@@ -73,7 +72,7 @@ object OpenRouterStreamingService {
                         )
                     val retryRelaxed =
                         client
-                            .preparePost(baseUrl.ifBlank { OpenRouterDefaultBaseUrl }) {
+                            .preparePost(requireHttpUrl(baseUrl.ifBlank { OpenRouterDefaultBaseUrl })) {
                                 if (apiKey.isNotBlank()) header("Authorization", "Bearer ${apiKey.trim()}")
                                 header("HTTP-Referer", "https://github.com/MetrolistGroup/Metrolist")
                                 header("X-Title", "Metrolist")
@@ -81,7 +80,7 @@ object OpenRouterStreamingService {
                             }.execute { response ->
                                 val code = response.status.value
                                 if (code !in 200..299) {
-                                    val error = apiErrorMessage(response.bodyAsText(), code, response.status.description)
+                                    val error = apiErrorMessage(response.text(), code, response.status.description)
                                     if (!relaxed && isUnsupportedParameters(error)) return@execute true
                                     emit(StreamChunk.Error("Translation failed: $error"))
                                     return@execute false
