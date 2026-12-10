@@ -1,5 +1,7 @@
 package com.metrolist.music.recognition
 
+import kotlin.jvm.JvmStatic
+
 /**
  * Audio fingerprint generator for Shazam-compatible signatures.
  *

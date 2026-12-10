@@ -1,11 +1,11 @@
 package com.metrolist.music.recognition
 
+import co.touchlab.kermit.Logger
+import com.metrolist.music.core.toByteArrayLe
+import com.metrolist.music.core.toShortArrayLe
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import timber.log.Timber
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 /**
  * Data class representing decoded audio data with its properties.
@@ -18,8 +18,7 @@ data class DecodedAudio(
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
-        if (javaClass != other?.javaClass) return false
-        other as DecodedAudio
+        if (other !is DecodedAudio) return false
         return data.contentEquals(other.data) &&
                 channelCount == other.channelCount &&
                 sampleRate == other.sampleRate &&
@@ -47,14 +46,14 @@ object AudioResampler {
         outputSampleRate: Int
     ): Result<DecodedAudio> = withContext(Dispatchers.Default) {
         if (decodedAudio.sampleRate == outputSampleRate) {
-            Timber.tag(TAG).d("Sample rate already matches (%dHz), skipping resample", outputSampleRate)
+            Logger.d(tag = TAG) { "Sample rate already matches (${outputSampleRate}Hz), skipping resample" }
             return@withContext Result.success(decodedAudio)
         }
 
         try {
-            Timber.tag(TAG).d("Resampling: %dHz → %dHz, %d bytes input", decodedAudio.sampleRate, outputSampleRate, decodedAudio.data.size)
+            Logger.d(tag = TAG) { "Resampling: ${decodedAudio.sampleRate}Hz → ${outputSampleRate}Hz, ${decodedAudio.data.size} bytes input" }
 
-            val inputSamples = shortArrayFromByteArray(decodedAudio.data)
+            val inputSamples = decodedAudio.data.toShortArrayLe()
             val ratio = outputSampleRate.toDouble() / decodedAudio.sampleRate
             val outputLength = (inputSamples.size * ratio).toInt()
             val outputSamples = ShortArray(outputLength)
@@ -72,8 +71,8 @@ object AudioResampler {
                 outputSamples[i] = sample
             }
 
-            val resampledData = byteArrayFromShortArray(outputSamples)
-            Timber.tag(TAG).d("Resampling complete: %d bytes output, %dHz, %d channels", resampledData.size, outputSampleRate, decodedAudio.channelCount)
+            val resampledData = outputSamples.toByteArrayLe()
+            Logger.d(tag = TAG) { "Resampling complete: ${resampledData.size} bytes output, ${outputSampleRate}Hz, ${decodedAudio.channelCount} channels" }
 
             Result.success(DecodedAudio(
                 data = resampledData,
@@ -82,21 +81,9 @@ object AudioResampler {
                 pcmEncoding = decodedAudio.pcmEncoding,
             ))
         } catch (e: Exception) {
-            Timber.tag(TAG).e(e, "Audio resampling failed")
+            Logger.e(e, TAG) { "Audio resampling failed" }
             ensureActive()
             Result.failure(e)
         }
-    }
-
-    private fun shortArrayFromByteArray(data: ByteArray): ShortArray {
-        val shorts = ShortArray(data.size / 2)
-        ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts)
-        return shorts
-    }
-
-    private fun byteArrayFromShortArray(shorts: ShortArray): ByteArray {
-        val bytes = ByteArray(shorts.size * 2)
-        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(shorts)
-        return bytes
     }
 }

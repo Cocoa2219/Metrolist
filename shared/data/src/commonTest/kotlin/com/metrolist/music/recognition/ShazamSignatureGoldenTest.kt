@@ -2,15 +2,10 @@ package com.metrolist.music.recognition
 
 import com.metrolist.music.core.toByteArrayLe
 import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertEquals
-import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
 import kotlin.math.abs
+import kotlin.test.Test
+import kotlin.test.assertEquals
 
-@RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33], application = android.app.Application::class)
 class ShazamSignatureGoldenTest {
     // 13 s of 44.1 kHz mono: three triangle tones that hop every 250 ms plus noise, integer math only
     // so the input is identical on every platform.

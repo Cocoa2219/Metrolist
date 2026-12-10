@@ -1,11 +1,11 @@
 package com.metrolist.music.recognition
 
-import android.util.Base64
-import timber.log.Timber
-import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.util.zip.CRC32
+import co.touchlab.kermit.Logger
+import com.metrolist.music.core.addIntLe
+import com.metrolist.music.core.addShortLe
+import com.metrolist.music.core.crc32
+import com.metrolist.music.core.toShortArrayLe
+import kotlin.io.encoding.Base64
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.ln
@@ -56,10 +56,8 @@ internal object ShazamSignatureGenerator {
         require(samples.size >= 2 && samples.size % 2 == 0) {
             "samples must be a non-empty byte array with even length (16-bit PCM)"
         }
-        val pcm = ShortArray(samples.size / 2)
-        ByteBuffer.wrap(samples).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(pcm)
-        Timber.tag(TAG).d("Generating fingerprint from %d bytes of PCM data", samples.size)
-        return SignatureGeneratorState().process(pcm)
+        Logger.d(tag = TAG) { "Generating fingerprint from ${samples.size} bytes of PCM data" }
+        return SignatureGeneratorState().process(samples.toShortArrayLe())
     }
 
     private class SignatureGeneratorState {
@@ -97,7 +95,7 @@ internal object ShazamSignatureGenerator {
                 doPeakSpreadingAndRecognition()
                 offset += 128
             }
-            Timber.tag(TAG).d("Fingerprint processing complete: %d samples, %d peaks", numSamples, totalPeaks)
+            Logger.d(tag = TAG) { "Fingerprint processing complete: $numSamples samples, $totalPeaks peaks" }
             return encodeSignature()
         }
 
@@ -217,72 +215,62 @@ internal object ShazamSignatureGenerator {
         }
 
         private fun encodeSignature(): String {
-            val contentsStream = ByteArrayOutputStream()
+            val contents = ArrayList<Byte>()
 
             // Write each frequency band's peaks in ascending band order (matches C++ std::map iteration)
             for (bandId in 0..3) {
                 val peaks = bandPeaks[bandId]
                 if (peaks.isEmpty()) continue
 
-                val peakBuf = ByteArrayOutputStream()
+                val peakBytes = ArrayList<Byte>()
                 var prevFftPassNumber = 0
 
                 for (peak in peaks) {
                     val diff = peak.fftPassNumber - prevFftPassNumber
                     if (diff >= 255) {
                         // Encode absolute position with 0xFF marker
-                        peakBuf.write(0xFF)
-                        writeLittleEndian32(peakBuf, peak.fftPassNumber)
+                        peakBytes.add(0xFF.toByte())
+                        peakBytes.addIntLe(peak.fftPassNumber)
                         prevFftPassNumber = peak.fftPassNumber
                     }
-                    peakBuf.write(peak.fftPassNumber - prevFftPassNumber)
-                    writeLittleEndian16(peakBuf, peak.peakMagnitude)
-                    writeLittleEndian16(peakBuf, peak.correctedPeakFrequencyBin)
+                    peakBytes.add((peak.fftPassNumber - prevFftPassNumber).toByte())
+                    peakBytes.addShortLe(peak.peakMagnitude)
+                    peakBytes.addShortLe(peak.correctedPeakFrequencyBin)
                     prevFftPassNumber = peak.fftPassNumber
                 }
 
-                val peakBytes = peakBuf.toByteArray()
-
                 // Band tag: 0x60030040 + bandId
-                writeLittleEndian32(contentsStream, 0x60030040 + bandId)
-                writeLittleEndian32(contentsStream, peakBytes.size)
-                contentsStream.write(peakBytes)
+                contents.addIntLe(0x60030040 + bandId)
+                contents.addIntLe(peakBytes.size)
+                contents.addAll(peakBytes)
 
                 // Pad to 4-byte alignment
                 val padBytes = (4 - peakBytes.size % 4) % 4
-                repeat(padBytes) { contentsStream.write(0) }
+                repeat(padBytes) { contents.add(0) }
             }
 
-            val contents = contentsStream.toByteArray()
             val sizeMinusHeader = contents.size + 8
             val samplesAndOffset = (numSamples + SAMPLE_RATE * 0.24).toInt()
 
-            // Build 48-byte header struct (all fields little-endian)
-            val headerBytes = ByteBuffer.allocate(48).order(ByteOrder.LITTLE_ENDIAN).apply {
-                putInt(0xcafe2580.toInt())     // magic1
-                putInt(0)                      // crc32 placeholder
-                putInt(sizeMinusHeader)        // size_minus_header
-                putInt(0x94119c00.toInt())     // magic2
-                putInt(0); putInt(0); putInt(0) // void1[3]
-                putInt(3 shl 27)               // shifted_sample_rate_id
-                putInt(0); putInt(0)           // void2[2]
-                putInt(samplesAndOffset)       // number_samples_plus_divided_sample_rate
-                putInt((15 shl 19) + 0x40000) // fixed_value
-            }.array()
+            // 48-byte header struct (all fields little-endian) + 0x40000000 + sizeMinusHeader + contents
+            val full = ArrayList<Byte>(56 + contents.size)
+            full.addIntLe(0xcafe2580.toInt())     // magic1
+            full.addIntLe(0)                      // crc32 placeholder
+            full.addIntLe(sizeMinusHeader)        // size_minus_header
+            full.addIntLe(0x94119c00.toInt())     // magic2
+            repeat(3) { full.addIntLe(0) }        // void1[3]
+            full.addIntLe(3 shl 27)               // shifted_sample_rate_id
+            repeat(2) { full.addIntLe(0) }        // void2[2]
+            full.addIntLe(samplesAndOffset)       // number_samples_plus_divided_sample_rate
+            full.addIntLe((15 shl 19) + 0x40000)  // fixed_value
+            full.addIntLe(0x40000000)
+            full.addIntLe(sizeMinusHeader)
+            full.addAll(contents)
 
-            // Assemble full buffer: header(48) + 0x40000000(4) + sizeMinusHeader(4) + contents
-            val fullBuf = ByteArrayOutputStream(56 + contents.size)
-            fullBuf.write(headerBytes)
-            writeLittleEndian32(fullBuf, 0x40000000)
-            writeLittleEndian32(fullBuf, contents.size + 8)
-            fullBuf.write(contents)
-
-            val fullBytes = fullBuf.toByteArray()
+            val fullBytes = full.toByteArray()
 
             // CRC32 over bytes from offset 8 to end (skipping magic1 and the crc32 field itself)
-            val crc = CRC32()
-            crc.update(fullBytes, 8, fullBytes.size - 8)
-            val crc32Value = crc.value.toInt()
+            val crc32Value = crc32(fullBytes, 8)
 
             // Write CRC32 at offset 4 (little-endian)
             fullBytes[4] = (crc32Value and 0xFF).toByte()
@@ -290,8 +278,7 @@ internal object ShazamSignatureGenerator {
             fullBytes[6] = ((crc32Value shr 16) and 0xFF).toByte()
             fullBytes[7] = ((crc32Value shr 24) and 0xFF).toByte()
 
-            val base64 = Base64.encodeToString(fullBytes, Base64.NO_WRAP)
-            return "data:audio/vnd.shazam.sig;base64,$base64"
+            return "data:audio/vnd.shazam.sig;base64,${Base64.encode(fullBytes)}"
         }
     }
 
@@ -300,18 +287,6 @@ internal object ShazamSignatureGenerator {
         val peakMagnitude: Int,
         val correctedPeakFrequencyBin: Int
     )
-
-    private fun writeLittleEndian32(out: ByteArrayOutputStream, value: Int) {
-        out.write(value and 0xFF)
-        out.write((value ushr 8) and 0xFF)
-        out.write((value ushr 16) and 0xFF)
-        out.write((value ushr 24) and 0xFF)
-    }
-
-    private fun writeLittleEndian16(out: ByteArrayOutputStream, value: Int) {
-        out.write(value and 0xFF)
-        out.write((value ushr 8) and 0xFF)
-    }
 
     /**
      * Computes the real-input FFT of [windowed] (size 2048) using an iterative
