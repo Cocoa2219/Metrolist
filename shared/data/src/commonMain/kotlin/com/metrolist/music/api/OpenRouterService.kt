@@ -6,8 +6,18 @@
 package com.metrolist.music.api
 
 import com.metrolist.music.constants.OpenRouterDefaultBaseUrl
+import com.metrolist.music.core.ioDispatcher
+import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.content.TextContent
+import io.ktor.http.withCharset
+import io.ktor.utils.io.charsets.Charsets
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -22,23 +32,19 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import java.util.concurrent.TimeUnit
 
 private val translationJson = Json { ignoreUnknownKeys = true }
 
 object OpenRouterService {
-    private val client =
-        OkHttpClient
-            .Builder()
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(90, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
-            .build()
-    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val client by lazy {
+        HttpClient {
+            install(HttpTimeout) {
+                connectTimeoutMillis = 30_000
+                socketTimeoutMillis = 90_000
+            }
+        }
+    }
+    private val jsonMediaType = ContentType.Application.Json.withCharset(Charsets.UTF_8)
 
     suspend fun translate(
         text: String,
@@ -50,7 +56,7 @@ object OpenRouterService {
         maxRetries: Int = 3,
         customSystemPrompt: String = "",
     ): Result<List<String>> =
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             if (text.isBlank()) return@withContext Result.failure(Exception("Input text is empty"))
 
             var relaxed = false
@@ -66,45 +72,39 @@ object OpenRouterService {
                             baseUrl = baseUrl.ifBlank { OpenRouterDefaultBaseUrl },
                             relaxed = relaxed,
                         )
-                    val request =
-                        Request
-                            .Builder()
-                            .url(baseUrl.ifBlank { OpenRouterDefaultBaseUrl })
-                            .apply {
-                                if (apiKey.isNotBlank()) addHeader("Authorization", "Bearer ${apiKey.trim()}")
-                            }.addHeader("Content-Type", "application/json")
-                            .addHeader("HTTP-Referer", "https://github.com/MetrolistGroup/Metrolist")
-                            .addHeader("X-Title", "Metrolist")
-                            .post(body.toString().toRequestBody(jsonMediaType))
-                            .build()
-
-                    client.newCall(request).execute().use { response ->
-                        val responseBody = response.body.string()
-                        if (!response.isSuccessful) {
-                            val error = apiErrorMessage(responseBody, response.code, response.message)
-                            if (!relaxed && isUnsupportedParameters(error)) {
-                                relaxed = true
-                                throw Exception(error)
-                            }
-                            if (response.code >= 500) throw Exception(error)
-                            return@withContext Result.failure(Exception("Translation failed: $error"))
+                    val response =
+                        client.post(baseUrl.ifBlank { OpenRouterDefaultBaseUrl }) {
+                            if (apiKey.isNotBlank()) header("Authorization", "Bearer ${apiKey.trim()}")
+                            header("HTTP-Referer", "https://github.com/MetrolistGroup/Metrolist")
+                            header("X-Title", "Metrolist")
+                            setBody(TextContent(body.toString(), jsonMediaType))
                         }
-
-                        val content =
-                            translationJson
-                                .parseToJsonElement(responseBody.orEmpty())
-                                .jsonObject["choices"]
-                                ?.jsonArray
-                                ?.getOrNull(0)
-                                ?.jsonObject
-                                ?.get("message")
-                                ?.jsonObject
-                                ?.get("content")
-                                ?.jsonPrimitive
-                                ?.contentOrNull
-                                .orEmpty()
-                        return@withContext parseTranslationContent(content, text.lines().size)
+                    val responseBody = response.bodyAsText()
+                    val code = response.status.value
+                    if (code !in 200..299) {
+                        val error = apiErrorMessage(responseBody, code, response.status.description)
+                        if (!relaxed && isUnsupportedParameters(error)) {
+                            relaxed = true
+                            throw Exception(error)
+                        }
+                        if (code >= 500) throw Exception(error)
+                        return@withContext Result.failure(Exception("Translation failed: $error"))
                     }
+
+                    val content =
+                        translationJson
+                            .parseToJsonElement(responseBody)
+                            .jsonObject["choices"]
+                            ?.jsonArray
+                            ?.getOrNull(0)
+                            ?.jsonObject
+                            ?.get("message")
+                            ?.jsonObject
+                            ?.get("content")
+                            ?.jsonPrimitive
+                            ?.contentOrNull
+                            .orEmpty()
+                    return@withContext parseTranslationContent(content, text.lines().size)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {

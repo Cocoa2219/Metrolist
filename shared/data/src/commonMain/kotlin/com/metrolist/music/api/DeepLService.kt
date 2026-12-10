@@ -5,23 +5,41 @@
 
 package com.metrolist.music.api
 
-import kotlinx.coroutines.Dispatchers
+import com.metrolist.music.core.ioDispatcher
+import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.content.TextContent
+import io.ktor.http.withCharset
+import io.ktor.utils.io.charsets.Charsets
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
-import org.json.JSONObject
-import java.util.concurrent.TimeUnit
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 
 object DeepLService {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .build()
-    private val JSON = "application/json; charset=utf-8".toMediaType()
+    private val client by lazy {
+        HttpClient {
+            install(HttpTimeout) {
+                connectTimeoutMillis = 30_000
+                socketTimeoutMillis = 90_000
+            }
+        }
+    }
+    private val JSON = ContentType.Application.Json.withCharset(Charsets.UTF_8)
+
+    // org.json optString semantics: missing -> "", primitives (incl. null -> "null") stringified
+    private fun JsonElement?.optString() = (this as? JsonPrimitive)?.content ?: this?.toString().orEmpty()
 
     suspend fun translate(
         text: String,
@@ -29,7 +47,7 @@ object DeepLService {
         apiKey: String,
         formality: String = "default",
         maxRetries: Int = 3
-    ): Result<List<String>> = withContext(Dispatchers.IO) {
+    ): Result<List<String>> = withContext(ioDispatcher) {
         var currentAttempt = 0
         
         // Validate input
@@ -60,10 +78,10 @@ object DeepLService {
         
         while (currentAttempt < maxRetries) {
             try {
-                val jsonBody = JSONObject().apply {
-                    put("text", JSONArray().apply {
-                        lines.forEach { put(it) }
-                    })
+                val jsonBody = buildJsonObject {
+                    putJsonArray("text") {
+                        lines.forEach { add(it) }
+                    }
                     put("target_lang", deeplLangCode)
                     if (formality != "default") {
                         put("formality", formality)
@@ -71,44 +89,32 @@ object DeepLService {
                     put("preserve_formatting", true)
                 }
 
-                val request = Request.Builder()
-                    .url(baseUrl)
-                    .addHeader("Authorization", "DeepL-Auth-Key ${apiKey.trim()}")
-                    .addHeader("Content-Type", "application/json")
-                    .post(jsonBody.toString().toRequestBody(JSON))
-                    .build()
+                val response = client.post(baseUrl) {
+                    header("Authorization", "DeepL-Auth-Key ${apiKey.trim()}")
+                    setBody(TextContent(jsonBody.toString(), JSON))
+                }
+                val responseBody = response.bodyAsText()
+                val code = response.status.value
 
-                val response = client.newCall(request).execute()
-                val responseBody = response.body?.string()
-
-                if (!response.isSuccessful) {
+                if (code !in 200..299) {
                     // Retry on server errors (5xx)
-                    if (response.code >= 500) {
+                    if (code >= 500) {
                         currentAttempt++
                         kotlinx.coroutines.delay(1000L * currentAttempt)
                         continue
                     }
                     
                     val errorMsg = try {
-                        JSONObject(responseBody ?: "").optString("message") 
-                            ?: "HTTP ${response.code}: ${response.message}"
+                        Json.parseToJsonElement(responseBody).jsonObject["message"].optString()
                     } catch (e: Exception) {
-                        "HTTP ${response.code}: ${response.message}"
+                        "HTTP $code: ${response.status.description}"
                     }
                     return@withContext Result.failure(Exception("Translation failed: $errorMsg"))
                 }
 
-                if (responseBody == null) {
-                    currentAttempt++
-                    continue
-                }
-
-                val jsonResponse = JSONObject(responseBody)
-                val translations = jsonResponse.optJSONArray("translations")
-                if (translations != null && translations.length() > 0) {
-                    val translatedLines = (0 until translations.length()).map { i ->
-                        translations.getJSONObject(i).optString("text", "")
-                    }
+                val translations = Json.parseToJsonElement(responseBody).jsonObject["translations"] as? JsonArray
+                if (translations != null && translations.isNotEmpty()) {
+                    val translatedLines = translations.map { it.jsonObject["text"].optString() }
                     
                     if (translatedLines.size == lineCount) {
                         return@withContext Result.success(translatedLines)
