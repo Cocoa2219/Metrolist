@@ -17,6 +17,7 @@ struct MiniPlayer: View {
                         size: Theme.Size.miniPlayerArtwork,
                         radius: Theme.Radius.miniPlayerArtwork
                     )
+                    .miniArtworkAnchor(track)
                     MiniPlayerLabels(track: track, titleFont: Theme.Fonts.miniPlayerTitle, subtitleFont: Theme.Fonts.miniPlayerSubtitle)
                     Spacer(minLength: 0)
                 }
@@ -149,6 +150,7 @@ struct PadMiniPlayer: View {
         MiniPlayerPager { (track: PlayerTrack?) in
             HStack(spacing: 8) {
                 Artwork(url: track?.artworkUrl, size: Theme.Size.padMiniPlayerArtwork, radius: 5)
+                    .miniArtworkAnchor(track)
                 MiniPlayerLabels(track: track, titleFont: Font.subheadline.weight(.semibold), subtitleFont: Font.subheadline)
                 Spacer(minLength: 0)
             }
@@ -215,6 +217,33 @@ extension View {
     /// a short swipe down stops playback, and the bar follows the downward drag and fades.
     func miniPlayerBarDrag() -> some View {
         modifier(MiniPlayerBarDrag())
+    }
+}
+
+extension View {
+    /// Reports where the current track's artwork is, for the cover's flight to Now Playing.
+    func miniArtworkAnchor(_ track: PlayerTrack?) -> some View {
+        modifier(MiniArtworkAnchor(track: track))
+    }
+}
+
+private struct MiniArtworkAnchor: ViewModifier {
+    let track: PlayerTrack?
+
+    @Environment(PlayerModel.self) private var player: PlayerModel
+    @Environment(AppModel.self) private var app: AppModel
+
+    func body(content: Content) -> some View {
+        content.onGeometryChange(
+            for: CGRect.self,
+            of: { (proxy: GeometryProxy) -> CGRect in proxy.frame(in: .global) },
+            action: { (frame: CGRect) in
+                // The pager's neighbours carry other tracks.
+                if track?.id == player.currentID {
+                    app.miniArtworkFrame = frame
+                }
+            }
+        )
     }
 }
 

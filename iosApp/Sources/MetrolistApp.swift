@@ -71,11 +71,28 @@ struct MainTabs: View {
     private var sheets: some View {
         @Bindable var app: AppModel = app
         return layout
-            .fullScreenCover(isPresented: $app.showNowPlaying) {
-                NowPlayingView()
-                    .environment(app)
-                    .environment(player)
-                    .navigationTransition(.zoom(sourceID: transitionID, in: transition))
+            // Now Playing is an overlay, not a cover: only inside one hierarchy can its artwork fly
+            // out of the mini player's and back.
+            .overlay {
+                if app.showNowPlaying {
+                    NowPlayingView(heroSpace: transition)
+                        .contentShape(.rect)
+                        .accessibilityAddTraits(.isModal)
+                        .transition(AnyTransition.opacity)
+                }
+            }
+            .overlay {
+                if !app.showNowPlaying && player.hasTrack && !app.miniArtworkFrame.isEmpty {
+                    // An exact copy over the mini player's artwork: the end the cover flies from and to.
+                    let frame: CGRect = app.miniArtworkFrame
+                    NowPlayingCover(url: player.current?.artworkUrl, radius: 5)
+                        .matchedGeometryEffect(id: "nowPlayingCover", in: transition)
+                        .frame(width: frame.width, height: frame.height)
+                        .position(x: frame.midX, y: frame.midY)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
             }
             .sheet(isPresented: $app.showAccount) {
                 AccountView()

@@ -160,6 +160,8 @@ struct NowPlayingView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass: UserInterfaceSizeClass?
     @Environment(\.verticalSizeClass) private var verticalSizeClass: UserInterfaceSizeClass?
     @Namespace private var artworkSpace: Namespace.ID
+    /// The presenter's namespace: the cover flies in from the mini player's artwork and back.
+    var heroSpace: Namespace.ID? = nil
 
     var body: some View {
         @Bindable var session: NowPlayingSession = NowPlayingSession.shared
@@ -177,7 +179,7 @@ struct NowPlayingView: View {
         }
         .onChange(of: player.hasTrack) { _, hasTrack in
             if !hasTrack {
-                app.showNowPlaying = false
+                app.closeNowPlaying()
             }
         }
         .onAppear {
@@ -220,13 +222,13 @@ struct NowPlayingView: View {
     private func layout(in proxy: GeometryProxy) -> some View {
         switch kind(for: proxy.size) {
         case .phonePortrait:
-            NowPlayingStackedLayout(isPad: false, namespace: artworkSpace)
+            NowPlayingStackedLayout(isPad: false, namespace: heroSpace ?? artworkSpace)
         case .padPortrait:
-            NowPlayingStackedLayout(isPad: true, namespace: artworkSpace)
+            NowPlayingStackedLayout(isPad: true, namespace: heroSpace ?? artworkSpace)
         case .phoneLandscape:
-            NowPlayingPhoneLandscapeLayout(size: proxy.size, insets: proxy.safeAreaInsets)
+            NowPlayingPhoneLandscapeLayout(size: proxy.size, insets: proxy.safeAreaInsets, namespace: heroSpace)
         case .padLandscape:
-            NowPlayingPadLandscapeLayout(width: proxy.size.width)
+            NowPlayingPadLandscapeLayout(width: proxy.size.width, namespace: heroSpace)
         }
     }
 }
@@ -259,7 +261,7 @@ struct NowPlayingDismissDrag: ViewModifier {
         if far || fast {
             // The offset stays (it is reset on the next appearance) so the content
             // does not spring back up while the cover closes.
-            app.showNowPlaying = false
+            app.closeNowPlaying()
         } else {
             withAnimation(.spring(duration: 0.35)) {
                 NowPlayingSession.shared.dragOffset = 0
@@ -425,12 +427,13 @@ struct NowPlayingStackedLayout: View {
 struct NowPlayingPhoneLandscapeLayout: View {
     let size: CGSize
     let insets: EdgeInsets
+    let namespace: Namespace.ID?
 
     @Environment(AppModel.self) private var app: AppModel
 
     var body: some View {
         HStack(spacing: 28) {
-            NowPlayingArtwork(namespace: nil, maxSide: artSide)
+            NowPlayingArtwork(namespace: namespace, maxSide: artSide)
                 .frame(width: artSide)
                 .frame(maxHeight: .infinity)
             column
@@ -485,6 +488,7 @@ struct NowPlayingPhoneLandscapeLayout: View {
 /// The artwork takes the height the controls leave, so the volume bar ends just above the bottom row.
 struct NowPlayingPadLandscapeLayout: View {
     let width: CGFloat
+    let namespace: Namespace.ID?
 
     @Environment(AppModel.self) private var app: AppModel
 
@@ -516,7 +520,7 @@ struct NowPlayingPadLandscapeLayout: View {
 
     private var column: some View {
         VStack(spacing: 0) {
-            NowPlayingArtwork(namespace: nil, maxSide: columnWidth)
+            NowPlayingArtwork(namespace: namespace, maxSide: columnWidth)
                 .padding(.vertical, 16)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             NowPlayingTitleRow(dimsArtist: false, showsCircles: true, large: true)
@@ -736,7 +740,7 @@ struct NowPlayingGrabber: View {
 
     var body: some View {
         Button {
-            app.showNowPlaying = false
+            app.closeNowPlaying()
         } label: {
             Capsule()
                 .fill(NowPlayingSession.shared.tint.opacity(0.4))

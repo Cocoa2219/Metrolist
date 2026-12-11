@@ -156,6 +156,8 @@ final class AppModel {
     private(set) var sidebarPlaylists: [SidebarPlaylist] = []
 
     var showNowPlaying: Bool = false
+    /// Where the mini player's artwork is on screen (global), for the cover's flight to Now Playing.
+    var miniArtworkFrame: CGRect = CGRect.zero
     /// The mini player's long-press card is showing.
     var miniPlayerLifted: Bool = false
     var nowPlayingPanel: NowPlayingPanel = .artwork
@@ -220,7 +222,15 @@ final class AppModel {
 
     func openNowPlaying(_ panel: NowPlayingPanel) {
         nowPlayingPanel = panel
-        showNowPlaying = true
+        withAnimation(.spring(duration: 0.5, bounce: 0.15)) {
+            showNowPlaying = true
+        }
+    }
+
+    func closeNowPlaying() {
+        withAnimation(.spring(duration: 0.45, bounce: 0.1)) {
+            showNowPlaying = false
+        }
     }
 }
 
