@@ -8,11 +8,13 @@ import com.metrolist.music.constants.AudioQuality
 import com.metrolist.innertube.models.WatchEndpoint
 import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.ioDispatcher
+import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.PersistPlayerState
 import com.metrolist.music.models.PersistQueue
 import com.metrolist.music.playback.queues.Queue
 import com.metrolist.music.playback.queues.YouTubeQueue
+import com.metrolist.music.utils.NetworkConnectivityObserver
 import kotlinx.cinterop.CValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -101,8 +103,10 @@ object IosPlayer {
     private var artwork: MPMediaItemArtwork? = null
     private var failedInARow = 0
 
-    // ponytail: no stored song hints and no URL cache use yet; they need the database, which iOS opens with its Koin module.
-    private val streamResolver = SongStreamResolver { null }
+    /** Empty until [attach]; nothing is read from or written to it while [SampleMode] is on. */
+    internal val database = MutableStateFlow<MusicDatabase?>(null)
+    private var connectivity: NetworkConnectivityObserver? = null
+    private val streamResolver = SongStreamResolver { database.value?.songEntity(it) }
 
     private val store: QueueStore = IosQueueStore()
     private var saveJob: Job? = null
@@ -155,6 +159,12 @@ object IosPlayer {
             (event as? MPChangePlaybackPositionCommandEvent)?.let { seek(it.positionTime) }
             MPRemoteCommandHandlerStatusSuccess
         }
+    }
+
+    /** Gives the player the library, so that live streams are resolved with the stored song and leave their song and format rows. */
+    fun attach(database: MusicDatabase, connectivity: NetworkConnectivityObserver) {
+        this.database.value = database
+        this.connectivity = connectivity
     }
 
     /** [autoplayTracks] continue playback after the last track while autoplay is on. */
@@ -425,16 +435,22 @@ object IosPlayer {
         loadMoreIfNeeded()
         loadJob = scope.launch {
             try {
-                val item = AVPlayerItem.playerItemWithAsset(if (SampleMode.isEnabled) previewAsset(track) else streamAsset(track))
                 AVAudioSession.sharedInstance().setActive(true, error = null)
-                player.replaceCurrentItemWithPlayerItem(item)
                 val start = pendingStartSeconds
+                val item =
+                    if (SampleMode.isEnabled) {
+                        open(previewAsset(track), start)
+                    } else {
+                        try {
+                            open(streamAsset(track), start)
+                        } catch (e: ItemFailedException) {
+                            // The URL may be a cached one that has stopped working: resolve a fresh one, once.
+                            Logger.w("Stream of ${track.id} did not open, resolving it again", e, TAG)
+                            streamResolver.cache.invalidate(track.id)
+                            open(streamAsset(track), start)
+                        }
+                    }
                 pendingStartSeconds = 0.0
-                if (start > 0) player.seekToTime(seconds(start))
-                startPlayer()
-                // A stream that cannot be opened only shows in the item's status, never as a notification.
-                while (item.status == AVPlayerItemStatusUnknown) delay(100)
-                check(item.status != AVPlayerItemStatusFailed) { item.error?.localizedDescription ?: "Playback failed" }
                 failedInARow = 0
                 // The user may have paused while the item was still opening.
                 mutate { it.copy(isLoading = false, isPlaying = player.rate != 0f, durationSeconds = secondsOf(item.duration)) }
@@ -462,6 +478,20 @@ object IosPlayer {
             publishNowPlaying()
         }
     }
+
+    /** Puts [asset] into the player and starts it at [startSeconds]; returns once the item has opened. */
+    private suspend fun open(asset: AVURLAsset, startSeconds: Double): AVPlayerItem {
+        val item = AVPlayerItem.playerItemWithAsset(asset)
+        player.replaceCurrentItemWithPlayerItem(item)
+        if (startSeconds > 0) player.seekToTime(seconds(startSeconds))
+        startPlayer()
+        // A stream that cannot be opened only shows in the item's status, never as a notification.
+        while (item.status == AVPlayerItemStatusUnknown) delay(100)
+        if (item.status == AVPlayerItemStatusFailed) throw ItemFailedException(item.error?.localizedDescription ?: "Playback failed")
+        return item
+    }
+
+    private class ItemFailedException(message: String) : Exception(message)
 
     private fun loadMoreIfNeeded() {
         val source = sourceQueue ?: return
@@ -561,10 +591,35 @@ object IosPlayer {
     }
 
     private suspend fun streamAsset(track: PlayerTrack): AVURLAsset {
-        val playback = streamResolver.resolve(track.id, AudioQuality.AUTO, isMetered = false).getOrThrow()
-        streamClient.value = playback.streamClient
-        val url = requireNotNull(NSURL.URLWithString(playback.streamUrl)) { "Invalid stream URL" }
-        return AVURLAsset.URLAssetWithURL(url, options = mapOf<Any?, Any?>("AVURLAssetHTTPHeaderFieldsKey" to playback.streamHeaders))
+        val stream =
+            streamResolver.cache[track.id] ?: run {
+                val generation = streamResolver.cache.generation(track.id)
+                val playback =
+                    streamResolver.resolve(track.id, AudioQuality.AUTO, isMetered = connectivity?.isMetered == true).getOrThrow()
+                record(track, playback)
+                streamResolver.remember(track.id, playback, generation)
+            }
+        streamClient.value = stream.clientName
+        val url = requireNotNull(NSURL.URLWithString(stream.url)) { "Invalid stream URL" }
+        return AVURLAsset.URLAssetWithURL(url, options = mapOf<Any?, Any?>("AVURLAssetHTTPHeaderFieldsKey" to stream.requestHeaders))
+    }
+
+    /** Leaves the song row and the stream's format in the library, as Android does when it resolves a stream. */
+    private fun record(track: PlayerTrack, playback: InnerTubeXPlayer.PlaybackData) {
+        val database = database.value ?: return
+        if (SampleMode.isEnabled) return
+        // A track queued without its metadata carries 0 for an unknown duration; the library uses -1.
+        val metadata = track.toMediaMetadata().let { if (it.duration <= 0) it.copy(duration = -1) else it }
+        database.query {
+            try {
+                recordResolvedSong(this, metadata, playback.videoDetails?.lengthSeconds?.toIntOrNull())
+                playback.format.contentLength?.let { upsert(playback.toFormatEntity(track.id, it)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Logger.w("Could not store ${track.id}", e, TAG)
+            }
+        }
     }
 
     /** Sample track ids are "tr" plus the Deezer track id. Preview URLs carry a token that expires, so they are looked up per play. */

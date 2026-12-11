@@ -6,28 +6,37 @@ import com.metrolist.music.connect.ConnectPlayback
 import com.metrolist.music.connect.NetworkLan
 import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.localizedString
+import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.createMusicDatabase
 import com.metrolist.music.listentogether.IosListenTogetherPlatform
 import com.metrolist.music.listentogether.ListenTogetherClient
 import com.metrolist.music.listentogether.ListenTogetherManager
+import com.metrolist.music.lyrics.LyricsHelper
+import com.metrolist.music.playback.IosPlayer
 import com.metrolist.music.playback.IosPlayerController
 import com.metrolist.music.playback.PlayerController
 import com.metrolist.music.recognition.AudioRecorder
 import com.metrolist.music.recognition.IosAudioRecorder
 import com.metrolist.music.utils.NetworkConnectivityObserver
+import com.metrolist.music.utils.SyncUtils
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 import org.koin.core.context.startKoin
 import org.koin.dsl.module
 import platform.Foundation.NSBundle
 
-// The iOS counterpart of the Android appModule. Everything is created on first use, so the
-// database stays closed until something asks for it.
+// The iOS counterpart of the Android appModule.
 private val iosModule =
     module {
         single { PlatformContext.INSTANCE }
         single { createMusicDatabase() }
         single { NetworkConnectivityObserver(get()) }
+        single { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
+        single { SyncUtils(get(), get(), get()) }
+        factory { LyricsHelper(get(), get()) }
         single<PlayerController> { IosPlayerController }
         single<AudioRecorder> { IosAudioRecorder() }
         single {
@@ -44,6 +53,8 @@ private val iosModule =
 
 /** What Swift takes out of the container. */
 object SharedDependencies : KoinComponent {
+    val database: MusicDatabase by inject()
+    val syncUtils: SyncUtils by inject()
     val connectPlayback: ConnectPlayback by inject()
     val listenTogetherManager: ListenTogetherManager by inject()
     val audioRecorder: AudioRecorder by inject()
@@ -54,7 +65,9 @@ object SharedDependencies : KoinComponent {
  * thread at launch, after the Connect crypto bridge is installed.
  */
 fun doInitKoin() {
-    startKoin { modules(iosModule) }
+    val koin = startKoin { modules(iosModule) }.koin
+    runCatching { IosPlayer.attach(koin.get(), koin.get()) }
+        .onFailure { Logger.e(it, "Dependencies") { "The library could not be opened" } }
     // Neither feature has run on a device yet; a failure here must not take the launch down with it.
     runCatching {
         SharedDependencies.connectPlayback.attach(IosPlayerController)

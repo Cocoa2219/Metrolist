@@ -1,5 +1,6 @@
 package com.metrolist.music.playback
 
+import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.FormatEntity
 import com.metrolist.music.db.entities.LyricsEntity
 import com.metrolist.music.db.entities.Song
@@ -13,7 +14,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
@@ -21,8 +25,8 @@ import kotlinx.coroutines.flow.stateIn
  * [IosPlayer] as the shared [PlayerController]. Call it on the main thread, like the player.
  *
  * ponytail: iOS has no user queue, cast, pitch or network-wait state, so those members are constant;
- * the song, lyrics and format flows stay empty and [toggleLibrary] does nothing until iOS opens the
- * database, and [toggleLike] uses the player's own favourites.
+ * [toggleLibrary] does nothing and [toggleLike] uses the player's own favourites until the library
+ * actions are wired.
  */
 object IosPlayerController : PlayerController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -37,9 +41,18 @@ object IosPlayerController : PlayerController {
     private fun <T> derive(value: (PlayerState) -> T): StateFlow<T> = derive(value) { it }
 
     override val mediaMetadata = derive({ it.current }) { it?.toMediaMetadata() }
-    override val currentSong: StateFlow<Song?> = MutableStateFlow(null)
-    override val currentLyrics: StateFlow<LyricsEntity?> = MutableStateFlow(null)
-    override val currentFormat: StateFlow<FormatEntity?> = MutableStateFlow(null)
+    override val currentSong: StateFlow<Song?> = stored { song(it) }
+    override val currentLyrics: StateFlow<LyricsEntity?> = stored { lyrics(it) }
+    override val currentFormat: StateFlow<FormatEntity?> = stored { format(it) }
+
+    /**
+     * The current track's row in the library. Sample tracks have none: switching [SampleMode] empties
+     * the queue, so the mode is read again with the next track.
+     */
+    private fun <T> stored(row: MusicDatabase.(String?) -> Flow<T?>): StateFlow<T?> =
+        combine(player.database, mediaMetadata) { database, metadata -> database to metadata?.id }
+            .flatMapLatest { (database, id) -> if (database == null || SampleMode.isEnabled) flowOf(null) else database.row(id) }
+            .stateIn(scope, SharingStarted.Lazily, null)
 
     override val state = derive { it.playbackState }
     override val isPlaying = derive { it.isPlaying }

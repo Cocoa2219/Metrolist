@@ -7,7 +7,7 @@ import com.metrolist.music.playback.SampleMode
 // Queue entry points that take browse items, so Swift never builds a PlayerTrack itself.
 
 private fun Item.toTrack() =
-    PlayerTrack(id, title, artist ?: subtitle, thumbnail, durationSeconds.toDouble(), artistId, album, albumId, isExplicit)
+    PlayerTrack(id, title, artist ?: subtitle, thumbnail, durationSeconds.toDouble(), artistId, album, albumId, isExplicit, metadata)
 
 private fun List<Item>.toTracks() = filter { it.kind == ItemKind.SONG }.map { it.toTrack() }
 

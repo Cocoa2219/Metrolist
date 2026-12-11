@@ -9,6 +9,8 @@ import com.metrolist.innertube.models.PodcastItem
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.YTItem
 import com.metrolist.music.core.PlatformContext
+import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.SampleMode
 import com.metrolist.music.ui.utils.resize
 import com.metrolist.music.viewmodels.MoodAndGenresStateHolder
@@ -39,6 +41,8 @@ data class Item(
     val year: Int? = null,
     /** A short line shown above a top-pick card ("Made for you"). */
     val caption: String? = null,
+    /** The full song a live item was made from, so that queueing it keeps every artist and the video flags. */
+    val metadata: MediaMetadata? = null,
 )
 
 enum class ShelfStyle {
@@ -118,6 +122,7 @@ private fun YTItem.toItem(): Item =
                 artistId = artists.firstOrNull()?.id,
                 album = album?.name,
                 albumId = album?.id,
+                metadata = toMediaMetadata(),
             )
         is AlbumItem ->
             Item(
