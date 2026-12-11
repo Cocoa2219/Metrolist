@@ -106,7 +106,18 @@ object IosPlayer {
     /** Empty until [attach]; nothing is read from or written to it while [SampleMode] is on. */
     internal val database = MutableStateFlow<MusicDatabase?>(null)
     private var connectivity: NetworkConnectivityObserver? = null
-    private val streamResolver = SongStreamResolver { database.value?.songEntity(it) }
+    // The stored song only steers the extraction: a library that cannot be read must not stop playback.
+    private val streamResolver =
+        SongStreamResolver { id ->
+            try {
+                database.value?.songEntity(id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Logger.w("Could not read the stored song $id", e, TAG)
+                null
+            }
+        }
 
     private val store: QueueStore = IosQueueStore()
     private var saveJob: Job? = null

@@ -1,5 +1,6 @@
 package com.metrolist.music.playback
 
+import co.touchlab.kermit.Logger
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.FormatEntity
 import com.metrolist.music.db.entities.LyricsEntity
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -51,7 +53,17 @@ object IosPlayerController : PlayerController {
      */
     private fun <T> stored(row: MusicDatabase.(String?) -> Flow<T?>): StateFlow<T?> =
         combine(player.database, mediaMetadata) { database, metadata -> database to metadata?.id }
-            .flatMapLatest { (database, id) -> if (database == null || SampleMode.isEnabled) flowOf(null) else database.row(id) }
+            .flatMapLatest { (database, id) ->
+                if (database == null || SampleMode.isEnabled) {
+                    flowOf(null)
+                } else {
+                    // Nothing handles an exception of this scope: an unreadable library would end the app.
+                    database.row(id).catch { e ->
+                        Logger.w("Could not read the library row of $id", e, "IosPlayerController")
+                        emit(null)
+                    }
+                }
+            }
             .stateIn(scope, SharingStarted.Lazily, null)
 
     override val state = derive { it.playbackState }
