@@ -920,7 +920,7 @@ struct NowPlayingMoreMenu: View {
             ItemMenu(item: item, app: app, player: player)
             Section {
                 Button {
-                    PlaybackKt.playItems(items: [item], startIndex: 0)
+                    PlaybackKt.playSong(item: item)
                 } label: {
                     Label("start_radio", systemImage: "dot.radiowaves.left.and.right")
                 }

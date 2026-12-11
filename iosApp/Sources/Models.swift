@@ -540,11 +540,16 @@ enum ItemActions {
         PlaybackKt.playItems(items: items, startIndex: Int32(index))
     }
 
+    /// Plays a song tapped on its own, which continues with its radio.
+    static func playSong(_ item: Item) {
+        PlaybackKt.playSong(item: item)
+    }
+
     /// Plays a song within the songs shown around it.
     static func play(_ item: Item, among siblings: [Item]) {
         let index: Int = siblings.firstIndex(of: item) ?? 0
         if siblings.isEmpty {
-            play([item], at: 0)
+            playSong(item)
         } else {
             play(siblings, at: index)
         }

@@ -4,11 +4,13 @@ import co.touchlab.kermit.Logger
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.pages.ArtistPage
+import com.metrolist.innertube.pages.PlaylistPage
 import com.metrolist.music.constants.SongSortType
 import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.localizedString
 import com.metrolist.music.db.entities.Album
 import com.metrolist.music.db.entities.Artist
+import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.playback.SampleMode
 import com.metrolist.music.viewmodels.AlbumStateHolder
@@ -202,7 +204,9 @@ class PlaylistModel(private val playlistId: String) : DetailModel() {
                 scope.launch {
                     try {
                         // Database ids and YouTube ids do not overlap: a row with this id is a library playlist.
-                        if (SharedDependencies.database.playlist(playlistId).first() != null) observeLocal() else observeOnline()
+                        val stored = SharedDependencies.database.playlist(playlistId).first()
+                        val onlineId = if (stored == null) playlistId else stored.onlineId()
+                        if (onlineId == null) observeLocal() else observeOnline(onlineId)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
@@ -243,7 +247,7 @@ class PlaylistModel(private val playlistId: String) : DetailModel() {
     private fun libraryDetail(title: String, thumbnail: String?, songs: List<Song>) =
         Detail(title, null, thumbnail, songs.map(Song::toItem), emptyList(), playlistId, ItemKind.PLAYLIST)
 
-    private fun observeOnline() {
+    private fun observeOnline(playlistId: String) {
         val holder = OnlinePlaylistStateHolder(scope, PlatformContext.INSTANCE, SharedDependencies.database, playlistId)
         online = holder
         val progress = combine(holder.isLoading, holder.isLoadingMore, holder.error) { isLoading, isLoadingMore, error ->
@@ -313,29 +317,38 @@ suspend fun tracksOf(item: Item): List<Item> =
                 }.tracks
             }
         item.kind == ItemKind.ALBUM -> YouTube.album(item.id).getOrThrow().songs.toItems()
-        item.kind == ItemKind.PLAYLIST -> libraryPlaylistSongs(item.id)?.map(Song::toItem) ?: run {
-            val page = YouTube.playlist(item.id).getOrThrow()
-            val songs = page.songs.toMutableList()
-            var continuation = page.songsContinuation
-            while (continuation != null) {
-                // A page that fails ends the list: the songs so far are still worth playing.
-                val next = YouTube.playlistContinuation(continuation).getOrNull() ?: break
-                songs += next.songs
-                continuation = next.continuation
-            }
-            songs.distinctBy(SongItem::id).toItems()
-        }
+        item.kind == ItemKind.PLAYLIST -> playlistSongs(item.id)
         else ->
             YouTube.artist(item.id).getOrThrow().sections.map { it.items.toItems() }
                 .firstOrNull { it.shelfStyle() == ShelfStyle.SONGS }.orEmpty()
     }
 
-/** The songs of the liked or downloaded songs or of a library playlist; null when [id] is none of these. */
-private suspend fun libraryPlaylistSongs(id: String): List<Song>? {
+/** As Android's library: a saved playlist whose songs were never stored is shown from its online page, the id of which this is. */
+private fun Playlist.onlineId(): String? = playlist.browseId.takeIf { !playlist.isEditable && songCount == 0 }
+
+/** [id] is the liked or downloaded songs, a library playlist's database id or a YouTube playlist id. */
+private suspend fun playlistSongs(id: String): List<Item> {
     val database = SharedDependencies.database
-    return when (id) {
-        LIKED_SONGS_ID -> database.likedSongs(SongSortType.CREATE_DATE, true).first()
-        DOWNLOADED_SONGS_ID -> database.downloadedSongs(SongSortType.CREATE_DATE, true).first()
-        else -> database.playlist(id).first()?.let { database.playlistSongs(id).first().map { each -> each.song } }
+    if (id == LIKED_SONGS_ID) return database.likedSongs(SongSortType.CREATE_DATE, true).first().map(Song::toItem)
+    if (id == DOWNLOADED_SONGS_ID) return database.downloadedSongs(SongSortType.CREATE_DATE, true).first().map(Song::toItem)
+    val stored = database.playlist(id).first()
+    val onlineId = if (stored == null) id else stored.onlineId()
+    return if (onlineId == null) {
+        database.playlistSongs(id).first().map { it.song.toItem() }
+    } else {
+        allSongs(YouTube.playlist(onlineId).getOrThrow()).toItems()
     }
+}
+
+/** The songs of [page] and of every page after it. */
+internal suspend fun allSongs(page: PlaylistPage): List<SongItem> {
+    val songs = page.songs.toMutableList()
+    var continuation = page.songsContinuation
+    while (continuation != null) {
+        // A page that fails ends the list: the songs so far are still worth having.
+        val next = YouTube.playlistContinuation(continuation).getOrNull() ?: break
+        songs += next.songs
+        continuation = next.continuation
+    }
+    return songs.distinctBy(SongItem::id)
 }

@@ -70,12 +70,16 @@ import kotlin.coroutines.resumeWithException
 import kotlin.time.TimeSource
 import platform.AVFAudio.AVAudioSession
 import platform.AVFAudio.AVAudioSessionCategoryPlayback
+import platform.AVFAudio.AVAudioSessionInterruptionNotification
+import platform.AVFAudio.AVAudioSessionInterruptionTypeBegan
+import platform.AVFAudio.AVAudioSessionInterruptionTypeKey
 import platform.AVFAudio.setActive
 import platform.AVFoundation.AVPlayerItem
 import platform.AVFoundation.AVPlayerItemDidPlayToEndTimeNotification
 import platform.AVFoundation.AVPlayerItemFailedToPlayToEndTimeNotification
 import platform.AVFoundation.AVPlayerItemStatusFailed
 import platform.AVFoundation.AVPlayerItemStatusUnknown
+import platform.AVFoundation.AVPlayerRateDidChangeNotification
 import platform.AVFoundation.AVQueuePlayer
 import platform.AVFoundation.AVURLAsset
 import platform.AVFoundation.addPeriodicTimeObserverForInterval
@@ -95,6 +99,7 @@ import platform.CoreMedia.CMTimeMakeWithSeconds
 import platform.Foundation.NSData
 import platform.Foundation.NSJSONSerialization
 import platform.Foundation.NSNotificationCenter
+import platform.Foundation.NSNumber
 import platform.Foundation.NSOperationQueue
 import platform.Foundation.NSURL
 import platform.Foundation.NSURLSession
@@ -273,6 +278,18 @@ object IosPlayer {
         }
         notifications.addObserverForName(AVPlayerItemFailedToPlayToEndTimeNotification, null, NSOperationQueue.mainQueue) { _ ->
             mutate { it.copy(isPlaying = false, error = player.currentItem?.error?.localizedDescription) }
+        }
+        // The system stops the player without asking: a call, an alarm, headphones pulled out.
+        notifications.addObserverForName(AVPlayerRateDidChangeNotification, player, NSOperationQueue.mainQueue) { _ ->
+            // Not the player's own stops: unloading a track, or the queue player dropping one that ended.
+            if (player.rate == 0f && !unloading && player.currentItem != null) halted()
+        }
+        notifications.addObserverForName(AVAudioSessionInterruptionNotification, null, NSOperationQueue.mainQueue) { notification ->
+            val type = (notification?.userInfo?.get(AVAudioSessionInterruptionTypeKey) as? NSNumber)?.unsignedIntegerValue
+            if (type == AVAudioSessionInterruptionTypeBegan) {
+                player.pause()
+                halted()
+            }
         }
 
         val commands = MPRemoteCommandCenter.sharedCommandCenter()
@@ -457,6 +474,18 @@ object IosPlayer {
         }
     }
 
+    /**
+     * The player stopped without [pause]: the state follows, so that the time is no longer counted as
+     * played. Not while a track loads, which has its own answer when the item has opened.
+     */
+    private fun halted() {
+        if (!state.value.isPlaying) return
+        fadeJob?.cancel()
+        player.volume = outputVolume
+        mutate { it.copy(isPlaying = false) }
+        publishNowPlaying()
+    }
+
     fun next() = advance(userInitiated = true)
 
     fun previous() {
@@ -579,11 +608,15 @@ object IosPlayer {
         }
     }
 
+    private var unloading = false
+
     private fun unload() {
         playTime.finish(nowMs)
         loadJob?.cancel()
+        unloading = true
         player.pause()
         player.replaceCurrentItemWithPlayerItem(null)
+        unloading = false
         artwork = null
         streamClient.value = null
         pendingStartSeconds = 0.0

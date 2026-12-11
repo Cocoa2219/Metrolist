@@ -181,6 +181,9 @@ private val settingsScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
 private var pendingWrites = 0
 
+/** Counts the setter calls, so that a write can tell whether another one came after it. */
+private var lastWrite = 0
+
 private val current: MutableStateFlow<Preferences> by lazy {
     val store = PlatformContext.INSTANCE.dataStore
     val stored =
@@ -208,10 +211,17 @@ fun settingsSnapshots(): Flow<SettingsSnapshot> = current.map(::SettingsSnapshot
 private fun <T> store(key: Preferences.Key<T>, value: T) {
     current.value = current.value.toMutablePreferences().apply { this[key] = value }.toPreferences()
     pendingWrites++
+    val write = ++lastWrite
     settingsScope.launch {
         PlatformContext.INSTANCE.safeDataStoreEdit { it[key] = value }
         // Also puts back what is really stored when the write failed.
-        if (--pendingWrites == 0) runCatching { current.value = PlatformContext.INSTANCE.dataStore.data.first() }
+        if (--pendingWrites == 0) {
+            runCatching {
+                val stored = PlatformContext.INSTANCE.dataStore.data.first()
+                // A setter called during the read has shown its value, which this older read lacks.
+                if (write == lastWrite) current.value = stored
+            }
+        }
     }
 }
 

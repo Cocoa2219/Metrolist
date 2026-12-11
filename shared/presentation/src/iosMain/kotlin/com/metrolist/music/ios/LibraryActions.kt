@@ -8,6 +8,7 @@ import com.metrolist.music.constants.AddToPlaylistPositionKey
 import com.metrolist.music.constants.InnerTubeCookieKey
 import com.metrolist.music.constants.YtmSyncKey
 import com.metrolist.music.core.PlatformContext
+import com.metrolist.music.core.ioDispatcher
 import com.metrolist.music.core.nowLocalDateTime
 import com.metrolist.music.db.entities.ArtistEntity
 import com.metrolist.music.db.entities.PlaylistEntity
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
@@ -111,7 +113,6 @@ private suspend fun togglePlaylist(id: String) {
         if (!stored.isEditable) database.update(stored.toggleLike())
         return
     }
-    // As the Android playlist page: the playlist is saved with the songs loaded so far.
     val page = YouTube.playlist(id).getOrThrow()
     val playlist = page.playlist
     val entity =
@@ -125,7 +126,7 @@ private suspend fun togglePlaylist(id: String) {
             shuffleEndpointParams = playlist.shuffleEndpoint?.params,
             radioEndpointParams = playlist.radioEndpoint?.params,
         ).toggleLike()
-    val songs = page.songs.map { it.toMediaMetadata() }
+    val songs = allSongs(page).map { it.toMediaMetadata() }
     database.withTransaction {
         insert(entity)
         songs.forEach { insert(it) }
@@ -135,22 +136,38 @@ private suspend fun togglePlaylist(id: String) {
 
 /**
  * Takes [item] out of what [kind] lists; the list follows from the database. False when the row can
- * only be hidden: SampleMode, the history (its events have no delete by song) and the downloads.
+ * only be hidden: SampleMode, the history (its events have no delete by song), the downloads, and
+ * among the playlists the liked and downloaded songs and the user's own, which are deleted from
+ * their page, after a question.
  */
 fun removeFromLibrary(kind: LibraryKind, item: Item): Boolean {
     if (sampleMode || kind == LibraryKind.HISTORY || kind == LibraryKind.DOWNLOADED) return false
+    if (kind == LibraryKind.PLAYLISTS) {
+        // The caller needs the answer at once; it is one row by its key.
+        val saved =
+            try {
+                runBlocking(ioDispatcher) { savedPlaylist(item.id) }
+            } catch (e: Throwable) {
+                Logger.w("Could not read the playlist ${item.id}", e, "LibraryActions")
+                false
+            }
+        if (!saved) return false
+    }
     act {
         when (kind) {
             LibraryKind.SONGS ->
                 if (database.songEntity(item.id)?.inLibrary != null) IosPlayerController.toggleLibrary(item.toMediaMetadata())
             LibraryKind.ALBUMS -> if (database.albumEntity(item.id)?.bookmarkedAt != null) toggleAlbum(item.id)
             LibraryKind.ARTISTS -> if (database.artistEntity(item.id)?.bookmarkedAt != null) toggleArtist(item)
-            // A playlist of the user's own stays: it is deleted from its page, after a question.
-            else -> if (database.playlistBlocking(item.id)?.playlist?.bookmarkedAt != null) togglePlaylist(item.id)
+            else -> if (savedPlaylist(item.id)) togglePlaylist(item.id)
         }
     }
     return true
 }
+
+/** A playlist of someone else's that is saved to the library: the only kind that unsaving removes. */
+private suspend fun savedPlaylist(id: String): Boolean =
+    database.playlistBlocking(id)?.playlist?.let { !it.isEditable && it.bookmarkedAt != null } == true
 
 /** Clears what [kind] lists for good; false when the rows can only be hidden (everything but the history, and SampleMode). */
 fun clearLibrary(kind: LibraryKind): Boolean {

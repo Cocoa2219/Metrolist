@@ -194,7 +194,7 @@ struct LibraryView: View {
         } else if let route: Route = Route(item) {
             app.open(route)
         } else {
-            ItemActions.play(item, among: [item])
+            ItemActions.playSong(item)
         }
     }
 

@@ -24,10 +24,14 @@ fun playItems(items: List<Item>, startIndex: Int) {
     val songs = items.filter { it.kind == ItemKind.SONG }
     val start = songs.indexOf(items.getOrNull(startIndex)).coerceAtLeast(0)
     if (SampleMode.isEnabled) return IosPlayer.play(songs.toTracks(), start, SampleData.autoplayAfter(songs).toTracks())
-    val metadata = songs.map { it.toTrack().toMediaMetadata() }
-    // A single song continues with its radio, as a tapped song does on Android.
-    val queue = metadata.singleOrNull()?.let { YouTubeQueue(WatchEndpoint(videoId = it.id), it) } ?: ListQueue(items = metadata, startIndex = start)
-    IosPlayerController.playQueue(queue)
+    IosPlayerController.playQueue(ListQueue(items = songs.map { it.toMediaMetadata() }, startIndex = start))
+}
+
+/** Plays a song tapped on its own and continues with its radio, as a tapped song does on Android. */
+fun playSong(item: Item) {
+    if (SampleMode.isEnabled || item.kind != ItemKind.SONG) return playItems(listOf(item), 0)
+    val metadata = item.toMediaMetadata()
+    IosPlayerController.playQueue(YouTubeQueue(WatchEndpoint(videoId = metadata.id), metadata))
 }
 
 fun playItemsNext(items: List<Item>) = IosPlayer.playNext(items.toTracks())
