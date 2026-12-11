@@ -107,17 +107,21 @@ struct PadMiniPlayer: View {
     @Environment(AppModel.self) private var app: AppModel
 
     var body: some View {
-        GlassEffectContainer {
-            HStack(spacing: 0) {
-                transport
-                track
-                trailingButtons
-            }
-            .padding(.leading, 15)
-            .padding(.trailing, 19)
-            .frame(height: Theme.Size.padMiniPlayerHeight)
-            .frame(maxWidth: Theme.Size.padMiniPlayerWidth)
-            .glassEffect(.regular.interactive(), in: .capsule)
+        HStack(spacing: 0) {
+            transport
+            track
+            trailingButtons
+        }
+        .padding(.leading, 15)
+        .padding(.trailing, 19)
+        .frame(height: Theme.Size.padMiniPlayerHeight)
+        .frame(maxWidth: Theme.Size.padMiniPlayerWidth)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        // The menu button sits over the glass, not in it: a menu opened from inside the capsule
+        // morphs the whole bar into the menu and the bar disappears.
+        .overlay(alignment: .trailing) {
+            trackMenu
+                .padding(.trailing, 19 + 2 * (40 + 14))
         }
         .miniPlayerBarDrag()
     }
@@ -154,16 +158,9 @@ struct PadMiniPlayer: View {
 
     private var trailingButtons: some View {
         HStack(spacing: 14) {
-            if let track: PlayerTrack = player.current {
-                Menu {
-                    ItemMenu(item: PlaybackKt.itemOf(track: track), app: app, player: player)
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 20))
-                        .frame(width: 40, height: 40)
-                        .contentShape(.rect)
-                }
-                .foregroundStyle(.primary)
+            if player.hasTrack {
+                // Room for `trackMenu`.
+                Color.clear.frame(width: 40, height: 40)
             }
             glyphButton(systemImage: "quote.bubble", size: 20) {
                 app.openNowPlaying(.lyrics)
@@ -173,6 +170,21 @@ struct PadMiniPlayer: View {
             }
         }
         .disabled(!player.hasTrack)
+    }
+
+    @ViewBuilder
+    private var trackMenu: some View {
+        if let track: PlayerTrack = player.current {
+            Menu {
+                ItemMenu(item: PlaybackKt.itemOf(track: track), app: app, player: player)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 20))
+                    .frame(width: 40, height: 40)
+                    .contentShape(.rect)
+            }
+            .foregroundStyle(.primary)
+        }
     }
 
     private func glyphButton(systemImage: String, size: CGFloat, action: @escaping () -> Void) -> some View {
@@ -217,7 +229,8 @@ private struct MiniPlayerBarDrag: ViewModifier {
         content
             .contentShape(.rect)
             .offset(y: pull)
-            .opacity(1 - min(0.5, Double(pull) / 80))
+            // Gone while the long-press card is up: only the card shows.
+            .opacity(app.miniPlayerLifted ? 0 : 1 - min(0.5, Double(pull) / 80))
             .simultaneousGesture(drag)
     }
 
@@ -320,6 +333,12 @@ struct MiniPlayerPager<Row: View>: View {
             }
         } preview: {
             MiniPlayerPreview(track: player.current)
+                .onAppear {
+                    app.miniPlayerLifted = true
+                }
+                .onDisappear {
+                    app.miniPlayerLifted = false
+                }
         }
     }
 

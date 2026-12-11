@@ -156,6 +156,8 @@ final class AppModel {
     private(set) var sidebarPlaylists: [SidebarPlaylist] = []
 
     var showNowPlaying: Bool = false
+    /// The mini player's long-press card is showing.
+    var miniPlayerLifted: Bool = false
     var nowPlayingPanel: NowPlayingPanel = .artwork
     var showAccount: Bool = false
     /// Set to offer the "add to playlist" sheet for an item.
