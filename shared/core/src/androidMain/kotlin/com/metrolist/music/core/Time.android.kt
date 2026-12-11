@@ -18,3 +18,5 @@ actual fun localDateTimeOfEpochMillis(millis: Long): LocalDateTime =
 
 actual val LocalDateTime.yearValue: Int get() = year
 actual val LocalDateTime.monthNumber: Int get() = monthValue
+
+actual fun elapsedRealtimeMillis(): Long = android.os.SystemClock.elapsedRealtime()

@@ -46,3 +46,6 @@ private fun LocalDateTime.component(unit: ULong): Int {
 
 actual val LocalDateTime.yearValue: Int get() = component(NSCalendarUnitYear)
 actual val LocalDateTime.monthNumber: Int get() = component(NSCalendarUnitMonth)
+
+// Unlike CLOCK_UPTIME_RAW, this clock keeps counting while the device sleeps.
+actual fun elapsedRealtimeMillis(): Long = (platform.posix.clock_gettime_nsec_np(platform.posix.CLOCK_MONOTONIC_RAW.toUInt()) / 1_000_000uL).toLong()

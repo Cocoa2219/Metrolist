@@ -22,3 +22,6 @@ expect val LocalDateTime.monthNumber: Int
 
 /** Milliseconds since the epoch, like `System.currentTimeMillis()`. */
 fun currentTimeMillis(): Long = Clock.System.now().toEpochMilliseconds()
+
+/** Milliseconds on a clock that never jumps and keeps counting while the device sleeps, like `SystemClock.elapsedRealtime()`. */
+expect fun elapsedRealtimeMillis(): Long
