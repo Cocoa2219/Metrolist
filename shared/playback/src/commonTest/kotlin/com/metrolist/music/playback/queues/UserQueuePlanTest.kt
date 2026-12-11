@@ -21,7 +21,7 @@ class UserQueuePlanTest {
     /** Original indices in the planned playback order. */
     private fun UserQueuePlan.playback(count: Int): List<Int> {
         val items = layout(count)
-        return shuffleOrder!!.map { items[it] }
+        return checkNotNull(shuffleOrder).map { items[it] }
     }
 
     @Test
@@ -113,8 +113,22 @@ class UserQueuePlanTest {
             }
         val layout = plan.layout(6)
         assertEquals(listOf(0, 1, 2, 3, 4, 5), layout)
-        assertEquals(listOf(1, 4, 5), offered.map { layout[it] })
         assertEquals(listOf(0, 2, 3, 5, 4, 1), plan.playback(6))
+        assertEquals(listOf(1, 4, 5), offered.map { layout[it] })
+    }
+
+    @Test
+    fun `reshuffle runs only when the shuffle order is read so it can see the moved layout`() {
+        var calls = 0
+        val plan =
+            planUserQueue(IntArray(4) { it }, intArrayOf(n, n, n, q), current = 0, anchor = 0, shuffleEnabled = true) {
+                calls++
+                it
+            }
+        assertEquals(listOf(3 to 1), plan.moves)
+        assertEquals(0, calls)
+        assertContentEquals(intArrayOf(0, 1, 2, 3), plan.shuffleOrder)
+        assertEquals(1, calls)
     }
 
     @Test

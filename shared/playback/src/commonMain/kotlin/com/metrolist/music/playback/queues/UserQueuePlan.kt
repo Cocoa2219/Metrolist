@@ -22,14 +22,18 @@ object QueueSection {
  * @property markPlayed indices (before any move) whose section becomes [QueueSection.PLAYED].
  * @property moves sequential `from to` moves; each pair is expressed in the layout left by the previous one.
  * @property shuffleOrder playback order to install, in indices after the moves; null leaves it alone.
+ *   Computed on first read, which must come after the moves are applied: the reshuffle callback may
+ *   look items up by their moved index.
  * @property anchorIndex index of the anchor after the moves.
  */
 class UserQueuePlan(
     val markPlayed: List<Int>,
     val moves: List<Pair<Int, Int>>,
-    val shuffleOrder: IntArray?,
     val anchorIndex: Int,
-)
+    computeShuffleOrder: (() -> IntArray)? = null,
+) {
+    val shuffleOrder: IntArray? by lazy(LazyThreadSafetyMode.NONE) { computeShuffleOrder?.invoke() }
+}
 
 /**
  * Plans the rearrangement that puts user-queued items physically right after the anchor. With shuffle
@@ -56,7 +60,7 @@ fun planUserQueue(
     reshuffle: ((List<Int>) -> List<Int>)? = null,
 ): UserQueuePlan {
     val count = sections.size
-    val unchanged = UserQueuePlan(emptyList(), emptyList(), null, anchor)
+    val unchanged = UserQueuePlan(emptyList(), emptyList(), anchor)
     if (anchor < 0 || anchor >= count || current < 0) return unchanged
     val anchorPos = order.indexOf(anchor)
     if (anchorPos < 0) return unchanged
@@ -91,23 +95,25 @@ fun planUserQueue(
     val newIndexOf = IntArray(count)
     physical.forEachIndexed { index, original -> newIndexOf[original] = index }
 
-    if (!shuffleEnabled) return UserQueuePlan(markPlayed, moves, null, newIndexOf[anchor])
+    if (!shuffleEnabled) return UserQueuePlan(markPlayed, moves, newIndexOf[anchor])
 
-    val queuedSet = queued.toHashSet()
-    val desired = ArrayList<Int>(count)
-    if (reshuffle == null) {
-        val history = order.take(anchorPos).filter { it !in queuedSet }
-        val context = order.drop(anchorPos + 1).filter { it !in queuedSet }
-        (history + anchor + queued + context).mapTo(desired) { newIndexOf[it] }
-    } else {
-        val (played, context) =
-            physical.indices
-                .filter { physical[it] != anchor && physical[it] !in queuedSet }
-                .partition { section[physical[it]] == QueueSection.PLAYED }
-        desired += played
-        desired += newIndexOf[anchor]
-        queued.mapTo(desired) { newIndexOf[it] }
-        desired += reshuffle(context)
+    return UserQueuePlan(markPlayed, moves, newIndexOf[anchor]) {
+        val queuedSet = queued.toHashSet()
+        val desired = ArrayList<Int>(count)
+        if (reshuffle == null) {
+            val history = order.take(anchorPos).filter { it !in queuedSet }
+            val context = order.drop(anchorPos + 1).filter { it !in queuedSet }
+            (history + anchor + queued + context).mapTo(desired) { newIndexOf[it] }
+        } else {
+            val (played, context) =
+                physical.indices
+                    .filter { physical[it] != anchor && physical[it] !in queuedSet }
+                    .partition { section[physical[it]] == QueueSection.PLAYED }
+            desired += played
+            desired += newIndexOf[anchor]
+            queued.mapTo(desired) { newIndexOf[it] }
+            desired += reshuffle(context)
+        }
+        desired.toIntArray()
     }
-    return UserQueuePlan(markPlayed, moves, desired.toIntArray(), newIndexOf[anchor])
 }
