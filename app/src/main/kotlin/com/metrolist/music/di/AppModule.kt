@@ -20,6 +20,7 @@ import com.metrolist.music.ui.screens.wrapped.WrappedAudioService
 import com.metrolist.music.ui.screens.wrapped.WrappedManager
 import com.metrolist.music.utils.NetworkConnectivityObserver
 import com.metrolist.music.utils.dataStore
+import com.metrolist.music.utils.getArtistSeparator
 import com.metrolist.music.utils.get
 import com.metrolist.music.R
 import com.metrolist.music.connect.ConnectManager
@@ -28,6 +29,7 @@ import com.metrolist.music.connect.NsdLanDiscovery
 import com.metrolist.music.connect.SocketLanTransport
 import com.metrolist.music.eq.EqualizerService
 import com.metrolist.music.eq.data.EQProfileRepository
+import com.metrolist.music.listentogether.AndroidListenTogetherPlatform
 import com.metrolist.music.listentogether.ListenTogetherClient
 import com.metrolist.music.listentogether.ListenTogetherManager
 import com.metrolist.music.lyrics.LyricsHelper
@@ -115,8 +117,15 @@ val appModule =
         single { DownloadUtil(androidContext(), get(), get(), get(DownloadCacheQualifier), get(PlayerCacheQualifier)) }
         singleOf(::EQProfileRepository)
         singleOf(::EqualizerService)
-        singleOf(::ListenTogetherClient)
-        singleOf(::ListenTogetherManager)
+        single {
+            val context = androidContext()
+            val platform = AndroidListenTogetherPlatform(context)
+            ListenTogetherClient(context, get(), platform, platform, platform, userAgent = context.packageName)
+        }
+        single {
+            val context = androidContext()
+            ListenTogetherManager(get(), context) { getArtistSeparator(context) }
+        }
         singleOf(::MetrolistWidgetManager)
         single { PlaylistWidgetManager(androidContext(), get(), get(ApplicationScopeQualifier)) }
         singleOf(::SyncUtils)

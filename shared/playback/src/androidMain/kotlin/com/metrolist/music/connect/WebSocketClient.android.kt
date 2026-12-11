@@ -11,8 +11,16 @@ import io.ktor.client.plugins.websocket.WebSockets
 import java.util.concurrent.TimeUnit
 
 // The OkHttp engine ignores the plugin's ping interval, so it is set on the engine.
-internal actual fun webSocketClient(pingIntervalMs: Long): HttpClient =
+internal actual fun webSocketClient(
+    pingIntervalMs: Long,
+    connectTimeoutMs: Long,
+): HttpClient =
     HttpClient(OkHttp) {
-        engine { config { pingInterval(pingIntervalMs, TimeUnit.MILLISECONDS) } }
+        engine {
+            config {
+                pingInterval(pingIntervalMs, TimeUnit.MILLISECONDS)
+                connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
+            }
+        }
         install(WebSockets)
     }

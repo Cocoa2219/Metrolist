@@ -5,44 +5,43 @@
 
 package com.metrolist.music.listentogether
 
-import android.Manifest
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.PowerManager
-import android.os.SystemClock
-import android.widget.Toast
-import androidx.annotation.RequiresPermission
-import androidx.core.app.ActivityCompat
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.getSystemService
-import androidx.lifecycle.DefaultLifecycleObserver
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.ProcessLifecycleOwner
-import com.squareup.wire.Message
-import com.metrolist.music.R
+import co.touchlab.kermit.Logger
+import com.metrolist.music.connect.webSocketClient
 import com.metrolist.music.constants.ListenTogetherAutoApprovalKey
 import com.metrolist.music.constants.ListenTogetherAutoApproveSuggestionsKey
+import com.metrolist.music.constants.ListenTogetherBlockedUsersKey
 import com.metrolist.music.constants.ListenTogetherIsHostKey
 import com.metrolist.music.constants.ListenTogetherRoomCodeKey
 import com.metrolist.music.constants.ListenTogetherServerUrlKey
 import com.metrolist.music.constants.ListenTogetherSessionTimestampKey
 import com.metrolist.music.constants.ListenTogetherSessionTokenKey
 import com.metrolist.music.constants.ListenTogetherUserIdKey
+import com.metrolist.music.core.PlatformContext
+import com.metrolist.music.core.currentTimeMillis
+import com.metrolist.music.core.elapsedRealtimeMillis
+import com.metrolist.music.core.ioDispatcher
+import com.metrolist.music.core.nowLocalDateTime
+import com.metrolist.music.core.padZero
+import com.metrolist.music.core.toEpochMillisUtc
 import com.metrolist.music.utils.NetworkConnectivityObserver
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
 import com.metrolist.music.utils.safeDataStoreEdit
+import com.squareup.wire.Message
+import io.ktor.client.plugins.websocket.webSocket
+import io.ktor.client.request.header
+import io.ktor.http.HttpHeaders
+import io.ktor.websocket.CloseReason
+import io.ktor.websocket.Frame
+import io.ktor.websocket.close
+import kotlinx.atomicfu.atomic
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -50,18 +49,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import timber.log.Timber
-import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.Volatile
+import kotlin.random.Random
 
 /**
  * Connection state for the Listen Together feature
@@ -220,7 +211,12 @@ sealed class ListenTogetherEvent {
  * WebSocket client for Listen Together feature
  */
 class ListenTogetherClient(
-        private val context: Context,
+        private val context: PlatformContext,
+        private val connectivityObserver: NetworkConnectivityObserver,
+        private val notifier: ListenTogetherNotifier,
+        private val keepAlive: BackgroundKeepAlive,
+        private val appLifecycle: AppLifecycle,
+        private val userAgent: String,
     ) {
         companion object {
             private const val TAG = "ListenTogether"
@@ -233,29 +229,10 @@ class ListenTogetherClient(
             private const val MAX_LOG_ENTRIES = 500
             private const val SESSION_GRACE_PERIOD_MS = 10 * 60 * 1000L // 10 minutes
             private const val BACKGROUND_DISCONNECT_DELAY_MS = 30 * 60 * 1000L // 30 minutes
-
-            // Notification constants
-            private const val NOTIFICATION_CHANNEL_ID = "listen_together_channel"
-            const val ACTION_APPROVE_JOIN = "com.metrolist.music.LISTEN_TOGETHER_APPROVE_JOIN"
-            const val ACTION_REJECT_JOIN = "com.metrolist.music.LISTEN_TOGETHER_REJECT_JOIN"
-            const val ACTION_APPROVE_SUGGESTION = "com.metrolist.music.LISTEN_TOGETHER_APPROVE_SUGGESTION"
-            const val ACTION_REJECT_SUGGESTION = "com.metrolist.music.LISTEN_TOGETHER_REJECT_SUGGESTION"
-            const val EXTRA_USER_ID = "extra_user_id"
-            const val EXTRA_SUGGESTION_ID = "extra_suggestion_id"
-            const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
-
-            @Volatile
-            private var instance: ListenTogetherClient? = null
-
-            fun getInstance(): ListenTogetherClient? = instance
-
-            fun setInstance(client: ListenTogetherClient) {
-                instance = client
-            }
         }
 
         // Initialize scope early before init block since it's used in observeNetworkChanges()
-        private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        private val scope = CoroutineScope(ioDispatcher + SupervisorJob())
 
         // State flows - initialized before init block to avoid NullPointerException when accessing log()
         private val _connectionState = MutableStateFlow(ConnectionState.DISCONNECTED)
@@ -305,11 +282,9 @@ class ListenTogetherClient(
          * [loadPersistedSession] cannot restore disk state over that intent (would make
          * [onOpen] choose RECONNECT instead of [executePendingAction]).
          */
-        private val sessionApplyGeneration = AtomicInteger(0)
+        private val sessionApplyGeneration = atomic(0)
 
         init {
-            setInstance(this)
-            ensureNotificationChannel()
             observeAppLifecycle()
             scope.launch {
                 for (event in eventQueue) {
@@ -330,17 +305,11 @@ class ListenTogetherClient(
         }
 
         private fun observeAppLifecycle() {
-            ProcessLifecycleOwner.get().lifecycle.addObserver(
-                object : DefaultLifecycleObserver {
-                    override fun onStart(owner: LifecycleOwner) {
-                        evaluateBackgroundDisconnectPolicy("app_foreground")
-                    }
-
-                    override fun onStop(owner: LifecycleOwner) {
-                        evaluateBackgroundDisconnectPolicy("app_background")
-                    }
-                },
-            )
+            scope.launch {
+                appLifecycle.isForeground.collect { foreground ->
+                    evaluateBackgroundDisconnectPolicy(if (foreground) "app_foreground" else "app_background")
+                }
+            }
         }
 
         private fun shouldDisconnectForBackgroundIdle(): Boolean {
@@ -349,10 +318,7 @@ class ListenTogetherClient(
                     _connectionState.value == ConnectionState.CONNECTING ||
                     _connectionState.value == ConnectionState.RECONNECTING
 
-            return !ProcessLifecycleOwner
-                .get()
-                .lifecycle.currentState
-                .isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) &&
+            return !appLifecycle.isForeground.value &&
                 _roomState.value == null &&
                 pendingAction == null &&
                 connectedOrConnecting
@@ -393,8 +359,7 @@ class ListenTogetherClient(
         private fun observeNetworkChanges() {
             scope.launch {
                 try {
-                    val observer = connectivityObserver ?: return@launch
-                    observer.networkStatus.collect { available: Boolean ->
+                    connectivityObserver.networkStatus.collect { available: Boolean ->
                         val previous = isNetworkAvailable
                         isNetworkAvailable = available
 
@@ -415,7 +380,7 @@ class ListenTogetherClient(
                         }
                     }
                 } catch (e: Exception) {
-                    Timber.tag(TAG).e(e, "Error observing network changes")
+                    Logger.e(e, tag = TAG) { "Error observing network changes" }
                 }
             }
         }
@@ -424,7 +389,7 @@ class ListenTogetherClient(
          * Load persisted session information from storage
          */
         private fun loadPersistedSession() {
-            val generationAtLoadStart = sessionApplyGeneration.get()
+            val generationAtLoadStart = sessionApplyGeneration.value
             try {
                 val token = context.dataStore.get(ListenTogetherSessionTokenKey, "")
                 val roomCode = context.dataStore.get(ListenTogetherRoomCodeKey, "")
@@ -434,9 +399,9 @@ class ListenTogetherClient(
 
                 // Check if session is still valid (within grace period)
                 if (token.isNotEmpty() && roomCode.isNotEmpty() &&
-                    (System.currentTimeMillis() - timestamp < SESSION_GRACE_PERIOD_MS)
+                    (currentTimeMillis() - timestamp < SESSION_GRACE_PERIOD_MS)
                 ) {
-                    if (generationAtLoadStart != sessionApplyGeneration.get()) {
+                    if (generationAtLoadStart != sessionApplyGeneration.value) {
                         log(
                             LogLevel.INFO,
                             "Skipping persisted session restore",
@@ -451,10 +416,10 @@ class ListenTogetherClient(
                     sessionStartTime = timestamp
                     log(LogLevel.INFO, "Loaded persisted session", "Room: $roomCode, Host: $isHost")
                 } else if (token.isNotEmpty()) {
-                    if (generationAtLoadStart != sessionApplyGeneration.get()) {
+                    if (generationAtLoadStart != sessionApplyGeneration.value) {
                         return
                     }
-                    log(LogLevel.WARNING, "Session expired", "Age: ${System.currentTimeMillis() - timestamp}ms")
+                    log(LogLevel.WARNING, "Session expired", "Age: ${currentTimeMillis() - timestamp}ms")
                     clearPersistedSession()
                 }
             } catch (e: Exception) {
@@ -473,7 +438,7 @@ class ListenTogetherClient(
          */
         private fun loadBlockedUsernames() {
             try {
-                val blockedJson = context.dataStore.get(com.metrolist.music.constants.ListenTogetherBlockedUsersKey, "")
+                val blockedJson = context.dataStore.get(ListenTogetherBlockedUsersKey, "")
                 val blockedList =
                     if (blockedJson.isNotEmpty()) {
                         json.decodeFromString<List<String>>(blockedJson)
@@ -494,7 +459,7 @@ class ListenTogetherClient(
             try {
                 val blockedJson = json.encodeToString(_blockedUsernames.value.toList())
                 context.safeDataStoreEdit { preferences ->
-                    preferences[com.metrolist.music.constants.ListenTogetherBlockedUsersKey] = blockedJson
+                    preferences[ListenTogetherBlockedUsersKey] = blockedJson
                 }
             } catch (e: Exception) {
                 log(LogLevel.ERROR, "Failed to save blocked usernames", e.message)
@@ -529,12 +494,13 @@ class ListenTogetherClient(
             try {
                 scope.launch {
                     context.safeDataStoreEdit { preferences ->
-                        if (sessionToken != null) {
-                            preferences[ListenTogetherSessionTokenKey] = sessionToken!!
+                        val token = sessionToken
+                        if (token != null) {
+                            preferences[ListenTogetherSessionTokenKey] = token
                             preferences[ListenTogetherRoomCodeKey] = storedRoomCode ?: ""
                             preferences[ListenTogetherUserIdKey] = _userId.value ?: ""
                             preferences[ListenTogetherIsHostKey] = wasHost
-                            preferences[ListenTogetherSessionTimestampKey] = System.currentTimeMillis()
+                            preferences[ListenTogetherSessionTimestampKey] = currentTimeMillis()
                         }
                     }
                 }
@@ -564,11 +530,12 @@ class ListenTogetherClient(
 
         // Message codec - uses Protobuf with compression enabled
         private val codec = MessageCodec(true)
-        private val serverClock = ServerClock(SystemClock::elapsedRealtime)
-        private val pingSequence = AtomicLong(0L)
-        private val lastPlaybackRevision = AtomicLong(0L)
+        private val serverClock = ServerClock(::elapsedRealtimeMillis)
+        private val pingSequence = atomic(0L)
+        private val lastPlaybackRevision = atomic(0L)
 
-        private var webSocket: WebSocket? = null
+        // Frames queued for the open socket; closing it closes the socket.
+        @Volatile private var outbound: Channel<ByteArray>? = null
         private var pingJob: Job? = null
         private var reconnectAttempts = 0
         private var backgroundDisconnectJob: Job? = null
@@ -583,39 +550,14 @@ class ListenTogetherClient(
         // Pending actions to execute when connected
         private var pendingAction: PendingAction? = null
 
-        // Wake lock to keep connection alive when in a room
-        private var wakeLock: PowerManager.WakeLock? = null
-
-        // Track notification IDs for join requests to dismiss them from both UI and notification actions
-        private val joinRequestNotifications = mutableMapOf<String, Int>()
-
-        // Track notification IDs for suggestions to dismiss them similarly
-        private val suggestionNotifications = mutableMapOf<String, Int>()
-
-        // Network connectivity monitoring - use lazy to avoid initialization order issues
-        private val connectivityObserver: NetworkConnectivityObserver? by lazy {
-            try {
-                NetworkConnectivityObserver(context)
-            } catch (e: Exception) {
-                Timber.tag(TAG).e(e, "Failed to create NetworkConnectivityObserver")
-                null
-            }
-        }
         private var isNetworkAvailable =
             try {
-                connectivityObserver?.isCurrentlyConnected() ?: true
+                connectivityObserver.isCurrentlyConnected()
             } catch (e: Exception) {
                 true
             }
 
-        private val client =
-            OkHttpClient
-                .Builder()
-                .connectTimeout(30, TimeUnit.SECONDS)
-                .readTimeout(60, TimeUnit.SECONDS)
-                .writeTimeout(30, TimeUnit.SECONDS)
-                .pingInterval(60, TimeUnit.SECONDS) // Match server ping interval
-                .build()
+        private val client = webSocketClient(pingIntervalMs = 60_000L, connectTimeoutMs = 30_000L)
 
         private fun normalizeServerUrl(url: String): String {
             val trimmed = url.trim()
@@ -639,7 +581,7 @@ class ListenTogetherClient(
             val exponentialDelay = INITIAL_RECONNECT_DELAY_MS * (2 shl (minOf(attempt - 1, 4)))
             val cappedDelay = minOf(exponentialDelay, MAX_RECONNECT_DELAY_MS)
             // Add 0-20% jitter to prevent thundering herd
-            val jitter = (cappedDelay * 0.2 * Math.random()).toLong()
+            val jitter = (cappedDelay * 0.2 * Random.nextDouble()).toLong()
             return cappedDelay + jitter
         }
 
@@ -648,16 +590,19 @@ class ListenTogetherClient(
             message: String,
             details: String? = null,
         ) {
-            val timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss.SSS"))
+            val millisOfDay = nowLocalDateTime().toEpochMillisUtc().mod(86_400_000L)
+            val timestamp =
+                "${(millisOfDay / 3_600_000).padZero(2)}:${(millisOfDay / 60_000 % 60).padZero(2)}:" +
+                    "${(millisOfDay / 1000 % 60).padZero(2)}.${(millisOfDay % 1000).padZero(3)}"
             val entry = LogEntry(timestamp, level, message, details)
 
             _logs.value = (_logs.value + entry).takeLast(MAX_LOG_ENTRIES)
 
             when (level) {
-                LogLevel.ERROR -> Timber.tag(TAG).e("$message ${details ?: ""}")
-                LogLevel.WARNING -> Timber.tag(TAG).w("$message ${details ?: ""}")
-                LogLevel.DEBUG -> Timber.tag(TAG).d("$message ${details ?: ""}")
-                LogLevel.INFO -> Timber.tag(TAG).i("$message ${details ?: ""}")
+                LogLevel.ERROR -> Logger.e(tag = TAG) { "$message ${details ?: ""}" }
+                LogLevel.WARNING -> Logger.w(tag = TAG) { "$message ${details ?: ""}" }
+                LogLevel.DEBUG -> Logger.d(tag = TAG) { "$message ${details ?: ""}" }
+                LogLevel.INFO -> Logger.i(tag = TAG) { "$message ${details ?: ""}" }
             }
         }
 
@@ -681,73 +626,55 @@ class ListenTogetherClient(
             evaluateBackgroundDisconnectPolicy("connect")
             log(LogLevel.INFO, "Connecting to server", getServerUrl())
 
-            val request =
-                Request
-                    .Builder()
-                    .url(getServerUrl())
-                    .header("User-Agent", context.packageName)
-                    .build()
-
-            webSocket =
-                client.newWebSocket(
-                    request,
-                    object : WebSocketListener() {
-                        override fun onOpen(
-                            webSocket: WebSocket,
-                            response: Response,
-                        ) {
-                            log(LogLevel.INFO, "Connected to server")
-                            _connectionState.value = ConnectionState.CONNECTED
-                            reconnectAttempts = 0
-                            startPingJob()
-                            evaluateBackgroundDisconnectPolicy("socket_open")
-
-                            // Try to reconnect to previous session if we have a valid token
-                            if (sessionToken != null && storedRoomCode != null) {
-                                log(LogLevel.INFO, "Attempting to reconnect to previous session", "Room: $storedRoomCode")
-                                sendMessage(MessageTypes.RECONNECT, ReconnectPayload(sessionToken!!))
-                            } else {
-                                // Execute any pending action
-                                executePendingAction()
+            val url = getServerUrl()
+            val queue = Channel<ByteArray>(Channel.UNLIMITED)
+            outbound = queue
+            scope.launch {
+                var closeReason: CloseReason? = null
+                try {
+                    client.webSocket(url, request = { header(HttpHeaders.UserAgent, userAgent) }) {
+                        onSocketOpen()
+                        val writer =
+                            launch {
+                                for (bytes in queue) send(Frame.Binary(true, bytes))
+                                close(CloseReason(CloseReason.Codes.NORMAL, ""))
                             }
+                        try {
+                            for (frame in incoming) if (frame is Frame.Binary) handleMessage(frame.data)
+                        } finally {
+                            writer.cancel()
                         }
+                        closeReason = withTimeoutOrNull(1_000L) { this@webSocket.closeReason.await() }
+                    }
+                    log(LogLevel.INFO, "Connection closed", "Code: ${closeReason?.code}, Reason: ${closeReason?.message}")
+                    handleDisconnect()
+                } catch (e: Exception) {
+                    // The engine may also report a close by the server as a cancellation.
+                    if (e is CancellationException) ensureActive()
+                    log(LogLevel.ERROR, "Connection failure", e.message)
+                    handleConnectionFailure(e)
+                } finally {
+                    queue.close()
+                }
+            }
+        }
 
-                        override fun onMessage(
-                            webSocket: WebSocket,
-                            bytes: okio.ByteString,
-                        ) {
-                            // Handle binary protobuf messages
-                            handleMessage(bytes.toByteArray())
-                        }
+        private fun onSocketOpen() {
+            log(LogLevel.INFO, "Connected to server")
+            _connectionState.value = ConnectionState.CONNECTED
+            reconnectAttempts = 0
+            startPingJob()
+            evaluateBackgroundDisconnectPolicy("socket_open")
 
-                        override fun onClosing(
-                            webSocket: WebSocket,
-                            code: Int,
-                            reason: String,
-                        ) {
-                            log(LogLevel.INFO, "Server closing connection", "Code: $code, Reason: $reason")
-                            webSocket.close(1000, null)
-                        }
-
-                        override fun onClosed(
-                            webSocket: WebSocket,
-                            code: Int,
-                            reason: String,
-                        ) {
-                            log(LogLevel.INFO, "Connection closed", "Code: $code, Reason: $reason")
-                            handleDisconnect()
-                        }
-
-                        override fun onFailure(
-                            webSocket: WebSocket,
-                            t: Throwable,
-                            response: Response?,
-                        ) {
-                            log(LogLevel.ERROR, "Connection failure", t.message)
-                            handleConnectionFailure(t)
-                        }
-                    },
-                )
+            // Try to reconnect to previous session if we have a valid token
+            val token = sessionToken
+            if (token != null && storedRoomCode != null) {
+                log(LogLevel.INFO, "Attempting to reconnect to previous session", "Room: $storedRoomCode")
+                sendMessage(MessageTypes.RECONNECT, ReconnectPayload(token))
+            } else {
+                // Execute any pending action
+                executePendingAction()
+            }
         }
 
         private fun executePendingAction() {
@@ -779,9 +706,9 @@ class ListenTogetherClient(
             pingJob?.cancel()
             pingJob = null
             serverClock.reset()
-            lastPlaybackRevision.set(0L)
-            webSocket?.close(1000, "User disconnected")
-            webSocket = null
+            lastPlaybackRevision.value = 0L
+            outbound?.close()
+            outbound = null
             _connectionState.value = ConnectionState.DISCONNECTED
 
             // Clear session and state on explicit disconnect
@@ -826,7 +753,7 @@ class ListenTogetherClient(
             sendMessage(
                 MessageTypes.PING,
                 PingPayload(
-                    clientTime = SystemClock.elapsedRealtime(),
+                    clientTime = elapsedRealtimeMillis(),
                     sequence = pingSequence.incrementAndGet(),
                 ),
             )
@@ -843,164 +770,20 @@ class ListenTogetherClient(
         private fun acceptPlaybackRevision(revision: Long): Boolean {
             if (revision <= 0L) return true
             while (true) {
-                val current = lastPlaybackRevision.get()
+                val current = lastPlaybackRevision.value
                 if (revision < current) return false
                 if (revision == current || lastPlaybackRevision.compareAndSet(current, revision)) return true
             }
         }
 
-        @Suppress("DEPRECATION")
         private fun acquireWakeLock() {
-            if (wakeLock == null) {
-                val powerManager = context.getSystemService<PowerManager>()
-                wakeLock =
-                    powerManager?.newWakeLock(
-                        PowerManager.PARTIAL_WAKE_LOCK,
-                        "Metrolist:ListenTogether",
-                    )
-            }
-            // Always release before acquiring so that the timeout is reset on each call.
-            // This is safe because the ping job calls acquireWakeLock() every PING_INTERVAL_MS
-            // (25 s), ensuring the lock is refreshed well before the 10-minute window elapses.
-            // Without the release-and-reacquire pattern the first acquire() sets the countdown
-            // and subsequent calls while isHeld is true are no-ops, so the lock would still
-            // expire after 10 minutes of continuous screen-off sessions.
-            if (wakeLock?.isHeld == true) {
-                wakeLock?.release()
-            }
-            wakeLock?.acquire(10 * 60 * 1000L)
+            keepAlive.acquire()
             log(LogLevel.DEBUG, "Wake lock acquired")
         }
 
         private fun releaseWakeLock() {
-            if (wakeLock?.isHeld == true) {
-                wakeLock?.release()
+            if (keepAlive.release()) {
                 log(LogLevel.DEBUG, "Wake lock released")
-            }
-        }
-
-        private fun ensureNotificationChannel() {
-            try {
-                val nm = context.getSystemService(NotificationManager::class.java)
-                val existing = nm?.getNotificationChannel(NOTIFICATION_CHANNEL_ID)
-                if (existing == null) {
-                    val channel =
-                        NotificationChannel(
-                            NOTIFICATION_CHANNEL_ID,
-                            context.getString(R.string.listen_together_notification_channel_name),
-                            NotificationManager.IMPORTANCE_HIGH,
-                        )
-                    channel.description = context.getString(R.string.listen_together_notification_channel_desc)
-                    nm?.createNotificationChannel(channel)
-                }
-            } catch (e: Exception) {
-                log(LogLevel.WARNING, "Failed to create notification channel", e.message)
-            }
-        }
-
-        @RequiresPermission(Manifest.permission.POST_NOTIFICATIONS)
-        private fun showJoinRequestNotification(payload: JoinRequestPayload) {
-            val notifId = (System.currentTimeMillis() % Int.MAX_VALUE).toInt()
-
-            // Store notification ID for this user so we can dismiss it from UI actions
-            joinRequestNotifications[payload.userId] = notifId
-
-            val approveIntent =
-                Intent(context, ListenTogetherActionReceiver::class.java).apply {
-                    action = ACTION_APPROVE_JOIN
-                    putExtra(EXTRA_USER_ID, payload.userId)
-                    putExtra(EXTRA_NOTIFICATION_ID, notifId)
-                }
-            val rejectIntent =
-                Intent(context, ListenTogetherActionReceiver::class.java).apply {
-                    action = ACTION_REJECT_JOIN
-                    putExtra(EXTRA_USER_ID, payload.userId)
-                    putExtra(EXTRA_NOTIFICATION_ID, notifId)
-                }
-
-            val approvePI =
-                PendingIntent.getBroadcast(
-                    context,
-                    payload.userId.hashCode(),
-                    approveIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-            val rejectPI =
-                PendingIntent.getBroadcast(
-                    context,
-                    payload.userId.hashCode().inv(),
-                    rejectIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-
-            val content = context.getString(R.string.listen_together_join_request_notification, payload.username)
-
-            val builder =
-                NotificationCompat
-                    .Builder(context, NOTIFICATION_CHANNEL_ID)
-                    .setSmallIcon(R.drawable.share)
-                    .setContentTitle(context.getString(R.string.listen_together))
-                    .setContentText(content)
-                    .setPriority(NotificationCompat.PRIORITY_HIGH)
-                    .setAutoCancel(true)
-                    .addAction(0, context.getString(R.string.approve), approvePI)
-                    .addAction(0, context.getString(R.string.reject), rejectPI)
-
-            if (ActivityCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
-                NotificationManagerCompat.from(context).notify(notifId, builder.build())
-            }
-        }
-
-        @RequiresPermission(Manifest.permission.POST_NOTIFICATIONS)
-        private fun showSuggestionNotification(payload: SuggestionReceivedPayload) {
-            val notifId = (System.currentTimeMillis() % Int.MAX_VALUE).toInt()
-
-            // Store notification ID for this suggestion so we can dismiss it from UI actions
-            suggestionNotifications[payload.suggestionId] = notifId
-
-            val approveIntent =
-                Intent(context, ListenTogetherActionReceiver::class.java).apply {
-                    action = ACTION_APPROVE_SUGGESTION
-                    putExtra(EXTRA_SUGGESTION_ID, payload.suggestionId)
-                    putExtra(EXTRA_NOTIFICATION_ID, notifId)
-                }
-            val rejectIntent =
-                Intent(context, ListenTogetherActionReceiver::class.java).apply {
-                    action = ACTION_REJECT_SUGGESTION
-                    putExtra(EXTRA_SUGGESTION_ID, payload.suggestionId)
-                    putExtra(EXTRA_NOTIFICATION_ID, notifId)
-                }
-
-            val approvePI =
-                PendingIntent.getBroadcast(
-                    context,
-                    payload.suggestionId.hashCode(),
-                    approveIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-            val rejectPI =
-                PendingIntent.getBroadcast(
-                    context,
-                    payload.suggestionId.hashCode().inv(),
-                    rejectIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-
-            val content = context.getString(R.string.listen_together_suggestion_received, payload.fromUsername, payload.trackInfo.title)
-
-            val builder =
-                NotificationCompat
-                    .Builder(context, NOTIFICATION_CHANNEL_ID)
-                    .setSmallIcon(R.drawable.share)
-                    .setContentTitle(context.getString(R.string.listen_together))
-                    .setContentText(content)
-                    .setPriority(NotificationCompat.PRIORITY_HIGH)
-                    .setAutoCancel(true)
-                    .addAction(0, context.getString(R.string.approve), approvePI)
-                    .addAction(0, context.getString(R.string.reject), rejectPI)
-
-            if (ActivityCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
-                NotificationManagerCompat.from(context).notify(notifId, builder.build())
             }
         }
 
@@ -1105,11 +888,11 @@ class ListenTogetherClient(
                         val payload = codec.decodePayload(msgType, payloadBytes) as? RoomCreatedPayload ?: return
                         _userId.value = payload.userId
                         _role.value = RoomRole.HOST
-                        lastPlaybackRevision.set(0L)
+                        lastPlaybackRevision.value = 0L
                         sessionToken = payload.sessionToken
                         storedRoomCode = payload.roomCode
                         wasHost = true
-                        sessionStartTime = System.currentTimeMillis()
+                        sessionStartTime = currentTimeMillis()
 
                         _roomState.value =
                             RoomState(
@@ -1118,7 +901,7 @@ class ListenTogetherClient(
                                 users = listOf(UserInfo(payload.userId, storedUsername ?: "", true)),
                                 isPlaying = false,
                                 position = 0,
-                                lastUpdate = System.currentTimeMillis(),
+                                lastUpdate = currentTimeMillis(),
                                 volume = 1f,
                             )
 
@@ -1129,15 +912,7 @@ class ListenTogetherClient(
                         acquireWakeLock() // Keep connection alive while in room
                         log(LogLevel.INFO, "Room created", "Code: ${payload.roomCode}")
                         emitEvent(ListenTogetherEvent.RoomCreated(payload.roomCode, payload.userId))
-                        // Global toast for room creation so the host sees it regardless of UI
-                        scope.launch(Dispatchers.Main) {
-                            Toast
-                                .makeText(
-                                    context,
-                                    context.getString(R.string.listen_together_room_created, payload.roomCode),
-                                    Toast.LENGTH_LONG,
-                                ).show()
-                        }
+                        notifier.roomCreated(payload.roomCode)
                     }
 
                     MessageTypes.JOIN_REQUEST -> {
@@ -1163,12 +938,7 @@ class ListenTogetherClient(
                                 log(LogLevel.INFO, "Auto-approving join request", "User: ${payload.username}")
                                 approveJoin(payload.userId)
                             } else {
-                                // Notify host with Approve/Reject actions
-                                if (ActivityCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                                    PackageManager.PERMISSION_GRANTED
-                                ) {
-                                    showJoinRequestNotification(payload)
-                                }
+                                notifier.showJoinRequest(payload.userId, payload.username)
                             }
                         }
                         emitEvent(ListenTogetherEvent.JoinRequestReceived(payload.userId, payload.username))
@@ -1181,11 +951,11 @@ class ListenTogetherClient(
                         sessionToken = payload.sessionToken
                         storedRoomCode = payload.roomCode
                         wasHost = false
-                        sessionStartTime = System.currentTimeMillis()
+                        sessionStartTime = currentTimeMillis()
 
                         val state = payload.state ?: RoomState()
                         _roomState.value = state
-                        lastPlaybackRevision.set(state.revision)
+                        lastPlaybackRevision.value = state.revision
 
                         // Save session to persistent storage
                         savePersistedSession()
@@ -1211,9 +981,7 @@ class ListenTogetherClient(
                         _pendingJoinRequests.value = _pendingJoinRequests.value.filter { it.userId != payload.userId }
 
                         // Dismiss notification if it exists
-                        joinRequestNotifications.remove(payload.userId)?.let { notifId ->
-                            NotificationManagerCompat.from(context).cancel(notifId)
-                        }
+                        notifier.cancelJoinRequest(payload.userId)
 
                         log(LogLevel.INFO, "User joined", payload.username)
                         emitEvent(ListenTogetherEvent.UserJoined(payload.userId, payload.username))
@@ -1256,7 +1024,7 @@ class ListenTogetherClient(
                         sessionToken = null
                         _roomState.value = null
                         _role.value = RoomRole.NONE
-                        lastPlaybackRevision.set(0L)
+                        lastPlaybackRevision.value = 0L
                         evaluateBackgroundDisconnectPolicy("kicked")
                         emitEvent(ListenTogetherEvent.Kicked(payload.reason))
                     }
@@ -1424,12 +1192,7 @@ class ListenTogetherClient(
                             } else {
                                 // Add to pending list and show notification
                                 _pendingSuggestions.value += payload
-                                // Notify the host with actionable notification
-                                if (ActivityCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                                    PackageManager.PERMISSION_GRANTED
-                                ) {
-                                    showSuggestionNotification(payload)
-                                }
+                                notifier.showSuggestion(payload.suggestionId, payload.fromUsername, payload.trackInfo.title)
                             }
                         }
                     }
@@ -1439,9 +1202,7 @@ class ListenTogetherClient(
                         log(LogLevel.INFO, "Suggestion approved", payload.trackInfo.title)
 
                         // Dismiss notification if it exists (for host who approved via another device/modal)
-                        suggestionNotifications.remove(payload.suggestionId)?.let { notifId ->
-                            NotificationManagerCompat.from(context).cancel(notifId)
-                        }
+                        notifier.cancelSuggestion(payload.suggestionId)
 
                         // For guests, optionally notify via events; UI can react if needed
                     }
@@ -1451,9 +1212,7 @@ class ListenTogetherClient(
                         log(LogLevel.WARNING, "Suggestion rejected", payload.reasonOrNull.orEmpty())
 
                         // Dismiss notification if it exists
-                        suggestionNotifications.remove(payload.suggestionId)?.let { notifId ->
-                            NotificationManagerCompat.from(context).cancel(notifId)
-                        }
+                        notifier.cancelSuggestion(payload.suggestionId)
 
                         // For guests, optionally notify via events
                     }
@@ -1524,11 +1283,11 @@ class ListenTogetherClient(
                         _role.value = if (payload.isHost) RoomRole.HOST else RoomRole.GUEST
                         val state = payload.state ?: RoomState()
                         _roomState.value = state
-                        lastPlaybackRevision.set(state.revision)
+                        lastPlaybackRevision.value = state.revision
 
                         // Update persisted session info
                         wasHost = payload.isHost
-                        sessionStartTime = System.currentTimeMillis()
+                        sessionStartTime = currentTimeMillis()
                         savePersistedSession()
                         evaluateBackgroundDisconnectPolicy("reconnected")
 
@@ -1589,7 +1348,7 @@ class ListenTogetherClient(
                 val data = codec.encode(type, payload)
                 log(LogLevel.DEBUG, "Sending message", "$type (protobuf)")
 
-                val success = webSocket?.send(okio.ByteString.of(*data)) ?: false
+                val success = outbound?.trySend(data)?.isSuccess ?: false
                 if (!success) {
                     log(LogLevel.ERROR, "Failed to send message", type)
                 }
@@ -1610,7 +1369,7 @@ class ListenTogetherClient(
          */
         fun createRoom(username: String) {
             sessionApplyGeneration.incrementAndGet()
-            lastPlaybackRevision.set(0L)
+            lastPlaybackRevision.value = 0L
             // Clear any existing session to ensure we create a new room instead of reconnecting
             clearPersistedSession()
             sessionToken = null
@@ -1643,7 +1402,7 @@ class ListenTogetherClient(
             username: String,
         ) {
             sessionApplyGeneration.incrementAndGet()
-            lastPlaybackRevision.set(0L)
+            lastPlaybackRevision.value = 0L
             // Clear any existing session to ensure we join the new room instead of reconnecting
             clearPersistedSession()
             sessionToken = null
@@ -1683,7 +1442,7 @@ class ListenTogetherClient(
             _userId.value = null
             _pendingJoinRequests.value = emptyList()
             _bufferingUsers.value = emptyList()
-            lastPlaybackRevision.set(0L)
+            lastPlaybackRevision.value = 0L
 
             // Clear from persistent storage
             clearPersistedSession()
@@ -1703,9 +1462,7 @@ class ListenTogetherClient(
             sendMessage(MessageTypes.APPROVE_JOIN, ApproveJoinPayload(userId))
 
             // Dismiss notification immediately when approved from UI
-            joinRequestNotifications.remove(userId)?.let { notifId ->
-                NotificationManagerCompat.from(context).cancel(notifId)
-            }
+            notifier.cancelJoinRequest(userId)
         }
 
         /**
@@ -1723,9 +1480,7 @@ class ListenTogetherClient(
             _pendingJoinRequests.value = _pendingJoinRequests.value.filter { it.userId != userId }
 
             // Dismiss notification immediately when rejected from UI
-            joinRequestNotifications.remove(userId)?.let { notifId ->
-                NotificationManagerCompat.from(context).cancel(notifId)
-            }
+            notifier.cancelJoinRequest(userId)
         }
 
         /**
@@ -1815,9 +1570,7 @@ class ListenTogetherClient(
                 return
             }
             sendMessage(MessageTypes.SUGGEST_TRACK, SuggestTrackPayload(trackInfo))
-            scope.launch(Dispatchers.Main) {
-                Toast.makeText(context, context.getString(R.string.listen_together_suggestion_sent), Toast.LENGTH_SHORT).show()
-            }
+            notifier.suggestionSent()
         }
 
         /**
@@ -1833,9 +1586,7 @@ class ListenTogetherClient(
             _pendingSuggestions.value = _pendingSuggestions.value.filter { it.suggestionId != suggestionId }
 
             // Dismiss notification immediately when approved from UI
-            suggestionNotifications.remove(suggestionId)?.let { notifId ->
-                NotificationManagerCompat.from(context).cancel(notifId)
-            }
+            notifier.cancelSuggestion(suggestionId)
         }
 
         /**
@@ -1853,9 +1604,7 @@ class ListenTogetherClient(
             _pendingSuggestions.value = _pendingSuggestions.value.filter { it.suggestionId != suggestionId }
 
             // Dismiss notification immediately when rejected from UI
-            suggestionNotifications.remove(suggestionId)?.let { notifId ->
-                NotificationManagerCompat.from(context).cancel(notifId)
-            }
+            notifier.cancelSuggestion(suggestionId)
         }
 
         /**
@@ -1934,14 +1683,8 @@ class ListenTogetherClient(
             log(LogLevel.INFO, "Forcing reconnection to server")
             reconnectAttempts = 0 // Reset attempts to retry from start
 
-            if (webSocket != null) {
-                try {
-                    webSocket?.close(1000, "Forcing reconnection")
-                } catch (e: Exception) {
-                    log(LogLevel.DEBUG, "Error closing WebSocket", e.message)
-                }
-                webSocket = null
-            }
+            outbound?.close()
+            outbound = null
 
             _connectionState.value = ConnectionState.DISCONNECTED
             evaluateBackgroundDisconnectPolicy("force_reconnect")
@@ -1969,7 +1712,7 @@ class ListenTogetherClient(
          */
         fun getSessionAge(): Long =
             if (sessionStartTime > 0) {
-                System.currentTimeMillis() - sessionStartTime
+                currentTimeMillis() - sessionStartTime
             } else {
                 0L
             }

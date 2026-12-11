@@ -9,4 +9,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.plugins.websocket.WebSockets
 
 // URLSessionWebSocketTask answers the server's pings itself and the Darwin engine sends none.
-internal actual fun webSocketClient(pingIntervalMs: Long): HttpClient = HttpClient { install(WebSockets) }
+internal actual fun webSocketClient(
+    pingIntervalMs: Long,
+    connectTimeoutMs: Long,
+): HttpClient = HttpClient { install(WebSockets) }

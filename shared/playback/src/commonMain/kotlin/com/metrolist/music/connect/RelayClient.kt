@@ -18,8 +18,11 @@ import kotlinx.coroutines.launch
 import okio.ByteString.Companion.encodeUtf8
 import kotlin.concurrent.Volatile
 
-/** A client with the WebSockets plugin that pings the server every [pingIntervalMs] where the engine can. */
-internal expect fun webSocketClient(pingIntervalMs: Long): HttpClient
+/** A client with the WebSockets plugin; the ping interval and the connect timeout apply where the engine has them. */
+internal expect fun webSocketClient(
+    pingIntervalMs: Long,
+    connectTimeoutMs: Long = 10_000L,
+): HttpClient
 
 /**
  * Keeps one WebSocket to a self-hosted relay, reconnecting with backoff. See connect-relay/Relay.kt
