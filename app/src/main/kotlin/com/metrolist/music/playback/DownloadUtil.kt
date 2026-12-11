@@ -43,7 +43,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -61,7 +64,7 @@ class DownloadUtil(
     val databaseProvider: DatabaseProvider,
     val downloadCache: Cache,
     val playerCache: Cache,
-) {
+) : DownloadRepository {
     private val TAG = "DownloadUtil"
     private val connectivityManager = context.getSystemService<ConnectivityManager>()!!
     private val audioQuality by enumPreference(context, AudioQualityKey, AudioQuality.AUTO)
@@ -83,6 +86,11 @@ class DownloadUtil(
     private val downloadPreparations = Semaphore(3)
 
     val downloads = MutableStateFlow<Map<String, Download>>(emptyMap())
+
+    override val states: StateFlow<Map<String, DownloadState>> =
+        downloads
+            .map { map -> map.mapValues { downloadStateOf(it.value.state) } }
+            .stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
     private val dataSourceFactory =
         ResolvingDataSource.Factory(
@@ -270,7 +278,7 @@ class DownloadUtil(
 
     fun download(song: SongItem) = download(song.toMediaMetadata())
 
-    fun download(mediaMetadata: MediaMetadata) {
+    override fun download(mediaMetadata: MediaMetadata) {
         scope.launch {
             downloadPreparations.withPermit {
                 if (!shouldPrepareDownload(downloads.value[mediaMetadata.id]?.state)) return@withPermit
@@ -344,6 +352,10 @@ class DownloadUtil(
         }
     }
 
+    override fun remove(songId: String) {
+        DownloadService.sendRemoveDownload(context, ExoDownloadService::class.java, songId, false)
+    }
+
     fun release() {
         scope.cancel()
     }
@@ -368,3 +380,14 @@ class DownloadUtil(
 }
 
 internal fun shouldPrepareDownload(downloadState: Int?): Boolean = downloadState != Download.STATE_COMPLETED
+
+// STATE_RESTARTING is a removal followed by a fresh download, so it reads as queued.
+internal fun downloadStateOf(state: Int): DownloadState =
+    when (state) {
+        Download.STATE_DOWNLOADING -> DownloadState.DOWNLOADING
+        Download.STATE_COMPLETED -> DownloadState.COMPLETED
+        Download.STATE_STOPPED -> DownloadState.STOPPED
+        Download.STATE_FAILED -> DownloadState.FAILED
+        Download.STATE_REMOVING -> DownloadState.REMOVING
+        else -> DownloadState.QUEUED
+    }
