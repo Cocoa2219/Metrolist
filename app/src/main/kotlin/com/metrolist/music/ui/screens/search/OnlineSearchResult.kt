@@ -39,7 +39,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -211,14 +210,9 @@ fun OnlineSearchResult(
     }
 
     val searchFilter by viewModel.filter.collectAsStateWithLifecycle()
-    val searchSummary = viewModel.summaryPage
-    val itemsPage by remember(searchFilter) {
-        derivedStateOf {
-            searchFilter?.value?.let {
-                viewModel.viewStateMap[it]
-            }
-        }
-    }
+    val searchSummary by viewModel.summaryPage.collectAsStateWithLifecycle()
+    val viewStateMap by viewModel.viewStateMap.collectAsStateWithLifecycle()
+    val itemsPage = searchFilter?.value?.let { viewStateMap[it] }
 
     LaunchedEffect(lazyListState) {
         snapshotFlow {
