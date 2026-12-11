@@ -1136,4 +1136,8 @@
     <string name="connect_relay_needs_login">Sign in to YouTube so your devices can find each other through the relay</string>
     <string name="recently_searched">Recently Searched</string>
     <string name="browse_categories">Browse Categories</string>
+    <string name="sample_data">Sample data</string>
+    <string name="sample_data_desc">Shows a built-in catalogue and plays 30-second previews. Turn off to use YouTube Music.</string>
+    <string name="login_prompt">Log in to see your library and recommendations.</string>
+    <string name="logout_confirm_message">Your library and recommendations will no longer be shown on this device.</string>
 </resources>

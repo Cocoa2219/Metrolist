@@ -7,7 +7,6 @@ import WebKit
 struct AccountView: View {
     @Environment(AppModel.self) private var app: AppModel
     @Environment(\.dismiss) private var dismiss: DismissAction
-    @AppStorage(SettingsKey.darkTheme) private var darkTheme: String = "system"
     @State private var showLogin: Bool = false
     @State private var confirmLogout: Bool = false
 
@@ -34,7 +33,7 @@ struct AccountView: View {
         }
         .tint(Theme.accent)
         // The window override alone does not restyle a sheet that is already up.
-        .preferredColorScheme(darkTheme == "on" ? ColorScheme.dark : (darkTheme == "off" ? ColorScheme.light : nil))
+        .preferredColorScheme(AppSettings.shared.colorScheme)
         .sheet(isPresented: $showLogin) {
             LoginView { name in
                 app.account = name
@@ -46,10 +45,10 @@ struct AccountView: View {
             }
             Button("cancel", role: .cancel) {}
         } message: {
-            Text(verbatim: "Your library and recommendations will no longer be shown on this device.")
+            Text("logout_confirm_message")
         }
-        .onAppear {
-            SettingsAppearance.apply(darkTheme)
+        .onChange(of: AppSettings.shared.text(TextSetting.darkMode), initial: true) { (_: String, mode: String) in
+            SettingsAppearance.apply(mode)
         }
     }
 
@@ -75,7 +74,7 @@ struct AccountView: View {
                 } else {
                     Text(verbatim: "YouTube Music")
                         .font(Font.title2.bold())
-                    Text(verbatim: "Log in to see your library and recommendations.")
+                    Text("login_prompt")
                         .font(Font.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -103,13 +102,13 @@ struct AccountView: View {
         Section {
             Toggle(isOn: sampleMode) {
                 Label {
-                    Text(verbatim: "Sample data")
+                    Text("sample_data")
                 } icon: {
                     Image(systemName: "shippingbox")
                 }
             }
         } footer: {
-            Text(verbatim: "Shows a built-in catalogue and plays 30-second previews. Turn off to use YouTube Music.")
+            Text("sample_data_desc")
         }
     }
 
@@ -141,20 +140,15 @@ private enum SettingsMetrics {
     static let profileAvatar: CGFloat = 76
 }
 
-/// UserDefaults keys read by more than one view.
-private enum SettingsKey {
-    static let darkTheme: String = "settings.darkTheme"
-}
-
 @MainActor
 private enum SettingsAppearance {
-    /// `value` is "system", "on" or "off". SwiftUI's preferredColorScheme would only reach the sheet,
-    /// so the windows are overridden instead.
+    /// `value` is one of Android's DarkMode names: ON, OFF or AUTO. SwiftUI's preferredColorScheme
+    /// would only reach the sheet, so the windows are overridden instead.
     static func apply(_ value: String) {
         let style: UIUserInterfaceStyle
-        if value == "on" {
+        if value == "ON" {
             style = UIUserInterfaceStyle.dark
-        } else if value == "off" {
+        } else if value == "OFF" {
             style = UIUserInterfaceStyle.light
         } else {
             style = UIUserInterfaceStyle.unspecified
@@ -322,8 +316,6 @@ private struct SettingsSections: View {
                 }
             } header: {
                 Text("settings_section_system")
-            } footer: {
-                Text(verbatim: "In this preview, settings are saved on this device. Dark theme, autoplay and the clear actions take effect; the others do not change the app yet.")
             }
         }
     }
@@ -332,18 +324,7 @@ private struct SettingsSections: View {
 // MARK: - Appearance
 
 private struct AppearanceSettingsPage: View {
-    @AppStorage(SettingsKey.darkTheme) private var darkTheme: String = "system"
-    @AppStorage("settings.pureBlack") private var pureBlack: Bool = false
-    @AppStorage("settings.playerBackground") private var playerBackground: String = "gradient"
-    @AppStorage("settings.sliderStyle") private var sliderStyle: String = "default"
-    @AppStorage("settings.hidePlayerThumbnail") private var hidePlayerThumbnail: Bool = false
-    @AppStorage("settings.swipeThumbnail") private var swipeThumbnail: Bool = true
-    @AppStorage("settings.defaultOpenTab") private var defaultOpenTab: String = "home"
-    @AppStorage("settings.gridCellSize") private var gridCellSize: String = "big"
-    @AppStorage("settings.swipeSongToAdd") private var swipeSongToAdd: Bool = false
-    @AppStorage("settings.swipeSongToRemove") private var swipeSongToRemove: Bool = false
-    @AppStorage("settings.showLikedPlaylist") private var showLikedPlaylist: Bool = true
-    @AppStorage("settings.showDownloadedPlaylist") private var showDownloadedPlaylist: Bool = true
+    private let settings: AppSettings = AppSettings.shared
 
     var body: some View {
         Form {
@@ -354,19 +335,17 @@ private struct AppearanceSettingsPage: View {
         }
         .navigationTitle("appearance")
         .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: darkTheme) { _, value in
-            SettingsAppearance.apply(value)
-        }
     }
+
+    // The tags of the pickers on these pages are the names of Android's enum constants, which is what is stored.
 
     private var themeSection: some View {
         Section {
-            Picker("dark_theme", selection: $darkTheme) {
-                Text("dark_theme_follow_system").tag("system")
-                Text("dark_theme_on").tag("on")
-                Text("dark_theme_off").tag("off")
+            Picker("dark_theme", selection: settings.binding(TextSetting.darkMode)) {
+                Text("dark_theme_follow_system").tag("AUTO")
+                Text("dark_theme_on").tag("ON")
+                Text("dark_theme_off").tag("OFF")
             }
-            SettingsToggle("pure_black", isOn: $pureBlack)
         } header: {
             Text("theme")
         }
@@ -374,19 +353,12 @@ private struct AppearanceSettingsPage: View {
 
     private var playerSection: some View {
         Section {
-            Picker("player_background_style", selection: $playerBackground) {
-                Text("follow_theme").tag("theme")
-                Text("gradient").tag("gradient")
-                Text("player_background_blur").tag("blur")
+            Picker("player_background_style", selection: settings.binding(TextSetting.playerBackgroundStyle)) {
+                Text("follow_theme").tag("DEFAULT")
+                Text("gradient").tag("GRADIENT")
+                Text("player_background_blur").tag("BLUR")
             }
-            Picker("player_slider_style", selection: $sliderStyle) {
-                Text("default_").tag("default")
-                Text("wavy").tag("wavy")
-                Text("slim").tag("slim")
-                Text("squiggly").tag("squiggly")
-            }
-            SettingsToggle("hide_player_thumbnail", detail: "hide_player_thumbnail_desc", isOn: $hidePlayerThumbnail)
-            SettingsToggle("enable_swipe_thumbnail", isOn: $swipeThumbnail)
+            SettingsToggle("enable_swipe_thumbnail", isOn: settings.binding(BoolSetting.swipeThumbnail))
         } header: {
             Text("player")
         }
@@ -394,17 +366,17 @@ private struct AppearanceSettingsPage: View {
 
     private var miscSection: some View {
         Section {
-            Picker("default_open_tab", selection: $defaultOpenTab) {
-                Text("home").tag("home")
-                Text("search").tag("search")
-                Text("filter_library").tag("library")
+            Picker("default_open_tab", selection: settings.binding(TextSetting.defaultOpenTab)) {
+                Text("home").tag("HOME")
+                Text("search").tag("SEARCH")
+                Text("filter_library").tag("LIBRARY")
             }
-            Picker("grid_cell_size", selection: $gridCellSize) {
-                Text("big").tag("big")
-                Text("small").tag("small")
+            Picker("grid_cell_size", selection: settings.binding(TextSetting.gridItemSize)) {
+                Text("big").tag("BIG")
+                Text("small").tag("SMALL")
             }
-            SettingsToggle("swipe_song_to_add", isOn: $swipeSongToAdd)
-            SettingsToggle("swipe_song_to_remove", isOn: $swipeSongToRemove)
+            SettingsToggle("swipe_song_to_add", isOn: settings.binding(BoolSetting.swipeSongToAdd))
+            SettingsToggle("swipe_song_to_remove", isOn: settings.binding(BoolSetting.swipeSongToRemove))
         } header: {
             Text("misc")
         }
@@ -412,8 +384,8 @@ private struct AppearanceSettingsPage: View {
 
     private var playlistsSection: some View {
         Section {
-            SettingsToggle("show_liked_playlist", isOn: $showLikedPlaylist)
-            SettingsToggle("show_downloaded_playlist", isOn: $showDownloadedPlaylist)
+            SettingsToggle("show_liked_playlist", isOn: settings.binding(BoolSetting.showLikedPlaylist))
+            SettingsToggle("show_downloaded_playlist", isOn: settings.binding(BoolSetting.showDownloadedPlaylist))
         } header: {
             Text("auto_playlists")
         }
@@ -424,18 +396,7 @@ private struct AppearanceSettingsPage: View {
 
 private struct PlayerSettingsPage: View {
     @Environment(PlayerModel.self) private var player: PlayerModel
-    @AppStorage("settings.audioQuality") private var audioQuality: String = "auto"
-    @AppStorage("settings.crossfade") private var crossfade: Bool = false
-    @AppStorage("settings.crossfadeSeconds") private var crossfadeSeconds: Double = 5
-    @AppStorage("settings.skipSilence") private var skipSilence: Bool = false
-    @AppStorage("settings.audioNormalization") private var audioNormalization: Bool = true
-    @AppStorage("settings.progressiveSeek") private var progressiveSeek: Bool = true
-    @AppStorage("settings.persistentQueue") private var persistentQueue: Bool = true
-    @AppStorage("settings.autoLoadMore") private var autoLoadMore: Bool = true
-    @AppStorage("settings.similarContent") private var similarContent: Bool = true
-    @AppStorage("settings.rememberShuffleRepeat") private var rememberShuffleRepeat: Bool = true
-    @AppStorage("settings.autoSkipOnError") private var autoSkipOnError: Bool = true
-    @AppStorage("settings.keepScreenOn") private var keepScreenOn: Bool = false
+    private let settings: AppSettings = AppSettings.shared
 
     var body: some View {
         Form {
@@ -449,18 +410,11 @@ private struct PlayerSettingsPage: View {
 
     private var audioSection: some View {
         Section {
-            Picker("audio_quality", selection: $audioQuality) {
-                Text("audio_quality_auto").tag("auto")
-                Text("audio_quality_high").tag("high")
-                Text("audio_quality_low").tag("low")
-            }
-            SettingsToggle("crossfade", detail: "crossfade_desc", isOn: $crossfade)
-            if crossfade {
+            SettingsToggle("crossfade", detail: "crossfade_desc", isOn: settings.binding(BoolSetting.crossfade))
+            if settings.isOn(BoolSetting.crossfade) {
                 crossfadeRow
             }
-            SettingsToggle("skip_silence", detail: "skip_silence_desc", isOn: $skipSilence)
-            SettingsToggle("audio_normalization", isOn: $audioNormalization)
-            SettingsToggle("seek_seconds_addup", detail: "seek_seconds_addup_description", isOn: $progressiveSeek)
+            SettingsToggle("audio_normalization", isOn: settings.binding(BoolSetting.audioNormalization))
         } header: {
             Text("player")
         }
@@ -471,26 +425,37 @@ private struct PlayerSettingsPage: View {
             HStack {
                 Text("crossfade_duration")
                 Spacer(minLength: 8)
-                Text(verbatim: "\(Int(crossfadeSeconds)) s")
+                Text(verbatim: "\(Int(settings.float(FloatSetting.crossfadeDuration))) s")
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
-            Slider(value: $crossfadeSeconds, in: 1...10, step: 1)
+            Slider(value: crossfadeSeconds, in: 1...15, step: 1)
         }
+    }
+
+    private var crossfadeSeconds: Binding<Float> {
+        Binding<Float>(
+            get: { settings.float(FloatSetting.crossfadeDuration) },
+            set: { (value: Float) in settings.set(FloatSetting.crossfadeDuration, to: value) }
+        )
     }
 
     private var queueSection: some View {
         Section {
-            SettingsToggle("persistent_queue", detail: "persistent_queue_desc", isOn: $persistentQueue)
-            SettingsToggle("auto_load_more", detail: "auto_load_more_desc", isOn: $autoLoadMore)
+            SettingsToggle("persistent_queue", detail: "persistent_queue_desc", isOn: settings.binding(BoolSetting.persistentQueue))
+            SettingsToggle("auto_load_more", detail: "auto_load_more_desc", isOn: settings.binding(BoolSetting.autoLoadMore))
             SettingsToggle("autoplay", detail: "autoplay_desc", isOn: autoplay)
-            SettingsToggle("enable_similar_content", detail: "similar_content_desc", isOn: $similarContent)
+            SettingsToggle("enable_similar_content", detail: "similar_content_desc", isOn: settings.binding(BoolSetting.similarContent))
             SettingsToggle(
                 "remember_shuffle_and_repeat",
                 detail: "remember_shuffle_and_repeat_desc",
-                isOn: $rememberShuffleRepeat
+                isOn: settings.binding(BoolSetting.rememberShuffleAndRepeat)
             )
-            SettingsToggle("auto_skip_next_on_error", detail: "auto_skip_next_on_error_desc", isOn: $autoSkipOnError)
+            SettingsToggle(
+                "auto_skip_next_on_error",
+                detail: "auto_skip_next_on_error_desc",
+                isOn: settings.binding(BoolSetting.autoSkipNextOnError)
+            )
         } header: {
             Text("queue")
         }
@@ -498,7 +463,7 @@ private struct PlayerSettingsPage: View {
 
     private var miscSection: some View {
         Section {
-            SettingsToggle("keep_screen_on_when_player_is_expanded", isOn: $keepScreenOn)
+            SettingsToggle("keep_screen_on_when_player_is_expanded", isOn: settings.binding(BoolSetting.keepScreenOn))
         } header: {
             Text("misc")
         }
@@ -519,50 +484,11 @@ private struct PlayerSettingsPage: View {
 
 // MARK: - Content
 
-private struct SettingsOption {
-    let code: String
-    let name: String
-}
-
 private struct ContentSettingsPage: View {
-    @AppStorage("settings.contentLanguage") private var contentLanguage: String = "system"
-    @AppStorage("settings.contentCountry") private var contentCountry: String = "system"
-    @AppStorage("settings.hideExplicit") private var hideExplicit: Bool = false
-    @AppStorage("settings.hideVideoSongs") private var hideVideoSongs: Bool = false
-    @AppStorage("settings.hideShorts") private var hideShorts: Bool = true
-    @AppStorage("settings.quickPicks") private var quickPicks: String = "quick_picks"
-    @AppStorage("settings.topLength") private var topLength: Int = 50
-    @AppStorage("settings.randomizeHome") private var randomizeHome: Bool = false
-    @AppStorage("settings.addToPlaylistPosition") private var addToPlaylistPosition: String = "end"
-    @AppStorage("settings.showArtistDescription") private var showArtistDescription: Bool = true
-    @AppStorage("settings.showArtistSubscribers") private var showArtistSubscribers: Bool = true
-    @AppStorage("settings.showArtistListeners") private var showArtistListeners: Bool = true
+    private let settings: AppSettings = AppSettings.shared
 
-    private static let languages: [SettingsOption] = [
-        SettingsOption(code: "en", name: "English"),
-        SettingsOption(code: "de", name: "Deutsch"),
-        SettingsOption(code: "es", name: "Español"),
-        SettingsOption(code: "fr", name: "Français"),
-        SettingsOption(code: "it", name: "Italiano"),
-        SettingsOption(code: "ja", name: "日本語"),
-        SettingsOption(code: "ko", name: "한국어"),
-        SettingsOption(code: "pt", name: "Português"),
-        SettingsOption(code: "ru", name: "Русский"),
-        SettingsOption(code: "zh", name: "中文")
-    ]
-
-    private static let countries: [SettingsOption] = [
-        SettingsOption(code: "US", name: "United States"),
-        SettingsOption(code: "GB", name: "United Kingdom"),
-        SettingsOption(code: "DE", name: "Germany"),
-        SettingsOption(code: "FR", name: "France"),
-        SettingsOption(code: "ES", name: "Spain"),
-        SettingsOption(code: "IT", name: "Italy"),
-        SettingsOption(code: "BR", name: "Brazil"),
-        SettingsOption(code: "IN", name: "India"),
-        SettingsOption(code: "JP", name: "Japan"),
-        SettingsOption(code: "KR", name: "South Korea")
-    ]
+    private static let languages: [SettingOption] = SettingsKt.contentLanguages()
+    private static let countries: [SettingOption] = SettingsKt.contentCountries()
 
     var body: some View {
         Form {
@@ -577,21 +503,21 @@ private struct ContentSettingsPage: View {
 
     private var generalSection: some View {
         Section {
-            Picker("content_language", selection: $contentLanguage) {
-                Text("system_default").tag("system")
-                ForEach(ContentSettingsPage.languages, id: \.code) { language in
+            Picker("content_language", selection: settings.binding(TextSetting.contentLanguage)) {
+                Text("system_default").tag(SettingsKt.systemDefaultOption())
+                ForEach(ContentSettingsPage.languages, id: \.code) { (language: SettingOption) in
                     Text(verbatim: language.name).tag(language.code)
                 }
             }
-            Picker("content_country", selection: $contentCountry) {
-                Text("system_default").tag("system")
-                ForEach(ContentSettingsPage.countries, id: \.code) { country in
+            Picker("content_country", selection: settings.binding(TextSetting.contentCountry)) {
+                Text("system_default").tag(SettingsKt.systemDefaultOption())
+                ForEach(ContentSettingsPage.countries, id: \.code) { (country: SettingOption) in
                     Text(verbatim: country.name).tag(country.code)
                 }
             }
-            SettingsToggle("hide_explicit", isOn: $hideExplicit)
-            SettingsToggle("hide_video_songs", isOn: $hideVideoSongs)
-            SettingsToggle("hide_youtube_shorts", isOn: $hideShorts)
+            SettingsToggle("hide_explicit", isOn: settings.binding(BoolSetting.hideExplicit))
+            SettingsToggle("hide_video_songs", isOn: settings.binding(BoolSetting.hideVideoSongs))
+            SettingsToggle("hide_youtube_shorts", isOn: settings.binding(BoolSetting.hideYoutubeShorts))
         } header: {
             Text("general")
         }
@@ -599,12 +525,15 @@ private struct ContentSettingsPage: View {
 
     private var homeSection: some View {
         Section {
-            Picker("set_quick_picks", selection: $quickPicks) {
-                Text("quick_picks").tag("quick_picks")
-                Text("last_song_listened").tag("last_listened")
+            Picker("set_quick_picks", selection: settings.binding(TextSetting.quickPicks)) {
+                Text("quick_picks").tag("QUICK_PICKS")
+                Text("last_song_listened").tag("LAST_LISTEN")
             }
-            SettingsStepper(title: "top_length", suffix: "", range: 10...100, step: 10, value: $topLength)
-            SettingsToggle("randomize_home_order", detail: "randomize_home_order_desc", isOn: $randomizeHome)
+            SettingsToggle(
+                "randomize_home_order",
+                detail: "randomize_home_order_desc",
+                isOn: settings.binding(BoolSetting.randomizeHomeOrder)
+            )
         } header: {
             Text("home")
         }
@@ -612,9 +541,9 @@ private struct ContentSettingsPage: View {
 
     private var playlistsSection: some View {
         Section {
-            Picker("add_to_playlist_position", selection: $addToPlaylistPosition) {
-                Text("playlist_position_beginning").tag("beginning")
-                Text("playlist_position_end").tag("end")
+            Picker("add_to_playlist_position", selection: settings.binding(TextSetting.addToPlaylistPosition)) {
+                Text("playlist_position_beginning").tag("BEGINNING")
+                Text("playlist_position_end").tag("END")
             }
         } header: {
             Text("playlists")
@@ -623,9 +552,9 @@ private struct ContentSettingsPage: View {
 
     private var artistSection: some View {
         Section {
-            SettingsToggle("show_artist_description", isOn: $showArtistDescription)
-            SettingsToggle("show_artist_subscriber_count", isOn: $showArtistSubscribers)
-            SettingsToggle("show_artist_monthly_listeners", isOn: $showArtistListeners)
+            SettingsToggle("show_artist_description", isOn: settings.binding(BoolSetting.showArtistDescription))
+            SettingsToggle("show_artist_subscriber_count", isOn: settings.binding(BoolSetting.showArtistSubscriberCount))
+            SettingsToggle("show_artist_monthly_listeners", isOn: settings.binding(BoolSetting.showMonthlyListeners))
         } header: {
             Text("artist_page_settings")
         }
@@ -635,24 +564,12 @@ private struct ContentSettingsPage: View {
 // MARK: - Lyrics
 
 private struct LyricsSettingsPage: View {
-    @AppStorage("settings.lyrics.lrclib") private var lrclib: Bool = true
-    @AppStorage("settings.lyrics.kugou") private var kugou: Bool = true
-    @AppStorage("settings.lyrics.betterLyrics") private var betterLyrics: Bool = true
-    @AppStorage("settings.lyrics.position") private var position: String = "left"
-    @AppStorage("settings.lyrics.animation") private var animation: String = "apple"
-    @AppStorage("settings.lyrics.textSize") private var textSize: Int = 34
-    @AppStorage("settings.lyrics.lineSpacing") private var lineSpacing: Int = 6
-    @AppStorage("settings.lyrics.tapToSeek") private var tapToSeek: Bool = true
-    @AppStorage("settings.lyrics.autoScroll") private var autoScroll: Bool = true
-    @AppStorage("settings.lyrics.glow") private var glow: Bool = false
-    @AppStorage("settings.lyrics.romanizeAsMain") private var romanizeAsMain: Bool = false
-    @AppStorage("settings.lyrics.furigana") private var furigana: Bool = false
+    private let settings: AppSettings = AppSettings.shared
 
     var body: some View {
         Form {
             providerSection
             appearanceSection
-            romanizationSection
         }
         .navigationTitle("lyrics")
         .navigationBarTitleDisplayMode(.inline)
@@ -660,9 +577,13 @@ private struct LyricsSettingsPage: View {
 
     private var providerSection: some View {
         Section {
-            SettingsToggle("enable_lrclib", detail: "enable_lrclib_desc", isOn: $lrclib)
-            SettingsToggle("enable_kugou", detail: "enable_kugou_desc", isOn: $kugou)
-            SettingsToggle("enable_better_lyrics", detail: "enable_better_lyrics_desc", isOn: $betterLyrics)
+            SettingsToggle("enable_lrclib", detail: "enable_lrclib_desc", isOn: settings.binding(BoolSetting.enableLrclib))
+            SettingsToggle("enable_kugou", detail: "enable_kugou_desc", isOn: settings.binding(BoolSetting.enableKugou))
+            SettingsToggle(
+                "enable_better_lyrics",
+                detail: "enable_better_lyrics_desc",
+                isOn: settings.binding(BoolSetting.enableBetterLyrics)
+            )
         } header: {
             Text("lyrics_provider_selection")
         }
@@ -670,72 +591,71 @@ private struct LyricsSettingsPage: View {
 
     private var appearanceSection: some View {
         Section {
-            Picker("lyrics_text_position", selection: $position) {
-                Text("left").tag("left")
-                Text("center").tag("center")
-                Text("right").tag("right")
+            Picker("lyrics_text_position", selection: settings.binding(TextSetting.lyricsTextPosition)) {
+                Text("left").tag("LEFT")
+                Text("center").tag("CENTER")
+                Text("right").tag("RIGHT")
             }
-            Picker("lyrics_animation_style_title", selection: $animation) {
-                Text("lyrics_animation_none").tag("none")
-                Text("lyrics_animation_fade").tag("fade")
-                Text("lyrics_animation_glow").tag("glow")
-                Text("lyrics_animation_slide").tag("slide")
-                Text("lyrics_animation_karaoke").tag("karaoke")
-                Text("lyrics_animation_apple").tag("apple")
+            Picker("lyrics_animation_style_title", selection: settings.binding(TextSetting.lyricsAnimationStyle)) {
+                Text("lyrics_animation_none").tag("NONE")
+                Text("lyrics_animation_fade").tag("FADE")
+                Text("lyrics_animation_glow").tag("GLOW")
+                Text("lyrics_animation_slide").tag("SLIDE")
+                Text("lyrics_animation_karaoke").tag("KARAOKE")
+                Text("lyrics_animation_apple").tag("APPLE")
             }
-            SettingsStepper(title: "lyrics_text_size", suffix: " pt", range: 20...44, step: 2, value: $textSize)
-            SettingsStepper(title: "lyrics_line_spacing", suffix: " pt", range: 0...20, step: 2, value: $lineSpacing)
-            SettingsToggle("lyrics_click_change", isOn: $tapToSeek)
-            SettingsToggle("lyrics_auto_scroll", isOn: $autoScroll)
-            SettingsToggle("lyrics_glow_effect", detail: "lyrics_glow_effect_desc", isOn: $glow)
+            SettingsStepper(title: "lyrics_text_size", suffix: " pt", range: 20...44, step: 2, value: textSize)
+            SettingsStepper(title: "lyrics_line_spacing", suffix: " %", range: 100...200, step: 10, value: lineSpacing)
+            SettingsToggle("lyrics_click_change", isOn: settings.binding(BoolSetting.lyricsClick))
+            SettingsToggle("lyrics_auto_scroll", isOn: settings.binding(BoolSetting.lyricsScroll))
+            SettingsToggle("lyrics_glow_effect", detail: "lyrics_glow_effect_desc", isOn: settings.binding(BoolSetting.lyricsGlow))
         } header: {
             Text("appearance")
         }
     }
 
-    private var romanizationSection: some View {
-        Section {
-            SettingsToggle("lyrics_romanize_as_main", isOn: $romanizeAsMain)
-            SettingsToggle("lyrics_furigana", detail: "lyrics_furigana_desc", isOn: $furigana)
-        } header: {
-            Text("lyrics_romanize_title")
-        }
+    private var textSize: Binding<Int> {
+        Binding<Int>(
+            get: { Int(settings.float(FloatSetting.lyricsTextSize).rounded()) },
+            set: { (value: Int) in settings.set(FloatSetting.lyricsTextSize, to: Float(value)) }
+        )
+    }
+
+    /// Stored as a multiple of the line height (1.3), shown as a percentage.
+    private var lineSpacing: Binding<Int> {
+        Binding<Int>(
+            get: { Int((settings.float(FloatSetting.lyricsLineSpacing) * 100).rounded()) },
+            set: { (value: Int) in settings.set(FloatSetting.lyricsLineSpacing, to: Float(value) / 100) }
+        )
     }
 }
 
 // MARK: - Privacy
 
 private struct PrivacySettingsPage: View {
-    @AppStorage("settings.pauseListenHistory") private var pauseListenHistory: Bool = false
-    @AppStorage("settings.pauseSearchHistory") private var pauseSearchHistory: Bool = false
-    @AppStorage("settings.disableScreenshot") private var disableScreenshot: Bool = false
+    private let settings: AppSettings = AppSettings.shared
 
     var body: some View {
         Form {
             Section {
-                SettingsToggle("pause_listen_history", isOn: $pauseListenHistory)
+                SettingsToggle("pause_listen_history", isOn: settings.binding(BoolSetting.pauseListenHistory))
                 SettingsClearButton(
                     title: "clear_listen_history",
                     question: "clear_listen_history_confirm",
-                    action: {}
+                    action: { SettingsKt.clearListenHistory() }
                 )
             } header: {
                 Text("listen_history")
             }
             Section {
-                SettingsToggle("pause_search_history", isOn: $pauseSearchHistory)
+                SettingsToggle("pause_search_history", isOn: settings.binding(BoolSetting.pauseSearchHistory))
                 SettingsClearButton(
                     title: "clear_search_history",
                     question: "clear_search_history_confirm",
-                    action: { BrowseKt.clearRecentSearches() }
+                    action: { SearchKt.clearRecentSearches() }
                 )
             } header: {
                 Text("search_history")
-            }
-            Section {
-                SettingsToggle("disable_screenshot", detail: "disable_screenshot_desc", isOn: $disableScreenshot)
-            } header: {
-                Text("misc")
             }
         }
         .navigationTitle("privacy")
@@ -746,18 +666,11 @@ private struct PrivacySettingsPage: View {
 // MARK: - Storage
 
 private struct StorageSettingsPage: View {
-    @Environment(AppModel.self) private var app: AppModel
-    // Stand-in figures for the sample catalogue; nothing is downloaded or cached as audio yet.
-    @AppStorage("settings.sample.downloadsMB") private var sampleDownloadsMB: Int = 412
-    @AppStorage("settings.sample.songCacheMB") private var sampleSongCacheMB: Int = 268
-    @AppStorage("settings.songCacheEnabled") private var songCacheEnabled: Bool = true
-    @AppStorage("settings.maxSongCacheMB") private var maxSongCacheMB: Int = 1024
-    @AppStorage("settings.maxImageCacheMB") private var maxImageCacheMB: Int = 512
+    private let settings: AppSettings = AppSettings.shared
     @State private var imageCacheBytes: Int = StorageSettingsPage.imageCacheUsage()
 
     var body: some View {
         Form {
-            downloadsSection
             songCacheSection
             imageCacheSection
         }
@@ -765,36 +678,19 @@ private struct StorageSettingsPage: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private var downloadsSection: some View {
-        Section {
-            usageRow(megabytes(app.sampleMode ? sampleDownloadsMB : 0))
-            SettingsClearButton(
-                title: "clear_all_downloads",
-                question: "clear_downloads_dialog",
-                action: { sampleDownloadsMB = 0 }
-            )
-        } header: {
-            Text("downloaded_songs")
-        }
-    }
+    // Sizes are stored in megabytes, as on Android.
 
     private var songCacheSection: some View {
         Section {
-            SettingsToggle("enable_song_cache", detail: "enable_song_cache_desc", isOn: $songCacheEnabled)
-            Picker("max_song_cache_size", selection: $maxSongCacheMB) {
+            SettingsToggle("enable_song_cache", detail: "enable_song_cache_desc", isOn: settings.binding(BoolSetting.enableSongCache))
+            Picker("max_song_cache_size", selection: settings.binding(IntSetting.maxSongCacheSize)) {
                 Text(verbatim: "512 MB").tag(512)
                 Text(verbatim: "1 GB").tag(1024)
                 Text(verbatim: "2 GB").tag(2048)
                 Text(verbatim: "4 GB").tag(4096)
                 Text("unlimited").tag(-1)
             }
-            .disabled(!songCacheEnabled)
-            usageRow(megabytes(app.sampleMode ? sampleSongCacheMB : 0))
-            SettingsClearButton(
-                title: "clear_song_cache",
-                question: "clear_song_cache_dialog",
-                action: { sampleSongCacheMB = 0 }
-            )
+            .disabled(!settings.isOn(BoolSetting.enableSongCache))
         } header: {
             Text("song_cache")
         }
@@ -802,7 +698,7 @@ private struct StorageSettingsPage: View {
 
     private var imageCacheSection: some View {
         Section {
-            Picker("max_image_cache_size", selection: $maxImageCacheMB) {
+            Picker("max_image_cache_size", selection: settings.binding(IntSetting.maxImageCacheSize)) {
                 Text(verbatim: "128 MB").tag(128)
                 Text(verbatim: "256 MB").tag(256)
                 Text(verbatim: "512 MB").tag(512)
@@ -827,10 +723,6 @@ private struct StorageSettingsPage: View {
             .foregroundStyle(.secondary)
     }
 
-    private func megabytes(_ value: Int) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(value) * 1_000_000, countStyle: .file)
-    }
-
     /// Artwork is loaded through the shared URL cache.
     private nonisolated static func imageCacheUsage() -> Int {
         URLCache.shared.currentDiskUsage + URLCache.shared.currentMemoryUsage
@@ -840,13 +732,9 @@ private struct StorageSettingsPage: View {
 // MARK: - Last.fm
 
 private struct LastFMSettingsPage: View {
-    @AppStorage("settings.lastfm.username") private var username: String = ""
-    @AppStorage("settings.lastfm.scrobbling") private var scrobbling: Bool = true
-    @AppStorage("settings.lastfm.nowPlaying") private var nowPlaying: Bool = true
-    @AppStorage("settings.lastfm.sendLikes") private var sendLikes: Bool = false
-    @AppStorage("settings.lastfm.minDuration") private var minDuration: Int = 30
-    @AppStorage("settings.lastfm.delayPercent") private var delayPercent: Int = 50
-    @AppStorage("settings.lastfm.delayMinutes") private var delayMinutes: Int = 4
+    private let settings: AppSettings = AppSettings.shared
+    /// Kept for the visit only: the Last.fm session itself comes with its own step.
+    @State private var username: String = ""
     @State private var showLogin: Bool = false
 
     var body: some View {
@@ -884,15 +772,19 @@ private struct LastFMSettingsPage: View {
         } header: {
             Text("account")
         } footer: {
-            Text(verbatim: "Last.fm is not connected in this preview: logging in only stores the username on this device.")
+            Text(verbatim: "Last.fm is not connected yet: logging in here does not reach your account.")
         }
     }
 
     private var optionsSection: some View {
         Section {
-            SettingsToggle("enable_scrobbling", isOn: $scrobbling)
-            SettingsToggle("lastfm_now_playing", isOn: $nowPlaying)
-            SettingsToggle("last_fm_send_likes", detail: "last_fm_send_likes_description", isOn: $sendLikes)
+            SettingsToggle("enable_scrobbling", isOn: settings.binding(BoolSetting.lastfmScrobbling))
+            SettingsToggle("lastfm_now_playing", isOn: settings.binding(BoolSetting.lastfmNowPlaying))
+            SettingsToggle(
+                "last_fm_send_likes",
+                detail: "last_fm_send_likes_description",
+                isOn: settings.binding(BoolSetting.lastfmSendLikes)
+            )
         } header: {
             Text("options")
         }
@@ -906,26 +798,42 @@ private struct LastFMSettingsPage: View {
                 suffix: "",
                 range: 10...120,
                 step: 10,
-                value: $minDuration
+                value: settings.binding(IntSetting.scrobbleMinSongDuration)
             )
             SettingsStepper(
                 title: "scrobble_delay_percent",
                 suffix: "%",
                 range: 30...90,
                 step: 10,
-                value: $delayPercent
+                value: delayPercent
             )
             SettingsStepper(
                 title: "scrobble_delay_minutes",
                 suffix: "",
                 range: 1...8,
                 step: 1,
-                value: $delayMinutes
+                value: delayMinutes
             )
         } header: {
             Text("scrobbling_configuration")
         }
-        .disabled(username.isEmpty || !scrobbling)
+        .disabled(username.isEmpty || !settings.isOn(BoolSetting.lastfmScrobbling))
+    }
+
+    /// Stored as a share of the track, 0 to 1.
+    private var delayPercent: Binding<Int> {
+        Binding<Int>(
+            get: { Int((settings.float(FloatSetting.scrobbleDelayPercent) * 100).rounded()) },
+            set: { (value: Int) in settings.set(FloatSetting.scrobbleDelayPercent, to: Float(value) / 100) }
+        )
+    }
+
+    /// Stored in seconds.
+    private var delayMinutes: Binding<Int> {
+        Binding<Int>(
+            get: { settings.int(IntSetting.scrobbleDelaySeconds) / 60 },
+            set: { (value: Int) in settings.set(IntSetting.scrobbleDelaySeconds, to: value * 60) }
+        )
     }
 }
 
@@ -979,13 +887,12 @@ private struct LastFMLoginSheet: View {
 // MARK: - Listen Together
 
 private struct ListenTogetherSettingsPage: View {
-    @AppStorage("settings.listenTogether.username") private var username: String = ""
-    @AppStorage("settings.listenTogether.roomCode") private var roomCode: String = ""
-    @AppStorage("settings.listenTogether.isHost") private var isHost: Bool = false
-    @AppStorage("settings.listenTogether.serverURL") private var serverURL: String = ""
-    @AppStorage("settings.listenTogether.autoApproveJoins") private var autoApproveJoins: Bool = false
-    @AppStorage("settings.listenTogether.autoApproveSuggestions") private var autoApproveSuggestions: Bool = false
-    @AppStorage("settings.listenTogether.syncVolume") private var syncVolume: Bool = true
+    private let settings: AppSettings = AppSettings.shared
+    // Rooms are not connected until the Listen Together step, so one lasts for the visit only.
+    @State private var roomCode: String = ""
+    @State private var isHost: Bool = false
+    /// Not stored yet either: the shared client would dial whatever is typed here, half-typed or empty.
+    @State private var serverURL: String = ""
     @State private var showJoin: Bool = false
     @State private var joinCode: String = ""
 
@@ -1016,7 +923,7 @@ private struct ListenTogetherSettingsPage: View {
 
     private var usernameSection: some View {
         Section {
-            TextField("listen_together_username", text: $username)
+            TextField("listen_together_username", text: settings.binding(TextSetting.listenTogetherUsername))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .disabled(!roomCode.isEmpty)
@@ -1058,8 +965,6 @@ private struct ListenTogetherSettingsPage: View {
             }
         } header: {
             Text(roleTitle)
-        } footer: {
-            Text(verbatim: "Rooms are simulated in this preview; nobody else can join yet.")
         }
     }
 
@@ -1072,17 +977,17 @@ private struct ListenTogetherSettingsPage: View {
             SettingsToggle(
                 "listen_together_auto_approval_joins",
                 detail: "listen_together_auto_approval_joins_desc",
-                isOn: $autoApproveJoins
+                isOn: settings.binding(BoolSetting.listenTogetherAutoApproveJoins)
             )
             SettingsToggle(
                 "listen_together_auto_approval_suggestions",
                 detail: "listen_together_auto_approval_suggestions_desc",
-                isOn: $autoApproveSuggestions
+                isOn: settings.binding(BoolSetting.listenTogetherAutoApproveSuggestions)
             )
             SettingsToggle(
                 "listen_together_sync_volume",
                 detail: "listen_together_sync_volume_desc",
-                isOn: $syncVolume
+                isOn: settings.binding(BoolSetting.listenTogetherSyncVolume)
             )
         } header: {
             Text("settings")
@@ -1097,7 +1002,7 @@ private struct ListenTogetherSettingsPage: View {
     }
 
     private var trimmedName: String {
-        username.trimmingCharacters(in: .whitespacesAndNewlines)
+        settings.text(TextSetting.listenTogetherUsername).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func join() {

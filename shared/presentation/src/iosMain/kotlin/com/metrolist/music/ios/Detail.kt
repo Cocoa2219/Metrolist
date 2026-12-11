@@ -1,0 +1,341 @@
+package com.metrolist.music.ios
+
+import co.touchlab.kermit.Logger
+import com.metrolist.innertube.YouTube
+import com.metrolist.innertube.models.SongItem
+import com.metrolist.innertube.pages.ArtistPage
+import com.metrolist.music.constants.SongSortType
+import com.metrolist.music.core.PlatformContext
+import com.metrolist.music.core.localizedString
+import com.metrolist.music.db.entities.Album
+import com.metrolist.music.db.entities.Artist
+import com.metrolist.music.db.entities.Song
+import com.metrolist.music.playback.SampleMode
+import com.metrolist.music.viewmodels.AlbumStateHolder
+import com.metrolist.music.viewmodels.ArtistItemsStateHolder
+import com.metrolist.music.viewmodels.ArtistStateHolder
+import com.metrolist.music.viewmodels.AutoPlaylistStateHolder
+import com.metrolist.music.viewmodels.LocalPlaylistStateHolder
+import com.metrolist.music.viewmodels.OnlinePlaylistStateHolder
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+// The album, artist and playlist pages.
+
+data class DetailState(
+    val detail: Detail? = null,
+    val isLoading: Boolean = true,
+    /** With no [detail] the page could not be loaded; with one, it is shown from the library and could not be refreshed. */
+    val error: String? = null,
+    /** Albums and playlists: saved to the library. Artists: subscribed. */
+    val inLibrary: Boolean = false,
+    val isLiked: Boolean = false,
+    val isLoadingMore: Boolean = false,
+)
+
+abstract class DetailModel : ScreenModel() {
+    protected val mutableState = MutableStateFlow(DetailState())
+    val state: StateFlow<DetailState> = mutableState.asStateFlow()
+
+    /** Returns when the page can be shown; throws when it could not be loaded. */
+    @Throws(Throwable::class)
+    suspend fun awaitLoaded() {
+        val loaded = state.first { !it.isLoading }
+        if (loaded.detail == null) throw IllegalStateException(loaded.error ?: loadFailureText())
+    }
+
+    /** Asks for the next page of tracks; nothing happens when there is none or one is on its way. */
+    open fun loadMore() {}
+
+    /** Saves the page to the library or takes it out; an artist is subscribed to or unsubscribed from. */
+    open fun toggleLibrary() {
+        state.value.detail?.let { toggleLike(it.asItem()) }
+    }
+
+    /** [sample] answers with SampleMode on; [live] creates the shared holder and starts observing it. */
+    protected fun failed() = DetailState(isLoading = false, error = localizedString("error_unknown"))
+
+    protected fun start(sample: () -> Detail, live: () -> Unit) {
+        if (SampleMode.isEnabled) {
+            scope.launch {
+                // A short pause so that the loading state can be seen.
+                delay(200)
+                mutableState.value = runCatching(sample).fold({ DetailState(it, isLoading = false) }, { failed() })
+            }
+        } else {
+            runCatching(live).onFailure {
+                Logger.e(it, "DetailModel") { "The page could not be created" }
+                mutableState.value = failed()
+            }
+        }
+    }
+}
+
+class AlbumModel(browseId: String) : DetailModel() {
+    init {
+        start({ SampleData.album(browseId) }) {
+            val holder = AlbumStateHolder(scope, SharedDependencies.database, browseId)
+            scope.launch {
+                combine(holder.albumWithSongs, holder.otherVersions, holder.error) { stored, otherVersions, error ->
+                    val album = stored?.album
+                    DetailState(
+                        detail = stored?.let {
+                            val artist = it.artists.firstOrNull()
+                            val artists = it.artists.joinToString { each -> each.name }.ifEmpty { null }
+                            Detail(
+                                title = it.album.title,
+                                subtitle = artists,
+                                thumbnail = it.album.thumbnailUrl,
+                                tracks = it.songs.map(Song::toItem),
+                                shelves = listOf(Shelf(localizedString("other_versions"), otherVersions.toItems()))
+                                    .filter { shelf -> shelf.items.isNotEmpty() },
+                                id = browseId,
+                                kind = ItemKind.ALBUM,
+                                artist = artists,
+                                artistId = artist?.id,
+                                year = it.album.year,
+                                isExplicit = it.album.explicit,
+                            )
+                        },
+                        isLoading = stored == null && error == null,
+                        error = error?.let { loadFailureText() },
+                        inLibrary = album?.bookmarkedAt != null,
+                        isLiked = album?.likedDate != null,
+                    )
+                }.collect { mutableState.value = it }
+            }
+        }
+    }
+}
+
+class ArtistModel(browseId: String) : DetailModel() {
+    private var live: ArtistStateHolder? = null
+
+    init {
+        start({ SampleData.artist(browseId) }) {
+            val holder =
+                ArtistStateHolder(
+                    scope, PlatformContext.INSTANCE, SharedDependencies.database, SharedDependencies.syncUtils, browseId,
+                    isPodcastChannel = false,
+                )
+            live = holder
+            val library =
+                combine(holder.libraryArtist, holder.librarySongs, holder.libraryAlbums) { artist, songs, albums ->
+                    Triple(artist, songs, albums)
+                }
+            scope.launch {
+                combine(
+                    holder.artistPage, library, holder.isChannelSubscribed, holder.error, settingsSnapshots(),
+                ) { page, (artist, songs, albums), isSubscribed, error, settings ->
+                    DetailState(
+                        detail = if (page == null && artist == null) null else artistDetail(browseId, page, artist, songs, albums, settings),
+                        isLoading = page == null && error == null,
+                        error = error?.let { loadFailureText() },
+                        inLibrary = isSubscribed,
+                    )
+                }.collect { mutableState.value = it }
+            }
+        }
+    }
+
+    // The holder also knows what the account says about the subscription, which the library may not have yet.
+    override fun toggleLibrary() {
+        live?.toggleChannelSubscription() ?: super.toggleLibrary()
+    }
+}
+
+/** The online [page], or with none (offline, never opened) what the library knows of the artist. */
+private fun artistDetail(
+    id: String,
+    page: ArtistPage?,
+    artist: Artist?,
+    librarySongs: List<Song>,
+    libraryAlbums: List<Album>,
+    settings: SettingsSnapshot,
+): Detail {
+    val sections = page?.sections.orEmpty().map { section ->
+        val items = section.items.toItems()
+        Shelf(section.title, items, items.shelfStyle(), section.moreEndpoint?.let { "${it.browseId}:${it.params.orEmpty()}" })
+    }
+    // The first all-songs section is the artist's top songs; the page shows it as a track list.
+    val topSongs = sections.firstOrNull { it.style == ShelfStyle.SONGS }
+    val songs = librarySongs.map(Song::toItem)
+    val fromLibrary = localizedString("from_your_library")
+    val library =
+        listOf(
+            Shelf(fromLibrary, if (page == null) emptyList() else songs, ShelfStyle.SONGS),
+            Shelf("$fromLibrary · ${localizedString("albums")}", libraryAlbums.map(Album::toItem)),
+        ).filter { it.items.isNotEmpty() }
+    return Detail(
+        title = page?.artist?.title ?: artist?.artist?.name.orEmpty(),
+        subtitle =
+            listOfNotNull(
+                page?.subscriberCountText.takeIf { settings.isOn(BoolSetting.SHOW_ARTIST_SUBSCRIBER_COUNT) },
+                page?.monthlyListenerCount.takeIf { settings.isOn(BoolSetting.SHOW_MONTHLY_LISTENERS) },
+            ).joinToString(" · ").ifEmpty { null },
+        thumbnail = page?.artist?.thumbnail ?: artist?.artist?.thumbnailUrl,
+        tracks = if (page == null) songs else topSongs?.items.orEmpty(),
+        // The library shelves come last: the page takes its "latest release" from the first album it finds.
+        shelves = sections.filter { it !== topSongs } + library,
+        id = id,
+        kind = ItemKind.ARTIST,
+        about = page?.description.takeIf { settings.isOn(BoolSetting.SHOW_ARTIST_DESCRIPTION) },
+        tracksMoreEndpoint = topSongs?.moreEndpoint,
+    )
+}
+
+/** A YouTube playlist, a playlist of the library by its database id, or the liked or downloaded songs. */
+class PlaylistModel(private val playlistId: String) : DetailModel() {
+    private var online: OnlinePlaylistStateHolder? = null
+
+    init {
+        start({ SampleData.playlist(playlistId) }) {
+            if (playlistId == LIKED_SONGS_ID || playlistId == DOWNLOADED_SONGS_ID) {
+                observeAuto()
+            } else {
+                scope.launch {
+                    try {
+                        // Database ids and YouTube ids do not overlap: a row with this id is a library playlist.
+                        if (SharedDependencies.database.playlist(playlistId).first() != null) observeLocal() else observeOnline()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        Logger.e(e, "PlaylistModel") { "The playlist could not be created" }
+                        mutableState.value = failed()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun observeAuto() {
+        val holder =
+            AutoPlaylistStateHolder(scope, PlatformContext.INSTANCE, SharedDependencies.database, SharedDependencies.syncUtils, playlistId)
+        scope.launch {
+            holder.likedSongs.settled().collect { songs ->
+                mutableState.value = DetailState(libraryDetail(autoPlaylistTitle(playlistId), null, songs), isLoading = false)
+            }
+        }
+    }
+
+    private fun observeLocal() {
+        val holder = LocalPlaylistStateHolder(scope, PlatformContext.INSTANCE, SharedDependencies.database, playlistId)
+        scope.launch {
+            combine(holder.playlist, holder.playlistSongs.settled()) { playlist, songs ->
+                DetailState(
+                    detail = playlist?.let {
+                        libraryDetail(it.title, it.thumbnails.firstOrNull(), songs.map { each -> each.song })
+                            .copy(isEditable = it.playlist.isEditable)
+                    },
+                    isLoading = playlist == null,
+                    inLibrary = playlist?.playlist?.bookmarkedAt != null,
+                )
+            }.collect { mutableState.value = it }
+        }
+    }
+
+    private fun libraryDetail(title: String, thumbnail: String?, songs: List<Song>) =
+        Detail(title, null, thumbnail, songs.map(Song::toItem), emptyList(), playlistId, ItemKind.PLAYLIST)
+
+    private fun observeOnline() {
+        val holder = OnlinePlaylistStateHolder(scope, PlatformContext.INSTANCE, SharedDependencies.database, playlistId)
+        online = holder
+        val progress = combine(holder.isLoading, holder.isLoadingMore, holder.error) { isLoading, isLoadingMore, error ->
+            Triple(isLoading, isLoadingMore, error)
+        }
+        scope.launch {
+            combine(holder.playlist, holder.playlistSongs, progress, holder.dbPlaylist) { playlist, songs, (isLoading, isLoadingMore, error), saved ->
+                DetailState(
+                    detail = playlist?.let {
+                        val item = it.toItem()
+                        Detail(
+                            title = item.title,
+                            subtitle = item.subtitle,
+                            thumbnail = item.thumbnail,
+                            tracks = songs.toItems(),
+                            shelves = emptyList(),
+                            id = playlistId,
+                            kind = ItemKind.PLAYLIST,
+                            artist = it.author?.name,
+                            about = it.description,
+                        )
+                    },
+                    isLoading = isLoading,
+                    error = error?.let { loadFailureText() },
+                    inLibrary = saved?.playlist?.bookmarkedAt != null,
+                    isLoadingMore = isLoadingMore,
+                )
+            }.collect { mutableState.value = it }
+        }
+    }
+
+    // The holder also fetches the remaining pages on its own; this takes over when that stopped on a failure.
+    override fun loadMore() {
+        online?.loadMoreSongs()
+    }
+}
+
+/** An artist section's "see all": [endpoint] is a [Shelf.moreEndpoint]. */
+class ArtistItemsModel(endpoint: String) : ScreenModel() {
+    private val holder =
+        ArtistItemsStateHolder(scope, PlatformContext.INSTANCE, endpoint.substringBefore(':'), endpoint.substringAfter(':', "").ifEmpty { null })
+
+    private val _items = MutableStateFlow<List<Item>>(emptyList())
+
+    /** Empty until the first page is in, and for good when it cannot be loaded. */
+    val items: StateFlow<List<Item>> = _items.asStateFlow()
+
+    init {
+        scope.launch { holder.itemsPage.collect { page -> _items.value = page?.items.orEmpty().toItems() } }
+    }
+
+    fun loadMore() = holder.loadMore()
+}
+
+/** The songs an item stands for: itself, all of an album's or playlist's tracks, or an artist's top songs. */
+@Throws(Throwable::class)
+suspend fun tracksOf(item: Item): List<Item> =
+    when {
+        item.kind == ItemKind.SONG -> listOf(item)
+        item.kind == ItemKind.OTHER -> emptyList()
+        sampleMode ->
+            sample {
+                when (item.kind) {
+                    ItemKind.ALBUM -> album(item.id)
+                    ItemKind.PLAYLIST -> playlist(item.id)
+                    else -> artist(item.id)
+                }.tracks
+            }
+        item.kind == ItemKind.ALBUM -> YouTube.album(item.id).getOrThrow().songs.toItems()
+        item.kind == ItemKind.PLAYLIST -> libraryPlaylistSongs(item.id)?.map(Song::toItem) ?: run {
+            val page = YouTube.playlist(item.id).getOrThrow()
+            val songs = page.songs.toMutableList()
+            var continuation = page.songsContinuation
+            while (continuation != null) {
+                // A page that fails ends the list: the songs so far are still worth playing.
+                val next = YouTube.playlistContinuation(continuation).getOrNull() ?: break
+                songs += next.songs
+                continuation = next.continuation
+            }
+            songs.distinctBy(SongItem::id).toItems()
+        }
+        else ->
+            YouTube.artist(item.id).getOrThrow().sections.map { it.items.toItems() }
+                .firstOrNull { it.shelfStyle() == ShelfStyle.SONGS }.orEmpty()
+    }
+
+/** The songs of the liked or downloaded songs or of a library playlist; null when [id] is none of these. */
+private suspend fun libraryPlaylistSongs(id: String): List<Song>? {
+    val database = SharedDependencies.database
+    return when (id) {
+        LIKED_SONGS_ID -> database.likedSongs(SongSortType.CREATE_DATE, true).first()
+        DOWNLOADED_SONGS_ID -> database.downloadedSongs(SongSortType.CREATE_DATE, true).first()
+        else -> database.playlist(id).first()?.let { database.playlistSongs(id).first().map { each -> each.song } }
+    }
+}

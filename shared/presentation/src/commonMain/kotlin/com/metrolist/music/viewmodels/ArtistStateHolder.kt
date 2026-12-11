@@ -59,6 +59,9 @@ class ArtistStateHolder(
 ) {
     val artistPage = MutableStateFlow<ArtistPage?>(null)
 
+    /** The failure of the last fetch; a cached page, if any, is still shown. */
+    val error = MutableStateFlow<Throwable?>(null)
+
     // Track API subscription state separately
     private val _apiSubscribed = MutableStateFlow<Boolean?>(null)
 
@@ -139,6 +142,7 @@ class ArtistStateHolder(
             val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
             YouTube.artist(artistId)
                 .onSuccess { page ->
+                    error.value = null
                     // Collect all items from all sections and resolve artist IDs once
                     val allItems = page.sections.flatMap { it.items }
                     val resolvedIdMap = if (allItems.isNotEmpty()) {
@@ -248,6 +252,7 @@ class ArtistStateHolder(
                     // Store API subscription state
                     _apiSubscribed.value = resolvedPage.isSubscribed
                 }.onFailure {
+                    error.value = it
                     reportException(it)
                 }
         }

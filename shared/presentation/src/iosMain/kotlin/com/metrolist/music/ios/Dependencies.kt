@@ -55,6 +55,8 @@ private val iosModule =
 object SharedDependencies : KoinComponent {
     val database: MusicDatabase by inject()
     val syncUtils: SyncUtils by inject()
+    internal val lyricsHelper: LyricsHelper by inject()
+    val networkConnectivity: NetworkConnectivityObserver by inject()
     val connectPlayback: ConnectPlayback by inject()
     val listenTogetherManager: ListenTogetherManager by inject()
     val audioRecorder: AudioRecorder by inject()
@@ -68,6 +70,7 @@ fun doInitKoin() {
     val koin = startKoin { modules(iosModule) }.koin
     runCatching { IosPlayer.attach(koin.get(), koin.get()) }
         .onFailure { Logger.e(it, "Dependencies") { "The library could not be opened" } }
+    IosPlayerController.onLikeChanged = { SharedDependencies.syncUtils.likeSong(it) }
     // Neither feature has run on a device yet; a failure here must not take the launch down with it.
     runCatching {
         SharedDependencies.connectPlayback.attach(IosPlayerController)

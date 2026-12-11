@@ -4,6 +4,8 @@ import UIKit
 
 /// The playlist id of the liked songs (mirrors LIKED_SONGS_ID in Browse.kt); it has no artwork of its own.
 let likedSongsID: String = "liked"
+/// The playlist id of the downloaded songs (mirrors DOWNLOADED_SONGS_ID in Library.kt).
+let downloadedSongsID: String = "downloaded"
 
 enum AppTab: Hashable {
     case home
@@ -109,8 +111,9 @@ enum Route: Hashable {
     case album(String)
     case artist(String)
     case playlist(String)
-    /// A plain "see all" list of items that are already loaded.
-    case items(title: String, items: [Item])
+    /// A "see all" list: the items already loaded, replaced by the full list behind `more` (a
+    /// `Shelf.moreEndpoint`) when there is one.
+    case items(title: String, items: [Item], more: String? = nil)
     case library(LibraryKind)
     case category(id: String, title: String)
 
@@ -140,6 +143,101 @@ enum NowPlayingPanel: Hashable {
     case queue
 }
 
+/// The settings, stored in the shared preferences under the keys Android uses and kept current for SwiftUI.
+@MainActor
+@Observable
+final class AppSettings {
+    static let shared: AppSettings = AppSettings()
+
+    private var snapshot: SettingsSnapshot = SettingsKt.currentSettings()
+
+    /// Follows changes made outside the settings pages; returns only when cancelled.
+    func observe() async {
+        for await next in SettingsKt.settingsSnapshots() {
+            snapshot = next
+        }
+    }
+
+    func isOn(_ setting: BoolSetting) -> Bool {
+        snapshot.isOn(setting: setting)
+    }
+
+    func text(_ setting: TextSetting) -> String {
+        snapshot.text(setting: setting)
+    }
+
+    func int(_ setting: IntSetting) -> Int {
+        Int(snapshot.number(setting: setting))
+    }
+
+    func float(_ setting: FloatSetting) -> Float {
+        snapshot.decimal(setting: setting)
+    }
+
+    // A setter has taken effect in Kotlin when it returns, so the new snapshot is read straight back.
+
+    func set(_ setting: BoolSetting, to value: Bool) {
+        SettingsKt.setBool(setting: setting, value: value)
+        snapshot = SettingsKt.currentSettings()
+    }
+
+    func set(_ setting: TextSetting, to value: String) {
+        SettingsKt.setText(setting: setting, value: value)
+        snapshot = SettingsKt.currentSettings()
+    }
+
+    func set(_ setting: IntSetting, to value: Int) {
+        SettingsKt.setInt(setting: setting, value: Int32(value))
+        snapshot = SettingsKt.currentSettings()
+    }
+
+    func set(_ setting: FloatSetting, to value: Float) {
+        SettingsKt.setFloat(setting: setting, value: value)
+        snapshot = SettingsKt.currentSettings()
+    }
+
+    func binding(_ setting: BoolSetting) -> Binding<Bool> {
+        Binding<Bool>(
+            get: { self.isOn(setting) },
+            set: { (value: Bool) in self.set(setting, to: value) }
+        )
+    }
+
+    func binding(_ setting: TextSetting) -> Binding<String> {
+        Binding<String>(
+            get: { self.text(setting) },
+            set: { (value: String) in self.set(setting, to: value) }
+        )
+    }
+
+    func binding(_ setting: IntSetting) -> Binding<Int> {
+        Binding<Int>(
+            get: { self.int(setting) },
+            set: { (value: Int) in self.set(setting, to: value) }
+        )
+    }
+
+    /// The dark theme setting holds Android's DarkMode names: ON, OFF or AUTO.
+    var colorScheme: ColorScheme? {
+        let mode: String = text(TextSetting.darkMode)
+        if mode == "ON" {
+            return ColorScheme.dark
+        }
+        if mode == "OFF" {
+            return ColorScheme.light
+        }
+        return nil
+    }
+
+    /// The narrowest a card of an adaptive grid may get; the setting holds Android's GridItemSize names, BIG or SMALL.
+    func gridMinimum(regular: Bool) -> CGFloat {
+        if text(TextSetting.gridItemSize) == "SMALL" {
+            return regular ? 120 : 104
+        }
+        return regular ? 170 : 150
+    }
+}
+
 /// App-wide UI state: the account, the sample-data switch, navigation and the sheets owned by the root.
 @MainActor
 @Observable
@@ -147,13 +245,16 @@ final class AppModel {
     var account: String?
     private(set) var sampleMode: Bool = BrowseKt.isSampleMode()
 
-    var selectedTab: AppTab = .home
+    /// Starts on the tab the settings name (Android's NavigationTab names).
+    var selectedTab: AppTab = AppModel.defaultTab()
     /// One navigation path per tab.
     var paths: [AppTab: [Route]] = [:]
     /// Whether the iPad shell (sidebar or top tab bar) is up rather than the Phone tab bar.
     private(set) var padLayout: Bool = UIDevice.current.userInterfaceIdiom == .pad
     /// The library playlists listed in the sidebar.
     private(set) var sidebarPlaylists: [SidebarPlaylist] = []
+    /// A playlist to select as a sidebar tab once the library lists it (one that was just created).
+    var playlistToSelect: String?
 
     var showNowPlaying: Bool = false
     /// Where the mini player's artwork is on screen (global), for the cover's flight to Now Playing.
@@ -164,6 +265,17 @@ final class AppModel {
     var showAccount: Bool = false
     /// Set to offer the "add to playlist" sheet for an item.
     var playlistPickerItem: Item?
+
+    private static func defaultTab() -> AppTab {
+        let name: String = AppSettings.shared.text(TextSetting.defaultOpenTab)
+        if name == "SEARCH" {
+            return AppTab.search
+        }
+        if name == "LIBRARY" {
+            return AppTab.library
+        }
+        return AppTab.home
+    }
 
     /// Changes whenever loaded content is stale (other account, other data source); use it as a view id.
     var reloadKey: String {
@@ -195,17 +307,23 @@ final class AppModel {
         selectedTab = AppTab.library
     }
 
-    func reloadPlaylists() async {
-        guard let items: [Item] = try? await BrowseKt.libraryItems(kind: LibraryKind.playlists) else { return }
-        let fresh: [SidebarPlaylist] = items.map { (item: Item) -> SidebarPlaylist in
-            SidebarPlaylist(id: item.id, title: item.title)
-        }
-        if fresh != sidebarPlaylists {
-            sidebarPlaylists = fresh
-        }
-        // The tab of a playlist that no longer exists is gone with it.
-        if case .playlist(let id) = selectedTab, !fresh.contains(where: { (playlist: SidebarPlaylist) -> Bool in playlist.id == id }) {
-            selectedTab = padLayout ? AppTab.allPlaylists : AppTab.library
+    /// Keeps the sidebar playlists in step with the library; returns only when cancelled.
+    func observePlaylists() async {
+        for await items in LibraryKt.libraryItems(kind: LibraryKind.playlists) {
+            let fresh: [SidebarPlaylist] = items.map { (item: Item) -> SidebarPlaylist in
+                SidebarPlaylist(id: item.id, title: item.title)
+            }
+            if fresh != sidebarPlaylists {
+                sidebarPlaylists = fresh
+            }
+            if let wanted: String = playlistToSelect, fresh.contains(where: { (playlist: SidebarPlaylist) -> Bool in playlist.id == wanted }) {
+                playlistToSelect = nil
+                selectedTab = AppTab.playlist(wanted)
+            }
+            // The tab of a playlist that no longer exists is gone with it.
+            if case .playlist(let id) = selectedTab, !fresh.contains(where: { (playlist: SidebarPlaylist) -> Bool in playlist.id == id }) {
+                selectedTab = padLayout ? AppTab.allPlaylists : AppTab.library
+            }
         }
     }
 
@@ -247,6 +365,8 @@ final class PlayerModel {
     private(set) var repeatMode: RepeatMode = RepeatMode.off
     private(set) var autoplay: Bool = true
     private(set) var favouriteIds: Set<String> = []
+    /// What the library has liked, saved or subscribed to; `favouriteIds` stands in for it in sample mode.
+    private(set) var likedIds: Set<String> = []
     private(set) var hasTrack: Bool = false
     /// Whether a skip forward / back has a track to go to.
     private(set) var hasNext: Bool = false
@@ -260,6 +380,11 @@ final class PlayerModel {
         Task { [weak self] in
             for await state in IosPlayer.shared.state {
                 self?.apply(state)
+            }
+        }
+        Task { [weak self] in
+            for await ids in LibraryActionsKt.likedIds() {
+                self?.likedIds = Set<String>(ids)
             }
         }
     }
@@ -329,11 +454,12 @@ final class PlayerModel {
     }
 
     func isFavourite(_ id: String) -> Bool {
-        favouriteIds.contains(id)
+        BrowseKt.isSampleMode() ? favouriteIds.contains(id) : likedIds.contains(id)
     }
 
-    func toggleFavourite(_ id: String) {
-        IosPlayer.shared.toggleFavourite(id: id)
+    /// Likes a song, saves an album or playlist, subscribes to an artist, or undoes that.
+    func toggleFavourite(_ item: Item) {
+        LibraryActionsKt.toggleLike(item: item)
     }
 
     func togglePlayPause() {
@@ -433,21 +559,21 @@ enum ItemActions {
     /// Plays whatever the item stands for: the song, or the songs of an album, playlist or artist.
     static func playAll(of item: Item, shuffled: Bool) {
         Task {
-            let songs: [Item] = (try? await BrowseKt.tracksOf(item: item)) ?? []
+            let songs: [Item] = (try? await DetailKt.tracksOf(item: item)) ?? []
             play(songs, shuffled: shuffled)
         }
     }
 
     static func playNext(_ item: Item) {
         Task {
-            let songs: [Item] = (try? await BrowseKt.tracksOf(item: item)) ?? []
+            let songs: [Item] = (try? await DetailKt.tracksOf(item: item)) ?? []
             PlaybackKt.playItemsNext(items: songs)
         }
     }
 
     static func addToQueue(_ item: Item) {
         Task {
-            let songs: [Item] = (try? await BrowseKt.tracksOf(item: item)) ?? []
+            let songs: [Item] = (try? await DetailKt.tracksOf(item: item)) ?? []
             PlaybackKt.addItemsToQueue(items: songs)
         }
     }

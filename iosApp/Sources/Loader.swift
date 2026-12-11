@@ -1,3 +1,4 @@
+import Shared
 import SwiftUI
 
 /// Runs `load` once, showing progress, then the content or a retryable error.
@@ -38,5 +39,30 @@ struct Loader<Value, Content: View>: View {
         } catch {
             failure = error.localizedDescription
         }
+    }
+}
+
+/// Holds a Kotlin screen model in `@State` and closes it when the view's state goes away. The model
+/// is made on first use: SwiftUI evaluates a `@State` default each time the view is initialised and
+/// keeps only the first box, so the others must cost nothing.
+final class ScreenBox<Model: ScreenModel> {
+    private let make: () -> Model
+    private var made: Model?
+
+    init(_ make: @escaping () -> Model) {
+        self.make = make
+    }
+
+    var model: Model {
+        if let made {
+            return made
+        }
+        let model: Model = make()
+        made = model
+        return model
+    }
+
+    deinit {
+        made?.close()
     }
 }

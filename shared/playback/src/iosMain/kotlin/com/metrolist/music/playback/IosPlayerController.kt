@@ -1,13 +1,16 @@
 package com.metrolist.music.playback
 
 import co.touchlab.kermit.Logger
+import com.metrolist.innertube.YouTube
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.FormatEntity
 import com.metrolist.music.db.entities.LyricsEntity
 import com.metrolist.music.db.entities.Song
+import com.metrolist.music.db.entities.SongEntity
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.Queue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -22,13 +25,13 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 
 /**
  * [IosPlayer] as the shared [PlayerController]. Call it on the main thread, like the player.
  *
- * ponytail: iOS has no user queue, cast, pitch or network-wait state, so those members are constant;
- * [toggleLibrary] does nothing and [toggleLike] uses the player's own favourites until the library
- * actions are wired.
+ * ponytail: iOS has no user queue, cast, pitch or network-wait state, so those members are constant.
+ * With [SampleMode] on, [toggleLike] uses the player's own favourites and [toggleLibrary] does nothing.
  */
 object IosPlayerController : PlayerController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -211,11 +214,50 @@ object IosPlayerController : PlayerController {
         player.queueTitle.value = title
     }
 
+    /** Tells YouTube Music about a like or unlike; the application sets it, and it decides whether there is an account to tell. */
+    var onLikeChanged: ((SongEntity) -> Unit)? = null
+
     override fun toggleLike() {
-        current.current?.let { player.toggleFavourite(it.id) }
+        val track = current.current ?: return
+        if (SampleMode.isEnabled) player.toggleFavourite(track.id) else toggleLike(track.toMediaMetadata())
     }
 
-    override fun toggleLibrary() = Unit
+    override fun toggleLibrary() {
+        if (!SampleMode.isEnabled) current.current?.let { toggleLibrary(it.toMediaMetadata()) }
+    }
+
+    /** Likes or unlikes [song] in the library, as MusicService.toggleLike does; a song the library does not have is stored first. */
+    fun toggleLike(song: MediaMetadata) =
+        editSong(song) { entity ->
+            // ponytail: an episode is saved for later instead of liked; that comes with the podcasts.
+            if (entity.isEpisode) return@editSong
+            val toggled = entity.toggleLike(syncToYouTube = false)
+            update(toggled)
+            onLikeChanged?.invoke(toggled)
+        }
+
+    /** Adds [song] to the library or takes it out, as MusicService.toggleLibrary does. */
+    fun toggleLibrary(song: MediaMetadata) =
+        editSong(song) { entity ->
+            (if (entity.inLibrary != null) entity.libraryRemoveToken else entity.libraryAddToken)
+                ?.let { YouTube.feedback(listOf(it)) }
+            update(entity.toggleLibrary())
+        }
+
+    private fun editSong(song: MediaMetadata, edit: suspend MusicDatabase.(SongEntity) -> Unit) {
+        val database = player.database.value ?: return
+        scope.launch {
+            // Nothing handles an exception of this scope.
+            try {
+                database.insert(song)
+                database.songEntity(song.id)?.let { database.edit(it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Logger.w("Could not change ${song.id} in the library", e, "IosPlayerController")
+            }
+        }
+    }
 
     override fun refreshSongMetadata(song: Song) = player.refreshMetadata(song.toMediaMetadata())
 

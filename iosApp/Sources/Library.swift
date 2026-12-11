@@ -47,12 +47,15 @@ struct LibraryView: View {
             }
             .padding(.bottom, Theme.Spacing.section)
         }
+        // The flow keeps the page current; a pull syncs the library with the account, if there is one.
         .reloadable {
-            await load()
+            try? await LibraryActionsKt.syncNow()
         }
-        // Runs on every appearance, so that changes made on pushed pages show up on return.
         .task {
-            await load()
+            for await overview in LibraryKt.libraryOverview() {
+                pinned = overview.pinned
+                recent = overview.recentlyAdded
+            }
         }
         .rootTitle(Text("filter_library"))
         .toolbar {
@@ -208,19 +211,7 @@ struct LibraryView: View {
     }
 
     private func playlistCreated(_ created: Item) {
-        Task {
-            await load()
-            await app.reloadPlaylists()
-        }
         app.open(Route.playlist(created.id))
-    }
-
-    private func load() async {
-        let overview: LibraryOverview? = try? await BrowseKt.libraryOverview()
-        if let overview {
-            pinned = overview.pinned
-            recent = overview.recentlyAdded
-        }
     }
 }
 
@@ -379,7 +370,7 @@ struct LibrarySection {
     let items: [Item]
 }
 
-/// One library category: playlists, artists, albums, liked songs, downloads or history.
+/// One library category: playlists, artists, albums, songs, downloads or history.
 /// Also the root of the sidebar-only tabs on iPad.
 struct LibraryListView: View {
     let kind: LibraryKind
@@ -548,8 +539,9 @@ struct LibraryListView: View {
 
     var body: some View {
         content
+            // The flow keeps the list current; a pull asks the account, if there is one, for what it lists.
             .reloadable {
-                await load()
+                LibraryActionsKt.syncLibrary(kind: kind)
             }
             .modifier(LibraryListTitleMode(isRoot: isRoot, title: Text(verbatim: LibraryListView.title(kind))))
             .searchable(text: $query, prompt: Text("search"))
@@ -558,9 +550,8 @@ struct LibraryListView: View {
                     toolbarButtons
                 }
             }
-            // Liked songs follow the favourites; every kind reloads when the page comes back.
-            .task(id: isLikedSongs ? player.favouriteIds : Set<String>()) {
-                await load()
+            .task {
+                await observe()
             }
             .sheet(isPresented: $showNewPlaylist) {
                 LibraryNewPlaylistSheet(onCreated: { (created: Item) in
@@ -836,16 +827,16 @@ struct LibraryListView: View {
         return String(head)
     }
 
-    private func load() async {
-        let fresh: [Item]? = try? await BrowseKt.libraryItems(kind: kind)
-        if let fresh {
+    /// Follows the library for as long as the page is on screen.
+    private func observe() async {
+        for await fresh in LibraryKt.libraryItems(kind: kind) {
             items = fresh
-            if isLikedSongs {
-                // The fresh list already leaves out what was unliked.
+            if isLikedSongs && app.sampleMode {
+                // The sample's songs are its liked songs: the fresh list already leaves out what was unliked.
                 removed = []
             }
+            loaded = true
         }
-        loaded = true
     }
 
     // MARK: Actions
@@ -853,16 +844,22 @@ struct LibraryListView: View {
     private func remove(_ offsets: IndexSet, from group: [Item]) {
         for offset in offsets where offset < group.count {
             let item: Item = group[offset]
-            if isLikedSongs && player.isFavourite(item.id) {
-                player.toggleFavourite(item.id)
+            if app.sampleMode && isLikedSongs && player.isFavourite(item.id) {
+                player.toggleFavourite(item)
             }
-            removed.insert(item.id)
+            // What the library can take out for good leaves the list with its next answer.
+            if !LibraryActionsKt.removeFromLibrary(kind: kind, item: item) {
+                removed.insert(item.id)
+            }
         }
     }
 
     private func clearAll() {
+        let cleared: Bool = LibraryActionsKt.clearLibrary(kind: kind)
         withAnimation {
-            removed.formUnion(items.map { (item: Item) -> String in item.id })
+            if !cleared {
+                removed.formUnion(items.map { (item: Item) -> String in item.id })
+            }
             editMode = EditMode.inactive
         }
     }
@@ -875,10 +872,6 @@ struct LibraryListView: View {
     }
 
     private func playlistCreated(_ created: Item) {
-        Task {
-            await load()
-            await app.reloadPlaylists()
-        }
         app.open(Route.playlist(created.id))
     }
 }
@@ -906,7 +899,7 @@ struct LibraryGrid: View {
     var body: some View {
         LazyVGrid(
             columns: [GridItem(
-                .adaptive(minimum: regular ? 170 : 150, maximum: 240),
+                .adaptive(minimum: AppSettings.shared.gridMinimum(regular: regular), maximum: 240),
                 spacing: regular ? Theme.Spacing.cardGap : Theme.Spacing.gridGap,
                 alignment: .top
             )],
@@ -1010,7 +1003,7 @@ struct LibraryNewPlaylistSheet: View {
                     .padding(.horizontal, Theme.Spacing.listMargin)
                     .padding(.top, 14)
                 if unavailable {
-                    Text(verbatim: "Playlists can only be created with sample data for now.")
+                    Text("error_unknown")
                         .font(Theme.Fonts.footnote)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -1106,7 +1099,7 @@ struct LibraryNewPlaylistSheet: View {
         saving = true
         let title: String = name
         Task {
-            let created: Item? = try? await BrowseKt.createPlaylist(name: title)
+            let created: Item? = try? await LibraryActionsKt.createPlaylist(name: title)
             saving = false
             if let created {
                 dismiss()

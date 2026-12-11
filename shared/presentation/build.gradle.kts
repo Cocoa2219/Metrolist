@@ -2,6 +2,7 @@ plugins {
     id("org.jetbrains.kotlin.multiplatform")
     id("com.android.kotlin.multiplatform.library")
     alias(libs.plugins.skie)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 kotlin {

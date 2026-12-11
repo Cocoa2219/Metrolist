@@ -163,6 +163,11 @@ struct NowPlayingView: View {
     /// The presenter's namespace: the cover flies in from the mini player's artwork and back.
     var heroSpace: Namespace.ID? = nil
 
+    /// As on Android: only while something plays.
+    private var keepsScreenOn: Bool {
+        player.isPlaying && AppSettings.shared.isOn(BoolSetting.keepScreenOn)
+    }
+
     var body: some View {
         @Bindable var session: NowPlayingSession = NowPlayingSession.shared
         GeometryReader { proxy in
@@ -184,6 +189,12 @@ struct NowPlayingView: View {
         }
         .onAppear {
             NowPlayingSession.shared.dragOffset = 0
+        }
+        .onChange(of: keepsScreenOn, initial: true) { (_: Bool, on: Bool) in
+            UIApplication.shared.isIdleTimerDisabled = on
+        }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
         }
         .sheet(isPresented: $session.showSleepTimer) {
             NowPlayingSleepSheet()
@@ -673,9 +684,10 @@ struct NowPlayingArtwork: View {
             }
     }
 
-    /// Whether there is a track in the direction of a drag by `x` (left: next, right: previous).
+    /// Whether a drag by `x` may skip: swiping is on and there is a track that way (left: next, right: previous).
     private func canSkip(_ x: CGFloat) -> Bool {
-        x < 0 ? player.hasNext : player.hasPrevious
+        guard AppSettings.shared.isOn(BoolSetting.swipeThumbnail) else { return false }
+        return x < 0 ? player.hasNext : player.hasPrevious
     }
 
     private func endSwipe(_ value: DragGesture.Value) {
@@ -874,7 +886,9 @@ struct NowPlayingFavouriteButton: View {
         let liked: Bool = player.isFavourite(trackID)
         let label: LocalizedStringKey = liked ? "action_remove_like" : "action_like"
         Button {
-            player.toggleFavourite(trackID)
+            if let track: PlayerTrack = player.current, track.id == trackID {
+                player.toggleFavourite(PlaybackKt.itemOf(track: track))
+            }
         } label: {
             Image(systemName: liked ? "star.fill" : "star")
                 .font(.system(size: showsCircle ? 13 : 17, weight: .semibold))
@@ -916,6 +930,19 @@ struct NowPlayingMoreMenu: View {
                     }
                 } label: {
                     Label("lyrics", systemImage: "quote.bubble")
+                }
+                if !app.sampleMode {
+                    Button {
+                        withAnimation(.spring(duration: 0.45, bounce: 0.15)) {
+                            app.nowPlayingPanel = NowPlayingPanel.lyrics
+                        }
+                        let trackID: String = track.id
+                        Task {
+                            try? await LyricsKt.refetchLyrics(trackId: trackID)
+                        }
+                    } label: {
+                        Label("refetch", systemImage: "arrow.clockwise")
+                    }
                 }
                 Button {
                     NowPlayingSession.shared.showDetails = true

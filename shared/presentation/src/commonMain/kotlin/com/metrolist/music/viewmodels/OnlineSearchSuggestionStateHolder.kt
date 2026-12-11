@@ -48,6 +48,7 @@ class OnlineSearchSuggestionStateHolder(
                             database.searchHistory().map { history ->
                                 SearchSuggestionViewState(
                                     history = history,
+                                    query = query,
                                 )
                             }
                         } else {
@@ -62,6 +63,7 @@ class OnlineSearchSuggestionStateHolder(
                                     .map { history ->
                                         SearchSuggestionViewState(
                                             history = history,
+                                            query = query,
                                             suggestions = emptyList(),
                                             items = parsedItem?.let { listOf(it) } ?: emptyList(),
                                             parsedUrlItem = parsedItem,
@@ -79,6 +81,7 @@ class OnlineSearchSuggestionStateHolder(
                                     .map { history ->
                                         SearchSuggestionViewState(
                                             history = history,
+                                            query = query,
                                             suggestions =
                                                 result
                                                     ?.queries
@@ -162,4 +165,6 @@ data class SearchSuggestionViewState(
     val items: List<YTItem> = emptyList(),
     val parsedUrlItem: YTItem? = null,
     val isUrlQuery: Boolean = false,
+    /** The query this state answers. */
+    val query: String = "",
 )

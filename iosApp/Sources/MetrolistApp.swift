@@ -20,8 +20,6 @@ struct RootView: View {
     @State private var app: AppModel = AppModel()
     @State private var player: PlayerModel = PlayerModel()
     @State private var restored: Bool = false
-    /// "system", "on" or "off"; the same key the appearance settings write.
-    @AppStorage("settings.darkTheme") private var darkTheme: String = "system"
 
     var body: some View {
         Group {
@@ -37,17 +35,14 @@ struct RootView: View {
         }
         .environment(app)
         .environment(player)
-        .preferredColorScheme(preferredScheme)
-    }
-
-    private var preferredScheme: ColorScheme? {
-        if darkTheme == "on" {
-            return ColorScheme.dark
+        .preferredColorScheme(AppSettings.shared.colorScheme)
+        .task {
+            await AppSettings.shared.observe()
         }
-        if darkTheme == "off" {
-            return ColorScheme.light
+        .onChange(of: AppSettings.shared.int(IntSetting.maxImageCacheSize), initial: true) { (_: Int, megabytes: Int) in
+            // Artwork is loaded through the shared URL cache.
+            URLCache.shared.diskCapacity = megabytes * 1024 * 1024
         }
-        return nil
     }
 }
 
@@ -69,7 +64,7 @@ struct MainTabs: View {
                 app.setPadLayout(pad)
             }
             .task(id: app.reloadKey) {
-                await app.reloadPlaylists()
+                await app.observePlaylists()
             }
     }
 
@@ -237,13 +232,8 @@ struct MainTabs: View {
     }
 
     private func playlistCreated(_ created: Item) {
-        Task {
-            await app.reloadPlaylists()
-            // Selecting a tab that is not in the sidebar would leave the window blank.
-            if app.sidebarPlaylists.contains(where: { (playlist: SidebarPlaylist) -> Bool in playlist.id == created.id }) {
-                app.selectedTab = AppTab.playlist(created.id)
-            }
-        }
+        // Selecting a tab that is not in the sidebar would leave the window blank, so it waits for the list.
+        app.playlistToSelect = created.id
     }
 
     private var usesPadLayout: Bool {
@@ -323,7 +313,13 @@ struct TabRoot: View {
                 PlaylistView(id: id)
             case .moods:
                 MoodsView()
-            case .podcasts, .stats, .charts, .newReleases:
+            case .charts:
+                ChartsView()
+            case .newReleases:
+                NewReleasesView()
+            case .stats:
+                StatsView()
+            case .podcasts:
                 ComingSoonView(tab: tab)
             default:
                 HomeView()

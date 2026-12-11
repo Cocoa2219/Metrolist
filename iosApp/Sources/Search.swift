@@ -47,36 +47,31 @@ enum SearchFilterChip: Hashable, CaseIterable {
         }
     }
 
-    func accepts(_ kind: ItemKind) -> Bool {
+    /// What the search model filters by; nil is everything.
+    var resultFilter: SearchResultFilter? {
         switch self {
-        case .all: return true
-        case .songs: return kind == ItemKind.song
-        case .videos: return kind == ItemKind.other
-        case .albums: return kind == ItemKind.album
-        case .artists: return kind == ItemKind.artist
-        case .playlists: return kind == ItemKind.playlist
+        case .all: return nil
+        case .songs: return SearchResultFilter.songs
+        case .videos: return SearchResultFilter.videos
+        case .albums: return SearchResultFilter.albums
+        case .artists: return SearchResultFilter.artists
+        case .playlists: return SearchResultFilter.playlists
         }
     }
 
-    static func chip(for kind: ItemKind) -> SearchFilterChip {
-        if kind == ItemKind.song {
-            return SearchFilterChip.songs
-        } else if kind == ItemKind.album {
+    /// The chip that lists more of what `item` is; nil for a type without one.
+    static func chip(for item: Item) -> SearchFilterChip? {
+        if item.kind == ItemKind.song {
+            return item.isVideo ? SearchFilterChip.videos : SearchFilterChip.songs
+        } else if item.kind == ItemKind.album {
             return SearchFilterChip.albums
-        } else if kind == ItemKind.artist {
+        } else if item.kind == ItemKind.artist {
             return SearchFilterChip.artists
-        } else if kind == ItemKind.playlist {
+        } else if item.kind == ItemKind.playlist {
             return SearchFilterChip.playlists
         }
-        return SearchFilterChip.videos
+        return nil
     }
-}
-
-/// What the results on screen were loaded for; a new value restarts the lookup.
-struct SearchRequestKey: Hashable {
-    let text: String
-    let scope: SearchScopeChoice
-    let attempt: Int
 }
 
 // MARK: - Search tab
@@ -94,16 +89,12 @@ struct SearchView: View {
     @FocusState private var fieldFocused: Bool
     @State private var scope: SearchScopeChoice = SearchScopeChoice.remote
     @State private var filter: SearchFilterChip = SearchFilterChip.all
-    @State private var attempt: Int = 0
     @State private var containerWidth: CGFloat = 0
 
     @State private var categories: [BrowseCategory]? = nil
     @State private var recents: [Item] = []
-    @State private var suggestions: [String] = []
-    @State private var shelves: [Shelf] = []
-    @State private var libraryHits: [Item] = []
-    @State private var loaded: SearchRequestKey? = nil
-    @State private var failure: String? = nil
+    @State private var box: ScreenBox<SearchModel> = ScreenBox<SearchModel> { SearchModel() }
+    @State private var results: SearchState? = nil
 
     var body: some View {
         chrome
@@ -113,8 +104,8 @@ struct SearchView: View {
                     filter = SearchFilterChip.all
                 }
             }
-            .onChange(of: scope) { _, _ in
-                clearResults()
+            .onChange(of: request) { _, request in
+                box.model.search(request: request)
             }
             .onChange(of: fieldFocused) { _, focused in
                 guard focused else { return }
@@ -130,11 +121,13 @@ struct SearchView: View {
             }
             .task {
                 if categories == nil {
-                    categories = (try? await BrowseKt.browseCategories()) ?? []
+                    categories = (try? await ExploreKt.browseCategories()) ?? []
                 }
             }
-            .task(id: request) {
-                await load()
+            .task {
+                for await state in box.model.state {
+                    results = state
+                }
             }
     }
 
@@ -234,17 +227,15 @@ struct SearchView: View {
     private var page: some View {
         if request.text.isEmpty {
             landing
-        } else if let failure {
+        } else if let failure: String = results?.error {
             ContentUnavailableView {
                 Label(failure, systemImage: "wifi.exclamationmark")
             } actions: {
                 Button("retry") {
-                    attempt += 1
+                    box.model.retry()
                 }
             }
             .padding(.top, SearchMetrics.emptyStateTop)
-        } else if loaded == nil {
-            progress
         } else if scope == SearchScopeChoice.library {
             libraryResults
         } else {
@@ -304,13 +295,20 @@ struct SearchView: View {
             .padding(.top, SearchMetrics.emptyStateTop)
     }
 
+    /// What stands in for a list with nothing in it: the empty state once the answer is in, progress until then.
+    @ViewBuilder
     private var noResults: some View {
-        ContentUnavailableView.search(text: request.text)
-            .padding(.top, SearchMetrics.emptyStateTop)
+        if isSettled {
+            ContentUnavailableView.search(text: request.text)
+                .padding(.top, SearchMetrics.emptyStateTop)
+        } else {
+            progress
+        }
     }
 
     @ViewBuilder
     private var libraryResults: some View {
+        let libraryHits: [Item] = results?.libraryHits ?? []
         if libraryHits.isEmpty {
             noResults
         } else {
@@ -324,23 +322,56 @@ struct SearchView: View {
 
     @ViewBuilder
     private var remoteResults: some View {
-        if isCommitted {
+        if !isCommitted {
+            typingResults
+        } else {
             SearchChipsBar(selection: $filter)
-        } else if !suggestions.isEmpty {
-            SearchSuggestionList(suggestions: suggestions, typed: request.text) { suggestion in
-                query = suggestion
-                commit(suggestion)
+            if filter == SearchFilterChip.all {
+                allResults
+            } else {
+                filteredResults
             }
         }
-        if activeFilter == SearchFilterChip.all {
-            allResults
+    }
+
+    /// While typing: matching earlier queries, completions, suggested items and, in sample mode, the results.
+    @ViewBuilder
+    private var typingResults: some View {
+        let history: [String] = results?.history ?? []
+        let suggestions: [String] = results?.suggestions ?? []
+        let suggested: [Item] = results?.suggestedItems ?? []
+        let shelves: [Shelf] = results?.shelves ?? []
+        if history.isEmpty && suggestions.isEmpty && suggested.isEmpty && shelves.isEmpty {
+            noResults
         } else {
-            filteredResults
+            if !history.isEmpty {
+                SearchSuggestionList(suggestions: history, typed: request.text, systemImage: "clock.arrow.circlepath") { text in
+                    query = text
+                    commit(text)
+                }
+            }
+            if !suggestions.isEmpty {
+                SearchSuggestionList(suggestions: suggestions, typed: request.text, systemImage: "magnifyingglass") { text in
+                    query = text
+                    commit(text)
+                }
+            }
+            if !suggested.isEmpty {
+                SearchRowList(
+                    items: suggested,
+                    siblings: suggested,
+                    onOpen: { item, siblings in open(item, among: siblings) }
+                )
+            }
+            if !shelves.isEmpty {
+                allResults
+            }
         }
     }
 
     @ViewBuilder
     private var allResults: some View {
+        let shelves: [Shelf] = results?.shelves ?? []
         if shelves.isEmpty {
             noResults
         } else {
@@ -356,7 +387,7 @@ struct SearchView: View {
 
     @ViewBuilder
     private var filteredResults: some View {
-        let items: [Item] = filteredItems
+        let items: [Item] = results?.filtered ?? []
         if items.isEmpty {
             noResults
         } else {
@@ -365,13 +396,38 @@ struct SearchView: View {
                 siblings: items,
                 onOpen: { item, siblings in open(item, among: siblings) }
             )
+            if results?.hasMore == true {
+                // Scrolled into view it asks for the next page, and again for each page that arrives.
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
+                    .task(id: items.count) {
+                        box.model.loadMore()
+                    }
+            }
         }
     }
 
     // MARK: State
 
-    private var request: SearchRequestKey {
-        SearchRequestKey(text: trimmed(query), scope: scope, attempt: attempt)
+    /// What is on screen to be answered; a new value is sent to the model.
+    private var request: SearchRequest {
+        let inLibrary: Bool = scope == SearchScopeChoice.library
+        let committed: Bool = isCommitted
+        return SearchRequest(
+            text: trimmed(query),
+            isCommitted: committed,
+            filter: committed && !inLibrary ? filter.resultFilter : nil,
+            inLibrary: inLibrary
+        )
+    }
+
+    /// The model has answered what is on screen.
+    private var isSettled: Bool {
+        guard let results else {
+            return false
+        }
+        return !results.isLoading && results.request == request
     }
 
     private var isCommitted: Bool {
@@ -379,35 +435,17 @@ struct SearchView: View {
         return !text.isEmpty && trimmed(committedQuery) == text
     }
 
-    /// The chips only exist for a committed query; while typing everything is shown.
-    private var activeFilter: SearchFilterChip {
-        isCommitted ? filter : SearchFilterChip.all
-    }
-
-    /// Every result the selected chip accepts, across shelves, without the top result's duplicate.
-    private var filteredItems: [Item] {
-        let chip: SearchFilterChip = activeFilter
-        var seen: Set<String> = []
-        var found: [Item] = []
-        for shelf in shelves {
-            for item in shelf.items where chip.accepts(item.kind) {
-                if seen.insert(item.id).inserted {
-                    found.append(item)
-                }
-            }
-        }
-        return found
-    }
-
     private func trimmed(_ text: String) -> String {
         text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func showAll(for shelf: Shelf) -> (() -> Void)? {
-        guard shelf.items.count > SearchMetrics.previewCount, let first: Item = shelf.items.first else {
+        guard shelf.items.count > SearchMetrics.previewCount,
+              let first: Item = shelf.items.first,
+              let chip: SearchFilterChip = SearchFilterChip.chip(for: first)
+        else {
             return nil
         }
-        let chip: SearchFilterChip = SearchFilterChip.chip(for: first.kind)
         return {
             filter = chip
             commit(query)
@@ -430,7 +468,7 @@ struct SearchView: View {
     }
 
     private func open(_ item: Item, among siblings: [Item]) {
-        BrowseKt.rememberSearch(item: item)
+        SearchKt.rememberSearch(item: item)
         if let route: Route = Route(item) {
             app.open(route)
         } else {
@@ -442,61 +480,14 @@ struct SearchView: View {
 
     private func refreshRecents() {
         Task {
-            recents = (try? await BrowseKt.recentSearches()) ?? []
+            recents = (try? await SearchKt.recentSearches()) ?? []
         }
     }
 
     private func clearRecents() {
-        BrowseKt.clearRecentSearches()
+        SearchKt.clearRecentSearches()
         withAnimation {
             recents = []
-        }
-    }
-
-    private func clearResults() {
-        loaded = nil
-        failure = nil
-        shelves = []
-        libraryHits = []
-        suggestions = []
-    }
-
-    private func load() async {
-        let current: SearchRequestKey = request
-        guard !current.text.isEmpty else {
-            clearResults()
-            return
-        }
-        let confirmed: Bool = isCommitted
-        if !confirmed {
-            // Debounce typing; a newer query cancels this task.
-            try? await Task.sleep(for: .milliseconds(250))
-        }
-        guard !Task.isCancelled else { return }
-        do {
-            if current.scope == SearchScopeChoice.library {
-                let hits: [Item] = try await BrowseKt.searchLibrary(query: current.text)
-                guard !Task.isCancelled else { return }
-                libraryHits = hits
-                shelves = []
-                suggestions = []
-            } else {
-                if !confirmed {
-                    let completions: [String] = (try? await BrowseKt.searchSuggestions(query: current.text)) ?? []
-                    guard !Task.isCancelled else { return }
-                    suggestions = completions
-                }
-                let found: [Shelf] = try await BrowseKt.search(query: current.text)
-                guard !Task.isCancelled else { return }
-                shelves = found
-                libraryHits = []
-            }
-            failure = nil
-            loaded = current
-        } catch {
-            guard !Task.isCancelled else { return }
-            failure = error.localizedDescription
-            loaded = current
         }
     }
 }
@@ -745,6 +736,7 @@ private func searchKindLabel(_ kind: ItemKind) -> String? {
 struct SearchSuggestionList: View {
     let suggestions: [String]
     let typed: String
+    let systemImage: String
     let onPick: (String) -> Void
 
     var body: some View {
@@ -753,7 +745,7 @@ struct SearchSuggestionList: View {
                 Button {
                     onPick(suggestion)
                 } label: {
-                    SearchSuggestionRow(text: suggestion, typed: typed)
+                    SearchSuggestionRow(text: suggestion, typed: typed, systemImage: systemImage)
                 }
                 .buttonStyle(.plain)
                 Divider()
@@ -768,10 +760,11 @@ struct SearchSuggestionList: View {
 struct SearchSuggestionRow: View {
     let text: String
     let typed: String
+    let systemImage: String
 
     var body: some View {
         HStack(spacing: SearchMetrics.suggestionTextGap) {
-            Image(systemName: "magnifyingglass")
+            Image(systemName: systemImage)
                 .font(Font.body)
                 .foregroundStyle(Color.primary)
                 .frame(width: SearchMetrics.suggestionIconWidth)
@@ -1010,7 +1003,7 @@ struct CategoryView: View {
 
     var body: some View {
         Loader {
-            try await BrowseKt.category(id: id)
+            try await ExploreKt.category(id: id)
         } content: { shelves in
             if shelves.isEmpty {
                 ContentUnavailableView {

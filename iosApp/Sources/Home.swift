@@ -3,8 +3,8 @@ import SwiftUI
 
 /// The Home tab: the home shelves under the system title.
 struct HomeView: View {
-    @State private var shelves: [Shelf]?
-    @State private var failure: String?
+    @State private var box: ScreenBox<HomeModel> = ScreenBox<HomeModel> { HomeModel() }
+    @State private var state: HomeState?
     @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
 
     var body: some View {
@@ -14,11 +14,11 @@ struct HomeView: View {
                 .padding(.bottom, Theme.Spacing.section)
         }
         .reloadable {
-            await load()
+            await refresh()
         }
         .task {
-            if shelves == nil {
-                await load()
+            for await state in box.model.state {
+                self.state = state
             }
         }
         .rootTitle(Text("home"))
@@ -29,28 +29,35 @@ struct HomeView: View {
 
     @ViewBuilder
     private var content: some View {
-        if let shelves {
-            if shelves.isEmpty {
+        if let state, !state.isLoading {
+            if let failure: String = state.error {
+                HomeStatusView(
+                    title: String(localized: "error_title"),
+                    message: failure,
+                    systemImage: "wifi.exclamationmark",
+                    retry: { retry() }
+                )
+            } else if state.shelves.isEmpty {
                 HomeStatusView(
                     title: "Nothing to show yet",
-                    message: "Pull down to refresh, or turn on sample data in the account sheet.",
+                    message: "Pull down to refresh.",
                     systemImage: "music.note.house",
                     retry: { retry() }
                 )
             } else {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(shelves.enumerated()), id: \.offset) { _, shelf in
+                    ForEach(Array(state.shelves.enumerated()), id: \.offset) { _, shelf in
                         HomeShelfSection(shelf: shelf, metrics: metrics)
                     }
+                    // Reaching the end asks for the next page of the feed, and again after each page
+                    // that leaves the end on screen.
+                    Color.clear
+                        .frame(height: 1)
+                        .task(id: state.shelves.count) {
+                            box.model.loadMore()
+                        }
                 }
             }
-        } else if let failure {
-            HomeStatusView(
-                title: String(localized: "error_title"),
-                message: failure,
-                systemImage: "wifi.exclamationmark",
-                retry: { retry() }
-            )
         } else {
             HomeSkeleton(metrics: metrics)
         }
@@ -61,23 +68,14 @@ struct HomeView: View {
     }
 
     private func retry() {
-        failure = nil
         Task {
-            await load()
+            await refresh()
         }
     }
 
-    private func load() async {
-        do {
-            let loaded: [Shelf] = try await BrowseKt.home()
-            shelves = loaded.filter { !$0.items.isEmpty }
-            failure = nil
-        } catch {
-            // A failed refresh keeps what is already on screen.
-            if shelves == nil && !Task.isCancelled {
-                failure = error.localizedDescription
-            }
-        }
+    private func refresh() async {
+        // Only cancellation throws; the outcome arrives through the state.
+        try? await box.model.refresh()
     }
 }
 

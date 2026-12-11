@@ -1,20 +1,44 @@
 package com.metrolist.music.playback
 
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
 import co.touchlab.kermit.Logger
 import com.metrolist.extraction.InnerTubeXPlayer
 import com.metrolist.innertubex.extraction.PoTokenResult
 import com.metrolist.innertubex.extraction.TokenProvider
-import com.metrolist.music.constants.AudioQuality
+import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
+import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.WatchEndpoint
+import com.metrolist.music.constants.AudioNormalizationKey
+import com.metrolist.music.constants.AudioQuality
+import com.metrolist.music.constants.AutoLoadMoreKey
+import com.metrolist.music.constants.AutoSkipNextOnErrorKey
+import com.metrolist.music.constants.AutoplayKey
+import com.metrolist.music.constants.DisableLoadMoreWhenRepeatAllKey
+import com.metrolist.music.constants.HistoryDuration
+import com.metrolist.music.constants.LoudnessLevel
+import com.metrolist.music.constants.LoudnessLevelKey
+import com.metrolist.music.constants.PauseListenHistoryKey
+import com.metrolist.music.constants.PersistentQueueKey
+import com.metrolist.music.constants.RememberShuffleAndRepeatKey
+import com.metrolist.music.constants.RepeatModeKey
+import com.metrolist.music.constants.ShuffleModeKey
+import com.metrolist.music.constants.SimilarContent
 import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.ioDispatcher
+import com.metrolist.music.core.nowLocalDateTime
 import com.metrolist.music.db.MusicDatabase
+import com.metrolist.music.db.entities.Event
+import com.metrolist.music.extensions.toEnum
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.PersistPlayerState
 import com.metrolist.music.models.PersistQueue
+import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.Queue
 import com.metrolist.music.playback.queues.YouTubeQueue
 import com.metrolist.music.utils.NetworkConnectivityObserver
+import com.metrolist.music.utils.dataStore
+import com.metrolist.music.utils.safeDataStoreEdit
 import kotlinx.cinterop.CValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -26,12 +50,24 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.time.TimeSource
 import platform.AVFAudio.AVAudioSession
 import platform.AVFAudio.AVAudioSessionCategoryPlayback
 import platform.AVFAudio.setActive
@@ -84,21 +120,63 @@ import platform.darwin.dispatch_get_main_queue
  * ponytail: plays the AAC stream (AudioQuality.MP4) because AVPlayer cannot open WebM; Opus rewrapping
  * replaces this. One item is loaded at a time (no gapless preload).
  *
- * The queue is saved to [IosQueueStore] and comes back paused on the next launch. [IosPlayerController]
- * presents this player as the shared [PlayerController].
+ * The queue is saved to [IosQueueStore] and comes back paused on the next launch, unless the persistent
+ * queue setting is off. [IosPlayerController] presents this player as the shared [PlayerController].
+ *
+ * With [SampleMode] off, a played track leaves what Android leaves: play time and a history event in
+ * the library, and an entry in the account's watch history.
  *
  * ponytail: with [SampleMode] on every track is its 30-second Deezer preview, so no track plays longer
  * than that whatever the catalogue duration says; full-length audio needs live mode.
  */
 private const val FADE_STEPS = 10
 private const val FADE_STEP_MILLIS = 25L
+private const val POSITION_SAVE_INTERVAL_MILLIS = 10_000L
 
 object IosPlayer {
     private const val TAG = "IosPlayer"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val player = AVQueuePlayer()
-    private val mutableState = MutableStateFlow(PlayerState())
+
+    /** The stored settings, read once at start and then kept current, so that no later read blocks the main thread. */
+    private val settings: StateFlow<Preferences> =
+        PlatformContext.INSTANCE.dataStore.let { dataStore ->
+            val stored =
+                try {
+                    runBlocking(ioDispatcher) { dataStore.data.first() }
+                } catch (e: Throwable) {
+                    Logger.w("Could not read the settings", e, TAG)
+                    emptyPreferences()
+                }
+            dataStore.data.catch { Logger.w("Could not follow the settings", it, TAG) }.stateIn(scope, SharingStarted.Eagerly, stored)
+        }
+
+    private fun <T> setting(key: Preferences.Key<T>, default: T): T = settings.value[key] ?: default
+
+    private fun <T> storeSetting(key: Preferences.Key<T>, value: T) {
+        scope.launch { PlatformContext.INSTANCE.safeDataStoreEdit { it[key] = value } }
+    }
+
+    // As on Android: the repeat mode always comes back, the shuffle only when the setting asks for it.
+    private val mutableState =
+        MutableStateFlow(
+            PlayerState(
+                shuffle = setting(RememberShuffleAndRepeatKey, true) && setting(ShuffleModeKey, false),
+                repeatMode = RepeatMode.entries.firstOrNull { it.persisted == setting(RepeatModeKey, 0) } ?: RepeatMode.OFF,
+                autoplay = setting(AutoplayKey, true),
+            ),
+        )
+
+    private val clock = TimeSource.Monotonic.markNow()
+    private val nowMs get() = clock.elapsedNow().inWholeMilliseconds
+    private var savedAtMs = 0L
+    private val playTime =
+        PlayTimeTracker(
+            thresholdMs = { (setting(HistoryDuration, 30f) * 1000).toLong() },
+            onThresholdReached = ::registerPlayback,
+            onFinished = ::recordListen,
+        )
     private var loadJob: Job? = null
     private var artwork: MPMediaItemArtwork? = null
     private var failedInARow = 0
@@ -130,11 +208,18 @@ object IosPlayer {
     private var queueJob: Job? = null
     private var pageJob: Job? = null
 
+    /** The last track similar songs were asked for, so that an empty answer is not asked for again. */
+    private var autoplaySeed: String? = null
+
     private val mutableEvents = MutableSharedFlow<PlayerEvent>(extraBufferCapacity = 64)
     internal val events: Flow<PlayerEvent> = mutableEvents
     internal val queueTitle = MutableStateFlow<String?>(null)
     internal val streamClient = MutableStateFlow<String?>(null)
     internal val volume = MutableStateFlow(1f)
+
+    /** What audio normalization leaves of the current track's level; AVPlayer has no gain stage, so it is part of the volume. */
+    private var normalization = 1f
+    private val outputVolume get() = volume.value * normalization
     internal val isMuted = MutableStateFlow(false)
     internal var speed = 1f
         private set
@@ -150,8 +235,38 @@ object IosPlayer {
             val duration = player.currentItem?.duration?.let(::secondsOf) ?: return@addPeriodicTimeObserverForInterval
             mutate { it.copy(positionSeconds = secondsOf(time), durationSeconds = duration) }
             publishNowPlaying()
+            // So that an app killed mid-track comes back near where it was.
+            if (state.value.isPlaying && nowMs - savedAtMs >= POSITION_SAVE_INTERVAL_MILLIS) scheduleSave()
         }
         restore()
+        scope.launch {
+            settings.map { it[AutoplayKey] ?: true }.distinctUntilChanged().collect { enabled -> mutate { it.copy(autoplay = enabled) } }
+        }
+        scope.launch {
+            // Turning the persistent queue off removes the saved one, turning it on saves the current one.
+            settings.map { it[PersistentQueueKey] ?: true }.distinctUntilChanged().drop(1).collect { scheduleSave() }
+        }
+        scope.launch {
+            val wanted =
+                settings
+                    .map { (it[AudioNormalizationKey] ?: true) to it[LoudnessLevelKey].toEnum(LoudnessLevel.BALANCED) }
+                    .distinctUntilChanged()
+            // The format row is written when the stream is resolved, which can be after the track became current.
+            combine(state.map { it.current?.id }.distinctUntilChanged(), database, wanted) { id, database, (enabled, level) ->
+                if (id == null || database == null || !enabled || SampleMode.isEnabled) {
+                    flowOf(1f)
+                } else {
+                    database.format(id).map { attenuationOf(normalizationGainMb(it?.loudnessDb, it?.perceptualLoudnessDb, level.targetLufs)) }
+                }
+            }.flatMapLatest { it }
+                .catch { Logger.w("Could not read the loudness", it, TAG) }
+                .distinctUntilChanged()
+                .collect {
+                    normalization = it
+                    // A running fade picks the new level up on its next step.
+                    if (fadeJob?.isActive != true) player.volume = outputVolume
+                }
+        }
         val notifications = NSNotificationCenter.defaultCenter
         notifications.addObserverForName(AVPlayerItemDidPlayToEndTimeNotification, null, NSOperationQueue.mainQueue) { _ ->
             advance(userInitiated = false)
@@ -184,9 +299,15 @@ object IosPlayer {
         start(tracks, startIndex, autoplayTracks)
     }
 
-    /** Plays [queue] from its first page; later pages are appended as playback gets near the end. */
+    /**
+     * Plays [queue] from its first page; later pages are appended as playback gets near the end. A
+     * queue that names its first track plays that one at once and gets the others when they arrive.
+     */
     internal fun playQueue(queue: Queue) {
         queueJob?.cancel()
+        val preload = queue.preloadItem?.toPlayerTrack()
+        // The queue's own tracks are on their way: no similar songs for the lone first track.
+        if (preload != null) start(listOf(preload), 0, emptyList(), noSimilarSongsFor = preload.id)
         queueJob = scope.launch {
             val status =
                 try {
@@ -195,10 +316,33 @@ object IosPlayer {
                     throw e
                 } catch (e: Throwable) {
                     Logger.e("Could not load the queue", e, TAG)
-                    mutate { it.copy(error = e.message ?: e.toString()) }
+                    // The preloaded track plays on by itself.
+                    if (preload == null) {
+                        mutate { it.copy(error = e.message ?: e.toString()) }
+                    } else if (state.value.current == preload) {
+                        autoplaySeed = null
+                        loadMoreIfNeeded()
+                    }
                     return@launch
                 }
-            start(status.items.map { it.toPlayerTrack() }, status.mediaItemIndex, emptyList(), status.title, queue, status.position / 1000.0)
+            val tracks = status.items.map { it.toPlayerTrack() }
+            if (preload == null) {
+                start(tracks, status.mediaItemIndex, emptyList(), status.title, queue, status.position / 1000.0)
+                return@launch
+            }
+            if (state.value.current != preload) return@launch
+            val at = tracks.indexOfFirst { it.id == preload.id }
+            val before = tracks.take(at.coerceAtLeast(0))
+            val after = tracks.drop(at + 1)
+            pageJob?.cancel()
+            autoplaySeed = null
+            sourceQueue = queue
+            status.title?.let { queueTitle.value = it }
+            // The preloaded entry stays as it is, with anything queued behind it meanwhile, so that it keeps playing.
+            mutate { state ->
+                state.editUnshuffled { it.copy(queue = before + it.queue + after, index = it.index + before.size) }
+            }
+            loadMoreIfNeeded()
         }
     }
 
@@ -211,9 +355,11 @@ object IosPlayer {
         source: Queue? = null,
         startSeconds: Double = 0.0,
         playNow: Boolean = true,
+        noSimilarSongsFor: String? = null,
     ) {
         if (tracks.isEmpty()) return
         pageJob?.cancel()
+        autoplaySeed = noSimilarSongsFor
         sourceQueue = source
         queueTitle.value = title
         mutate { old ->
@@ -287,9 +433,8 @@ object IosPlayer {
         fadeJob?.cancel()
         fadeJob = scope.launch {
             val from = player.volume
-            val goal = volume.value * to
             for (step in 1..FADE_STEPS) {
-                player.volume = from + (goal - from) * step / FADE_STEPS
+                player.volume = from + (outputVolume * to - from) * step / FADE_STEPS
                 delay(FADE_STEP_MILLIS)
             }
             then()
@@ -308,7 +453,7 @@ object IosPlayer {
         fade(to = 0f) {
             // A skip during the fade has started the next track: leave it playing.
             if (!state.value.isPlaying) player.pause()
-            player.volume = volume.value
+            player.volume = outputVolume
         }
     }
 
@@ -336,7 +481,7 @@ object IosPlayer {
 
     internal fun setVolume(value: Float) {
         volume.value = value.coerceIn(0f, 1f)
-        player.volume = volume.value
+        player.volume = outputVolume
         scheduleSave()
     }
 
@@ -387,7 +532,13 @@ object IosPlayer {
     fun cycleRepeatMode() =
         mutate { it.copy(repeatMode = RepeatMode.entries[(it.repeatMode.ordinal + 1) % RepeatMode.entries.size]) }
 
-    fun toggleAutoplay() = mutate { it.copy(autoplay = !it.autoplay) }
+    /** Autoplay is the stored setting, so the settings screen and the queue show the same switch. */
+    fun toggleAutoplay() {
+        val enabled = !state.value.autoplay
+        mutate { it.copy(autoplay = enabled) }
+        storeSetting(AutoplayKey, enabled)
+        loadMoreIfNeeded()
+    }
 
     /** Favourites are kept for any id (songs, albums, artists, playlists), not only queued tracks. */
     fun toggleFavourite(id: String) = mutate { it.withFavouriteToggled(id) }
@@ -398,6 +549,7 @@ object IosPlayer {
     fun stop() {
         queueJob?.cancel()
         pageJob?.cancel()
+        autoplaySeed = null
         sourceQueue = null
         queueTitle.value = null
         unload()
@@ -418,6 +570,7 @@ object IosPlayer {
             target == null -> pause()
             // Repeat-one: the item is already loaded.
             target == before.index && player.currentItem != null -> {
+                playTime.finish(nowMs)
                 seek(0.0)
                 resume()
                 mutableEvents.tryEmit(PlayerEvent.MediaItemTransition(before.current?.toMediaMetadata(), TransitionReason.REPEAT))
@@ -427,6 +580,7 @@ object IosPlayer {
     }
 
     private fun unload() {
+        playTime.finish(nowMs)
         loadJob?.cancel()
         player.pause()
         player.replaceCurrentItemWithPlayerItem(null)
@@ -472,8 +626,10 @@ object IosPlayer {
                 Logger.e("Could not play ${track.id}", e, TAG)
                 player.replaceCurrentItemWithPlayerItem(null)
                 mutate { it.copy(isLoading = false, error = e.message ?: e.toString()) }
-                // Sample mode skips what it cannot play, but gives up after one failed pass over the queue (offline).
-                if (SampleMode.isEnabled && ++failedInARow < state.value.queue.size) advance(userInitiated = true)
+                // Sample mode skips what it cannot play, live mode when the setting says so; both give up
+                // after one failed pass over the queue (offline).
+                val skip = SampleMode.isEnabled || setting(AutoSkipNextOnErrorKey, false)
+                if (skip && ++failedInARow < state.value.queue.size) advance(userInitiated = true)
                 return@launch
             }
             val image = track.artworkUrl?.let { url ->
@@ -506,17 +662,37 @@ object IosPlayer {
 
     private class ItemFailedException(message: String) : Exception(message)
 
+    /** Near the end of the queue: appends the source's next page, or without one looks up similar songs for autoplay. */
     private fun loadMoreIfNeeded() {
-        val source = sourceQueue ?: return
-        if (pageJob?.isActive == true || state.value.upcoming.size > 5 || !source.hasNextPage()) return
+        val current = state.value
+        if (pageJob?.isActive == true || current.upcoming.size > 5) return
+        if (setting(DisableLoadMoreWhenRepeatAllKey, false) && current.repeatMode == RepeatMode.ALL) return
+        val source = sourceQueue
+        if (source?.hasNextPage() == true) {
+            if (!setting(AutoLoadMoreKey, true)) return
+            pageJob = scope.launch {
+                try {
+                    val tracks = source.nextPage().map { it.toPlayerTrack() }
+                    mutate { it.withAdded(tracks) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Logger.w("Could not load more of the queue", e, TAG)
+                }
+            }
+            return
+        }
+        // Sample queues bring their own autoplay tracks.
+        if (SampleMode.isEnabled || !current.autoplay || current.autoplayQueue.isNotEmpty() || !setting(SimilarContent, true)) return
+        val seed = current.queue.lastOrNull()?.id?.takeIf { it != autoplaySeed } ?: return
+        autoplaySeed = seed
         pageJob = scope.launch {
-            try {
-                val tracks = source.nextPage().map { it.toPlayerTrack() }
-                mutate { it.withAdded(tracks) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                Logger.w("Could not load more of the queue", e, TAG)
+            val similar =
+                withContext(ioDispatcher) { YouTube.next(WatchEndpoint(videoId = seed)).getOrNull() }
+                    ?.items.orEmpty().map { it.toMediaMetadata().toPlayerTrack() }
+            mutate { state ->
+                val queued = state.queue.mapTo(HashSet()) { it.id }
+                state.copy(autoplayQueue = similar.filter { it.id !in queued })
             }
         }
     }
@@ -537,20 +713,55 @@ object IosPlayer {
         if (trackChanged) mutableEvents.tryEmit(PlayerEvent.MediaItemTransition(new.current?.toMediaMetadata(), reason))
         val settingsChanged = old.shuffle != new.shuffle || old.repeatMode != new.repeatMode || old.autoplayQueue != new.autoplayQueue
         if (queueChanged || trackChanged || settingsChanged || (old.isPlaying && !new.isPlaying)) scheduleSave()
+        if (old.repeatMode != new.repeatMode) storeSetting(RepeatModeKey, new.repeatMode.persisted)
+        if (old.shuffle != new.shuffle && setting(RememberShuffleAndRepeatKey, true)) storeSetting(ShuffleModeKey, new.shuffle)
+        playTime.update(new.current?.id.takeUnless { SampleMode.isEnabled }, new.isPlaying, nowMs)
     }
 
-    // ponytail: the position is saved when the queue changes or playback pauses, not while it plays;
-    // an app killed mid-track comes back at the start of that track.
+    /** What Android does when the playback statistics of a track are ready. */
+    private fun recordListen(mediaId: String, playedMs: Long) {
+        if (playedMs < (setting(HistoryDuration, 30f) * 1000).toLong() || setting(PauseListenHistoryKey, false)) return
+        database.value?.query {
+            try {
+                incrementTotalPlayTime(mediaId, playedMs)
+                insert(Event(songId = mediaId, timestamp = nowLocalDateTime(), playTime = playedMs))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // The event refers to the song row, which is missing when the stream never resolved.
+                Logger.w("Could not record the listen of $mediaId", e, TAG)
+            }
+        }
+    }
+
+    /**
+     * Adds [videoId] to the account's watch history.
+     *
+     * ponytail: one attempt; Android repeats a failed one when the track ends.
+     */
+    private fun registerPlayback(videoId: String) {
+        if (setting(PauseListenHistoryKey, false) || YouTube.cookie.isNullOrBlank()) return
+        val account = Triple(YouTube.cookie, YouTube.dataSyncId, YouTube.authUser)
+        val nonce = generateClientPlaybackNonce()
+        scope.launch(ioDispatcher) {
+            YouTube.registerPlayback(videoId, nonce) {
+                !setting(PauseListenHistoryKey, false) && account == Triple(YouTube.cookie, YouTube.dataSyncId, YouTube.authUser)
+            }.onFailure { Logger.w("Could not register the playback of $videoId", it, TAG) }
+        }
+    }
+
     private fun scheduleSave() {
+        savedAtMs = nowMs
         saveJob?.cancel()
         saveJob = scope.launch {
             delay(500)
             val snapshot = state.value
             val title = queueTitle.value
             val volume = volume.value
+            val persistent = setting(PersistentQueueKey, true)
             withContext(ioDispatcher) {
                 try {
-                    if (snapshot.current == null) store.clear() else save(snapshot, title, volume)
+                    if (snapshot.current == null || !persistent) store.clear() else save(snapshot, title, volume)
                 } catch (e: Throwable) {
                     Logger.w("Could not save the queue", e, TAG)
                 }
@@ -578,25 +789,28 @@ object IosPlayer {
 
     private fun restore() {
         try {
+            if (!setting(PersistentQueueKey, true)) return store.clear()
             val saved = store.loadQueue()?.takeIf { it.items.isNotEmpty() } ?: return
             val savedState = store.loadPlayerState()
             val tracks = saved.items.map { it.toPlayerTrack() }
             val index = saved.mediaItemIndex.coerceIn(tracks.indices)
+            val initial = state.value
             val restored =
                 PlayerState(
                     queue = tracks,
                     index = index,
                     positionSeconds = saved.position / 1000.0,
                     durationSeconds = tracks[index].durationSeconds,
-                    repeatMode = RepeatMode.entries.firstOrNull { it.persisted == savedState?.repeatMode } ?: RepeatMode.OFF,
+                    repeatMode = initial.repeatMode,
+                    autoplay = initial.autoplay,
                     autoplayQueue = store.loadAutomix()?.items.orEmpty().map { it.toPlayerTrack() },
                 )
-            mutableState.value = if (savedState?.shuffleModeEnabled == true) restored.withShuffle(true) else restored
+            mutableState.value = if (initial.shuffle) restored.withShuffle(true) else restored
             queueTitle.value = saved.title
             pendingStartSeconds = saved.position / 1000.0
             savedState?.let {
                 volume.value = it.volume.coerceIn(0f, 1f)
-                player.volume = volume.value
+                player.volume = outputVolume
             }
         } catch (e: Throwable) {
             Logger.w("Could not restore the queue", e, TAG)

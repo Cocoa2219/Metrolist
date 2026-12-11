@@ -7,6 +7,7 @@ struct LyricsView: View {
 
     @Environment(PlayerModel.self) private var player: PlayerModel
     @State private var lines: [LyricLine] = []
+    @State private var synced: Bool = true
     @State private var loaded: Bool = false
 
     var body: some View {
@@ -14,17 +15,22 @@ struct LyricsView: View {
             if lines.isEmpty {
                 placeholder
             } else {
-                LyricsLines(lines: lines, margin: margin)
+                LyricsLines(lines: lines, synced: synced, margin: margin)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: player.currentID) {
             loaded = false
             lines = []
-            if let id: String = player.currentID {
-                lines = (try? await BrowseKt.lyrics(trackId: id)) ?? []
+            guard let id: String = player.currentID else {
+                loaded = true
+                return
             }
-            loaded = true
+            for await state in LyricsKt.lyrics(trackId: id) {
+                lines = state.lines
+                synced = state.isSynced
+                loaded = !state.isLoading
+            }
         }
     }
 
@@ -45,9 +51,11 @@ struct LyricsView: View {
 }
 
 /// The scrolling lines. The active line is found by watching the player's flow directly, so the list
-/// is only redrawn when the line changes, not on every position tick.
+/// is only redrawn when the line changes, not on every position tick. Lines without times are plain
+/// text: nothing is highlighted, followed or seekable.
 struct LyricsLines: View {
     let lines: [LyricLine]
+    var synced: Bool = true
     var margin: CGFloat = Theme.Spacing.nowPlayingMargin
 
     @Environment(PlayerModel.self) private var player: PlayerModel
@@ -56,17 +64,38 @@ struct LyricsLines: View {
     @State private var browsing: Bool = false
 
     private static let anchor: UnitPoint = UnitPoint(x: 0.5, y: 0.22)
+    /// The line spacing setting is a multiple of the line height; at this one the lines sit as designed.
+    private static let designSpacing: CGFloat = 1.3
+
+    private var spacing: CGFloat {
+        CGFloat(AppSettings.shared.float(FloatSetting.lyricsLineSpacing))
+    }
+
+    private var textSize: CGFloat {
+        CGFloat(AppSettings.shared.float(FloatSetting.lyricsTextSize))
+    }
 
     var body: some View {
+        // Android's LyricsPosition names: LEFT, CENTER or RIGHT.
+        let position: String = AppSettings.shared.text(TextSetting.lyricsTextPosition)
+        let tapToSeek: Bool = AppSettings.shared.isOn(BoolSetting.lyricsClick)
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 28) {
+                LazyVStack(alignment: .leading, spacing: 28 * spacing / LyricsLines.designSpacing) {
                     ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
                         Button {
+                            guard synced, tapToSeek else { return }
                             browsing = false
                             player.seek(to: line.startSeconds)
                         } label: {
-                            LyricsLineLabel(text: line.text, distance: distance(of: index), sharp: browsing)
+                            LyricsLineLabel(
+                                text: line.text,
+                                distance: synced ? distance(of: index) : 0,
+                                sharp: browsing || !synced,
+                                position: position,
+                                size: textSize,
+                                lineSpacing: max(0, spacing - LyricsLines.designSpacing) * textSize
+                            )
                         }
                         .buttonStyle(.plain)
                         .id(index)
@@ -102,6 +131,7 @@ struct LyricsLines: View {
             )
         }
         .task(id: lines.count) {
+            guard synced else { return }
             for await state in IosPlayer.shared.state {
                 let index: Int = LyricsLines.activeIndex(in: lines, at: state.positionSeconds)
                 if index != active {
@@ -120,6 +150,7 @@ struct LyricsLines: View {
     }
 
     private func follow(_ index: Int, proxy: ScrollViewProxy, animated: Bool) {
+        guard AppSettings.shared.isOn(BoolSetting.lyricsScroll) else { return }
         guard !browsing, index >= 0, index < lines.count else { return }
         if animated {
             withAnimation(.easeInOut(duration: 0.5)) {
@@ -147,15 +178,23 @@ struct LyricsLineLabel: View {
     let text: String
     let distance: Int
     let sharp: Bool
+    /// LEFT, CENTER or RIGHT.
+    var position: String = "LEFT"
+    var size: CGFloat = LyricsLineLabel.designSize
+    var lineSpacing: CGFloat = 0
+
+    /// The point size of `Theme.Fonts.lyric`, which also follows Dynamic Type and so is kept for it.
+    private static let designSize: CGFloat = 34
 
     var body: some View {
         Text(verbatim: text)
-            .font(Theme.Fonts.lyric)
+            .font(size == LyricsLineLabel.designSize ? Theme.Fonts.lyric : Font.system(size: size, weight: .bold))
             .tracking(-0.4)
-            .multilineTextAlignment(.leading)
+            .lineSpacing(lineSpacing)
+            .multilineTextAlignment(position == "CENTER" ? TextAlignment.center : (position == "RIGHT" ? TextAlignment.trailing : TextAlignment.leading))
             .foregroundStyle(Color.white.opacity(distance == 0 ? 1.0 : 0.35))
             .blur(radius: sharp ? 0 : blurRadius)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: position == "CENTER" ? Alignment.center : (position == "RIGHT" ? Alignment.trailing : Alignment.leading))
             .contentShape(.rect)
             .animation(.easeInOut(duration: 0.35), value: distance)
             .animation(.easeInOut(duration: 0.25), value: sharp)

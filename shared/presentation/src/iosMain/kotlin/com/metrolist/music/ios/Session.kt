@@ -29,7 +29,7 @@ suspend fun startSettingsSync(conjunction: String) {
 }
 
 @Throws(Throwable::class)
-suspend fun restoreSession(): String? = restoreSession(context)
+suspend fun restoreSession(): String? = restoreSession(context).also { startAccountSync() }
 
 @Throws(Throwable::class)
 suspend fun loginChannels(cookie: String, visitorData: String, dataSyncId: String, authUser: String): List<LoginChannel> =
@@ -37,7 +37,7 @@ suspend fun loginChannels(cookie: String, visitorData: String, dataSyncId: Strin
 
 @Throws(Throwable::class)
 suspend fun completeLogin(cookie: String, visitorData: String, dataSyncId: String, authUser: String): String =
-    completeLogin(context, cookie, visitorData, dataSyncId, authUser)
+    completeLogin(context, cookie, visitorData, dataSyncId, authUser).also { startAccountSync() }
 
 @Throws(Throwable::class)
 suspend fun logout() {

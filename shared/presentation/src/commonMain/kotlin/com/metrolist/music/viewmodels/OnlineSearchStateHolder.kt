@@ -37,6 +37,9 @@ class OnlineSearchStateHolder(
     val summaryPage = MutableStateFlow<SearchSummaryPage?>(null)
     val viewStateMap = MutableStateFlow<Map<String, ItemsPage?>>(emptyMap())
 
+    /** The failure of the latest first-page request that failed; nothing here clears it. */
+    val error = MutableStateFlow<Throwable?>(null)
+
     private suspend fun resolveSearchMetadata(items: List<YTItem>): List<YTItem> =
         coroutineScope {
             val knownDurations =
@@ -98,6 +101,7 @@ class OnlineSearchStateHolder(
                             .filterVideoSongs(hideVideoSongs)
                             .filterYoutubeShorts(hideYoutubeShorts)
                 }.onFailure {
+                    error.value = it
                     reportException(it)
                 }
         }
@@ -145,6 +149,7 @@ class OnlineSearchStateHolder(
                                     )
                                 viewStateMap.update { it + (filter.value to page) }
                             }.onFailure {
+                                error.value = it
                                 reportException(it)
                             }
                     }

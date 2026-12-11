@@ -28,12 +28,16 @@ class AlbumStateHolder(
             .stateIn(scope, SharingStarted.Eagerly, null)
     var otherVersions = MutableStateFlow<List<AlbumItem>>(emptyList())
 
+    /** The failure of the last fetch; the stored album, if any, is still shown. */
+    val error = MutableStateFlow<Throwable?>(null)
+
     init {
         scope.launch {
             val album = database.album(albumId).first()
             YouTube
                 .album(albumId)
                 .onSuccess {
+                    error.value = null
                     playlistId.value = it.album.playlistId
                     otherVersions.value = it.otherVersions
                     database.transaction {
@@ -44,6 +48,7 @@ class AlbumStateHolder(
                         }
                     }
                 }.onFailure {
+                    error.value = it
                     reportException(it)
                     if (it.message?.contains("NOT_FOUND") == true) {
                         database.query {

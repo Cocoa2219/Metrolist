@@ -25,4 +25,11 @@ class NormalizationGainTest {
     fun `missing loudness disables normalization`() {
         assertNull(normalizationGainMb(null, null, -14f))
     }
+
+    @Test
+    fun `attenuation turns down and never boosts`() {
+        assertEquals(0.5f, attenuationOf(-602), 0.001f)
+        assertEquals(1f, attenuationOf(300))
+        assertEquals(1f, attenuationOf(null))
+    }
 }

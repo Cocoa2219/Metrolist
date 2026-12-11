@@ -1,0 +1,287 @@
+package com.metrolist.music.ios
+
+import co.touchlab.kermit.Logger
+import com.metrolist.innertube.YouTube
+import com.metrolist.innertube.utils.parseCookieString
+import com.metrolist.music.constants.AddToPlaylistPosition
+import com.metrolist.music.constants.AddToPlaylistPositionKey
+import com.metrolist.music.constants.InnerTubeCookieKey
+import com.metrolist.music.constants.YtmSyncKey
+import com.metrolist.music.core.PlatformContext
+import com.metrolist.music.core.nowLocalDateTime
+import com.metrolist.music.db.entities.ArtistEntity
+import com.metrolist.music.db.entities.PlaylistEntity
+import com.metrolist.music.extensions.toEnum
+import com.metrolist.music.models.toMediaMetadata
+import com.metrolist.music.playback.IosPlayer
+import com.metrolist.music.playback.IosPlayerController
+import com.metrolist.music.utils.ArtistNameAliases
+import com.metrolist.music.utils.dataStore
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+
+// Everything that changes the library: the database first, then YouTube Music when an account is
+// logged in, as the Android menus and screens do. With SampleMode on these change the sample
+// library instead and never write to the database or the account.
+
+private val scope =
+    CoroutineScope(
+        SupervisorJob() + Dispatchers.Default +
+            CoroutineExceptionHandler { _, e -> Logger.e(e, "LibraryActions") { "A library action failed" } },
+    )
+
+private val database get() = SharedDependencies.database
+private val syncUtils get() = SharedDependencies.syncUtils
+
+private fun act(block: suspend () -> Unit) {
+    scope.launch { block() }
+}
+
+/**
+ * Everything the star is on for: liked songs, saved albums and playlists (by their database and
+ * YouTube ids) and subscribed artists. Not for SampleMode, whose favourites are in the player state.
+ */
+fun likedIds(): Flow<List<String>> =
+    flow {
+        val database = SharedDependencies.database
+        emitAll(
+            combine(
+                // The count is only what tells that the liked songs changed.
+                database.likedSongsCount().map { database.likedSongIds() },
+                database.albumsLikedByCreateDateAsc().map { albums -> albums.map { it.id } },
+                database.artistsBookmarkedByCreateDateAsc().map { artists -> artists.map { it.id } },
+                database.playlistsByCreateDateAsc().map { playlists -> playlists.flatMap { listOfNotNull(it.id, it.playlist.browseId) } },
+            ) { songs, albums, artists, playlists -> songs + albums + artists + playlists },
+        )
+    }.catch {
+        Logger.e(it, "LibraryActions") { "The liked items could not be read" }
+        emit(emptyList())
+    }.flowOn(Dispatchers.Default)
+
+/** Likes or unlikes a song, saves or removes an album or playlist, subscribes to or unsubscribes from an artist. */
+fun toggleLike(item: Item) {
+    if (sampleMode) {
+        IosPlayer.toggleFavourite(item.id)
+        return
+    }
+    when (item.kind) {
+        ItemKind.SONG -> IosPlayerController.toggleLike(item.toMediaMetadata())
+        ItemKind.ALBUM -> act { toggleAlbum(item.id) }
+        ItemKind.ARTIST -> act { toggleArtist(item) }
+        ItemKind.PLAYLIST -> if (item.id != LIKED_SONGS_ID && item.id != DOWNLOADED_SONGS_ID) act { togglePlaylist(item.id) }
+        ItemKind.OTHER -> Unit
+    }
+}
+
+// As the Android album menu: an album the library has never seen is stored with its songs first.
+private suspend fun toggleAlbum(id: String) {
+    if (database.albumEntity(id) == null) database.insert(YouTube.album(id).getOrThrow())
+    database.albumEntity(id)?.let { database.update(it.toggleLike()) }
+}
+
+private suspend fun toggleArtist(item: Item) {
+    val stored = database.artistEntity(item.id)
+    val artist =
+        (stored ?: ArtistEntity(id = item.id, name = ArtistNameAliases.resolve(item.id, item.title), thumbnailUrl = item.thumbnail))
+            .localToggleLike()
+    if (stored == null) database.insert(artist) else database.update(artist)
+    val channelId = artist.channelId ?: YouTube.getChannelId(item.id)
+    if (channelId.isNotEmpty()) syncUtils.subscribeChannel(channelId, artist.bookmarkedAt != null)
+}
+
+/** [id] is a database id or a YouTube playlist id. */
+private suspend fun togglePlaylist(id: String) {
+    val stored = (database.playlistBlocking(id) ?: database.playlistByBrowseId(id).first())?.playlist
+    if (stored != null) {
+        // The user's own playlists are deleted from their page, not unsaved.
+        if (!stored.isEditable) database.update(stored.toggleLike())
+        return
+    }
+    // As the Android playlist page: the playlist is saved with the songs loaded so far.
+    val page = YouTube.playlist(id).getOrThrow()
+    val playlist = page.playlist
+    val entity =
+        PlaylistEntity(
+            name = playlist.title,
+            browseId = playlist.id,
+            thumbnailUrl = playlist.thumbnail,
+            isEditable = playlist.isEditable,
+            remoteSongCount = playlist.songCountText?.let { Regex("""\d+""").find(it)?.value?.toIntOrNull() },
+            playEndpointParams = playlist.playEndpoint?.params,
+            shuffleEndpointParams = playlist.shuffleEndpoint?.params,
+            radioEndpointParams = playlist.radioEndpoint?.params,
+        ).toggleLike()
+    val songs = page.songs.map { it.toMediaMetadata() }
+    database.withTransaction {
+        insert(entity)
+        songs.forEach { insert(it) }
+        playlistBlocking(entity.id)?.let { addSongsToPlaylist(it, songs.map { song -> song.id to song.setVideoId }) }
+    }
+}
+
+/**
+ * Takes [item] out of what [kind] lists; the list follows from the database. False when the row can
+ * only be hidden: SampleMode, the history (its events have no delete by song) and the downloads.
+ */
+fun removeFromLibrary(kind: LibraryKind, item: Item): Boolean {
+    if (sampleMode || kind == LibraryKind.HISTORY || kind == LibraryKind.DOWNLOADED) return false
+    act {
+        when (kind) {
+            LibraryKind.SONGS ->
+                if (database.songEntity(item.id)?.inLibrary != null) IosPlayerController.toggleLibrary(item.toMediaMetadata())
+            LibraryKind.ALBUMS -> if (database.albumEntity(item.id)?.bookmarkedAt != null) toggleAlbum(item.id)
+            LibraryKind.ARTISTS -> if (database.artistEntity(item.id)?.bookmarkedAt != null) toggleArtist(item)
+            // A playlist of the user's own stays: it is deleted from its page, after a question.
+            else -> if (database.playlistBlocking(item.id)?.playlist?.bookmarkedAt != null) togglePlaylist(item.id)
+        }
+    }
+    return true
+}
+
+/** Clears what [kind] lists for good; false when the rows can only be hidden (everything but the history, and SampleMode). */
+fun clearLibrary(kind: LibraryKind): Boolean {
+    if (sampleMode || kind != LibraryKind.HISTORY) return false
+    act { database.clearListenHistory() }
+    return true
+}
+
+private suspend fun syncsWithAccount(): Boolean {
+    val settings = PlatformContext.INSTANCE.dataStore.data.first()
+    return (settings[YtmSyncKey] ?: true) && "SAPISID" in parseCookieString(settings[InnerTubeCookieKey].orEmpty())
+}
+
+/**
+ * The new playlist, also created on YouTube Music when an account is logged in and sync is on;
+ * null when it could not be stored.
+ */
+@Throws(Throwable::class)
+suspend fun createPlaylist(name: String): Item? {
+    if (sampleMode) return sample { createPlaylist(name) }
+    val playlist = PlaylistEntity(name = name, bookmarkedAt = nowLocalDateTime(), isEditable = true)
+    val syncWithYouTube = syncsWithAccount()
+    // No answer comes if the row could not be written, hence the limit.
+    val id =
+        withTimeoutOrNull(30_000) {
+            suspendCancellableCoroutine { continuation ->
+                syncUtils.createPlaylist(playlist, syncWithYouTube) { id, _ -> continuation.resume(id) }
+            }
+        }
+    return id?.let { Item(it, ItemKind.PLAYLIST, name, null, null, false) }
+}
+
+/** Adds the songs among [songs] that the playlist does not have yet; [LIKED_SONGS_ID] likes them instead. */
+@Throws(Throwable::class)
+suspend fun addToPlaylist(playlistId: String, songs: List<Item>) {
+    if (sampleMode) return SampleData.addToPlaylist(playlistId, songs)
+    val metadata = songs.filter { it.kind == ItemKind.SONG }.map { it.toMediaMetadata() }.distinctBy { it.id }
+    if (playlistId == LIKED_SONGS_ID) {
+        metadata.forEach { if (database.songEntity(it.id)?.liked != true) IosPlayerController.toggleLike(it) }
+        return
+    }
+    val playlist = database.playlistBlocking(playlistId) ?: return
+    database.withTransaction { metadata.forEach { insert(it) } }
+    // ponytail: Android asks before adding a song twice; there is no such dialog here, so it is left out.
+    val present = metadata.map { it.id }.chunked(500).flatMap { database.playlistDuplicates(playlistId, it) }.toSet()
+    val ids = metadata.map { it.id }.filterNot { it in present }
+    if (ids.isEmpty()) return
+    val position = PlatformContext.INSTANCE.dataStore.data.first()[AddToPlaylistPositionKey].toEnum(AddToPlaylistPosition.BEGINNING)
+    database.addSongsToPlaylist(playlist, ids.map { it to null }, prepend = position.prepend)
+    playlist.playlist.browseId?.let { syncUtils.scheduleAddToPlaylist(it, playlist.id, ids) }
+}
+
+// The playlist edits follow Android's LocalPlaylistScreen, and like it only touch a playlist that can be edited.
+
+private suspend fun editablePlaylist(playlistId: String): PlaylistEntity? =
+    database.playlistBlocking(playlistId)?.playlist?.takeIf { it.isEditable }
+
+fun renamePlaylist(playlistId: String, name: String) {
+    if (sampleMode || name.isBlank()) return
+    act {
+        val playlist = editablePlaylist(playlistId) ?: return@act
+        database.update(playlist.copy(name = name, lastUpdateTime = nowLocalDateTime()))
+        playlist.browseId?.let { YouTube.renamePlaylist(it, name) }
+    }
+}
+
+/** Also deletes the playlist on YouTube Music when it is one of the account's. */
+fun deletePlaylist(playlistId: String) {
+    if (sampleMode) return
+    act {
+        val playlist = editablePlaylist(playlistId) ?: return@act
+        database.delete(playlist)
+        playlist.browseId?.let { YouTube.deletePlaylist(it) }
+    }
+}
+
+/** [position] is the song's place in the playlist's own order, from 0. */
+fun removeFromPlaylist(playlistId: String, position: Int) {
+    if (sampleMode) return
+    act {
+        val playlist = editablePlaylist(playlistId) ?: return@act
+        val map = database.playlistSongMaps(playlistId, position).firstOrNull { it.position == position } ?: return@act
+        database.withTransaction {
+            move(playlistId, position, Int.MAX_VALUE)
+            delete(map.copy(position = Int.MAX_VALUE))
+        }
+        playlist.browseId?.let { syncUtils.scheduleRemoveFromPlaylist(it, map.songId, playlistId) { map.setVideoId } }
+    }
+}
+
+fun movePlaylistSong(playlistId: String, from: Int, to: Int) {
+    if (sampleMode || from == to) return
+    act {
+        val playlist = editablePlaylist(playlistId) ?: return@act
+        database.withTransaction { move(playlistId, from, to) }
+        val browseId = playlist.browseId ?: return@act
+        val maps = database.playlistSongMaps(playlistId, 0)
+        maps.getOrNull(to)?.setVideoId?.let { YouTube.moveSongPlaylist(browseId, it, maps.getOrNull(to + 1)?.setVideoId) }
+    }
+}
+
+/**
+ * Brings the account's library in when one is logged in, sync is on and the last full sync is old
+ * enough; does nothing otherwise. Called after the session is restored, after a login and when
+ * SampleMode is turned off.
+ */
+fun startAccountSync() {
+    if (sampleMode) return
+    runCatching { syncUtils.tryAutoSync() }
+        .onFailure { Logger.e(it, "LibraryActions") { "The account sync could not be started" } }
+}
+
+/** A full sync with the account, whatever the age of the last one; returns when it is done. */
+@Throws(Throwable::class)
+suspend fun syncNow() {
+    if (!sampleMode) syncUtils.performFullSyncSuspend()
+}
+
+/** Asks for what [kind] lists to be synced with the account; the rows follow as the sync writes them. */
+fun syncLibrary(kind: LibraryKind) {
+    if (sampleMode) return
+    runCatching {
+        when (kind) {
+            LibraryKind.SONGS -> {
+                syncUtils.syncLikedSongs()
+                syncUtils.syncLibrarySongs()
+            }
+            LibraryKind.ALBUMS -> syncUtils.syncLikedAlbums()
+            LibraryKind.ARTISTS -> syncUtils.syncArtistsSubscriptions()
+            LibraryKind.PLAYLISTS -> syncUtils.syncSavedPlaylists()
+            LibraryKind.DOWNLOADED, LibraryKind.HISTORY -> Unit
+        }
+    }.onFailure { Logger.e(it, "LibraryActions") { "The library sync could not be started" } }
+}

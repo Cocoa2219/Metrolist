@@ -18,11 +18,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class LyricsStateHolder(private val scope: CoroutineScope) {
-    companion object {
-        private val timestampRegex = Regex("\\[\\d{1,2}:\\d{2}")
-    }
+private val timestampRegex = Regex("\\[\\d{1,2}:\\d{2}")
 
+class LyricsStateHolder(private val scope: CoroutineScope) {
     private var processJob: kotlinx.coroutines.Job? = null
 
     private val _lines = MutableStateFlow<List<LyricsEntry>>(emptyList())
@@ -40,24 +38,7 @@ class LyricsStateHolder(private val scope: CoroutineScope) {
         processJob?.cancel()
         processJob = scope.launch {
             val processedLines = withContext(Dispatchers.Default) {
-                if (lyrics == null || lyrics == LYRICS_NOT_FOUND) {
-                    emptyList()
-                } else {
-                    val isLrc = isTtml(lyrics) || timestampRegex.containsMatchIn(lyrics)
-                    val parsedLines = if (isLrc) LyricsUtils.parseLyrics(lyrics) else emptyList()
-                    
-                    if (parsedLines.isNotEmpty()) {
-                        listOf(LyricsEntry.HEAD_LYRICS_ENTRY) + parsedLines
-                    } else {
-                        // Fallback for unsynced or invalid LRC
-                        val baseTime = 1000000L
-                        lyrics.lines()
-                            .filter { it.isNotBlank() && !timestampRegex.containsMatchIn(it) }
-                            .mapIndexed { index, line ->
-                                LyricsEntry(baseTime + index, line)
-                            }
-                    }
-                }
+                parseLyricsEntries(lyrics)
             }
             
             _lines.value = processedLines
@@ -83,6 +64,30 @@ class LyricsStateHolder(private val scope: CoroutineScope) {
         }
     }
 }
+
+/**
+ * The lines of stored [lyrics]. Synced ones start with [LyricsEntry.HEAD_LYRICS_ENTRY]; plain text
+ * becomes lines with made-up, increasing times.
+ */
+internal fun parseLyricsEntries(lyrics: String?): List<LyricsEntry> =
+    if (lyrics == null || lyrics == LYRICS_NOT_FOUND) {
+        emptyList()
+    } else {
+        val isLrc = isTtml(lyrics) || timestampRegex.containsMatchIn(lyrics)
+        val parsedLines = if (isLrc) LyricsUtils.parseLyrics(lyrics) else emptyList()
+
+        if (parsedLines.isNotEmpty()) {
+            listOf(LyricsEntry.HEAD_LYRICS_ENTRY) + parsedLines
+        } else {
+            // Fallback for unsynced or invalid LRC
+            val baseTime = 1000000L
+            lyrics.lines()
+                .filter { it.isNotBlank() && !timestampRegex.containsMatchIn(it) }
+                .mapIndexed { index, line ->
+                    LyricsEntry(baseTime + index, line)
+                }
+        }
+    }
 
 internal fun mergeLyricsList(lines: List<LyricsEntry>, showIntervalIndicator: Boolean): List<LyricsListItem> {
     val result = mutableListOf<LyricsListItem>()

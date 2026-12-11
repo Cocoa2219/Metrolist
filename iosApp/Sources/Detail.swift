@@ -7,10 +7,8 @@ struct AlbumView: View {
     let id: String
 
     var body: some View {
-        Loader {
-            try await BrowseKt.album(browseId: id)
-        } content: { detail in
-            DetailPage(detail: detail, numbered: true)
+        DetailLoader(make: { AlbumModel(browseId: id) }) { (detail: Detail, state: DetailState, model: DetailModel) in
+            DetailPage(detail: detail, numbered: true, state: state, loadMore: { model.loadMore() }, toggleLibrary: { model.toggleLibrary() })
         }
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -20,10 +18,8 @@ struct PlaylistView: View {
     let id: String
 
     var body: some View {
-        Loader {
-            try await BrowseKt.playlist(playlistId: id)
-        } content: { detail in
-            DetailPage(detail: detail, numbered: false)
+        DetailLoader(make: { PlaylistModel(playlistId: id) }) { (detail: Detail, state: DetailState, model: DetailModel) in
+            DetailPage(detail: detail, numbered: false, state: state, loadMore: { model.loadMore() }, toggleLibrary: { model.toggleLibrary() })
         }
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -33,12 +29,63 @@ struct ArtistView: View {
     let id: String
 
     var body: some View {
-        Loader {
-            try await BrowseKt.artist(browseId: id)
-        } content: { detail in
-            ArtistDetailPage(detail: detail)
+        DetailLoader(make: { ArtistModel(browseId: id) }) { (detail: Detail, state: DetailState, model: DetailModel) in
+            ArtistDetailPage(detail: detail, state: state, toggleLibrary: { model.toggleLibrary() })
         }
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Makes a page's model, waits for its first load behind `Loader` (progress, retryable error), then
+/// hands the content every later state: library changes, more tracks, a failed refresh.
+struct DetailLoader<Content: View>: View {
+    let make: () -> DetailModel
+    @ViewBuilder let content: (Detail, DetailState, DetailModel) -> Content
+
+    var body: some View {
+        Loader { () async throws -> ScreenBox<DetailModel> in
+            // A box whose load failed is dropped here, which closes its model; retrying makes a new one.
+            let box: ScreenBox<DetailModel> = ScreenBox<DetailModel>(make)
+            try await box.model.awaitLoaded()
+            return box
+        } content: { (box: ScreenBox<DetailModel>) in
+            DetailObserver(box: box, content: content)
+        }
+    }
+}
+
+private struct DetailObserver<Content: View>: View {
+    let box: ScreenBox<DetailModel>
+    let content: (Detail, DetailState, DetailModel) -> Content
+
+    @State private var state: DetailState?
+
+    var body: some View {
+        let current: DetailState = state ?? box.model.state.value
+        Group {
+            if let detail: Detail = current.detail {
+                content(detail, current, box.model)
+            }
+        }
+        .task {
+            for await next in box.model.state {
+                state = next
+            }
+        }
+    }
+}
+
+/// A failed refresh or page, shown in line with the content it could not update.
+struct DetailErrorRow: View {
+    let message: String
+
+    var body: some View {
+        Label(message, systemImage: "wifi.exclamationmark")
+            .font(Theme.Fonts.rowSubtitle)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Theme.Spacing.margin)
+            .padding(.vertical, 12)
     }
 }
 
@@ -179,10 +226,19 @@ final class DetailDownloadStore {
 struct DetailPage: View {
     let detail: Detail
     let numbered: Bool
+    let state: DetailState
+    /// Called when the end of the track list comes on screen.
+    let loadMore: () -> Void
+    /// Saves the page to the library or takes it out.
+    let toggleLibrary: () -> Void
 
     @State private var palette: ArtworkPalette?
     @State private var showsTitle: Bool = false
     @State private var showsAbout: Bool = false
+    @State private var renaming: Bool = false
+    @State private var newName: String = ""
+    @State private var deleting: Bool = false
+    @Environment(\.dismiss) private var dismiss: DismissAction
     @Environment(\.colorScheme) private var colorScheme: ColorScheme
     @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
     @Environment(AppModel.self) private var app: AppModel
@@ -207,12 +263,38 @@ struct DetailPage: View {
                 if detail.id != likedSongsID {
                     libraryButton
                 }
-                DetailMoreMenu(detail: detail, app: app, player: player, showsAbout: $showsAbout)
+                DetailMoreMenu(
+                    detail: detail,
+                    app: app,
+                    player: player,
+                    showsAbout: $showsAbout,
+                    onRename: renameAction,
+                    onDelete: deleteAction
+                )
             }
         }
         .tint(Color.primary)
         .sheet(isPresented: $showsAbout) {
             DetailAboutSheet(detail: detail)
+        }
+        .alert("edit_playlist", isPresented: $renaming) {
+            TextField("playlist_name", text: $newName)
+            Button("cancel", role: .cancel) {}
+            Button("save") {
+                LibraryActionsKt.renamePlaylist(playlistId: detail.id, name: newName)
+            }
+        }
+        .confirmationDialog(
+            Text(verbatim: String(format: String(localized: "delete_playlist_confirm"), detail.title)),
+            isPresented: $deleting,
+            titleVisibility: .visible
+        ) {
+            Button(role: .destructive) {
+                LibraryActionsKt.deletePlaylist(playlistId: detail.id)
+                dismiss()
+            } label: {
+                Text("delete")
+            }
         }
         .task(id: detail.thumbnail) {
             let loaded: ArtworkPalette? = await ArtworkPalette.load(detail.thumbnail)
@@ -223,6 +305,22 @@ struct DetailPage: View {
     }
 
     private var isWide: Bool { sizeClass == .regular }
+
+    /// Only a playlist of the user's own can be renamed or deleted.
+    private var renameAction: (() -> Void)? {
+        guard detail.isEditable else { return nil }
+        return {
+            newName = detail.title
+            renaming = true
+        }
+    }
+
+    private var deleteAction: (() -> Void)? {
+        guard detail.isEditable else { return nil }
+        return {
+            deleting = true
+        }
+    }
 
     /// The scroll distance after which the big title is under the bar.
     private var titleThreshold: CGFloat { isWide ? 120 : 330 }
@@ -246,10 +344,10 @@ struct DetailPage: View {
     }
 
     private var libraryButton: some View {
-        let added: Bool = player.isFavourite(detail.id)
+        let added: Bool = state.inLibrary || player.isFavourite(detail.id)
         let label: LocalizedStringKey = added ? "remove_from_library" : "add_to_library"
         return Button {
-            player.toggleFavourite(detail.id)
+            toggleLibrary()
         } label: {
             Image(systemName: added ? "checkmark" : "plus")
                 .contentTransition(.symbolEffect(.replace))
@@ -280,6 +378,19 @@ struct DetailPage: View {
                     ItemActions.play(tracks, at: index)
                 }
             }
+            if state.isLoadingMore {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+            }
+            if let failure: String = state.error {
+                DetailErrorRow(message: failure)
+            }
+            Color.clear
+                .frame(height: 1)
+                .task(id: tracks.count) {
+                    loadMore()
+                }
         }
     }
 
@@ -601,6 +712,9 @@ struct DetailMoreMenu: View {
     let app: AppModel
     let player: PlayerModel
     @Binding var showsAbout: Bool
+    /// Set for a playlist of the user's own.
+    var onRename: (() -> Void)? = nil
+    var onDelete: (() -> Void)? = nil
 
     var body: some View {
         let store: DetailDownloadStore = DetailDownloadStore.shared
@@ -622,6 +736,20 @@ struct DetailMoreMenu: View {
                         showsAbout = true
                     } label: {
                         Label("about", systemImage: "info.circle")
+                    }
+                }
+            }
+            if let rename: (() -> Void) = onRename, let delete: (() -> Void) = onDelete {
+                Section {
+                    Button {
+                        rename()
+                    } label: {
+                        Label("edit_playlist", systemImage: "pencil")
+                    }
+                    Button(role: .destructive) {
+                        delete()
+                    } label: {
+                        Label("delete", systemImage: "trash")
                     }
                 }
             }
@@ -806,6 +934,9 @@ struct DetailTrackRow: View {
 
 struct ArtistDetailPage: View {
     let detail: Detail
+    let state: DetailState
+    /// Subscribes to the artist or unsubscribes.
+    let toggleLibrary: () -> Void
 
     @State private var palette: ArtworkPalette?
     @State private var showsTitle: Bool = false
@@ -881,11 +1012,14 @@ struct ArtistDetailPage: View {
                     .padding(.top, 16)
             }
             if !detail.tracks.isEmpty {
-                DetailTopSongs(tracks: detail.tracks, tint: tint)
+                DetailTopSongs(tracks: detail.tracks, more: detail.tracksMoreEndpoint, tint: tint)
                     .padding(.top, Theme.Spacing.section)
             }
             ShelfList(shelves: detail.shelves)
                 .padding(.top, Theme.Spacing.section)
+            if let failure: String = state.error {
+                DetailErrorRow(message: failure)
+            }
             about(tint)
         }
         .padding(.bottom, 40)
@@ -963,7 +1097,7 @@ struct ArtistDetailPage: View {
     }
 
     private func buttons(_ tint: DetailTint) -> some View {
-        let liked: Bool = player.isFavourite(detail.id)
+        let liked: Bool = state.inLibrary || player.isFavourite(detail.id)
         let likeLabel: LocalizedStringKey = liked ? "action_remove_like" : "action_like"
         return HStack(spacing: DetailMetrics.heroButtonGap) {
             DetailRoundButton(systemImage: "shuffle", label: "shuffle", tint: tint) {
@@ -971,20 +1105,20 @@ struct ArtistDetailPage: View {
             }
             playButton(tint)
             DetailRoundButton(systemImage: liked ? "star.fill" : "star", label: likeLabel, tint: tint) {
-                player.toggleFavourite(detail.id)
+                toggleLibrary()
             }
         }
     }
 
     @ViewBuilder
     private func sideButtons(_ tint: DetailTint) -> some View {
-        let liked: Bool = player.isFavourite(detail.id)
+        let liked: Bool = state.inLibrary || player.isFavourite(detail.id)
         let likeLabel: LocalizedStringKey = liked ? "action_remove_like" : "action_like"
         DetailRoundButton(systemImage: "shuffle", label: "shuffle", tint: tint) {
             ItemActions.play(detail.tracks, shuffled: true)
         }
         DetailRoundButton(systemImage: liked ? "star.fill" : "star", label: likeLabel, tint: tint) {
-            player.toggleFavourite(detail.id)
+            toggleLibrary()
         }
     }
 
@@ -1098,11 +1232,13 @@ struct DetailLatestReleaseCard: View {
 /// The artist's top songs in columns of four that page sideways; the header opens the full list.
 struct DetailTopSongs: View {
     let tracks: [Item]
+    /// Where the full list is, when the page shows only the first songs.
+    let more: String?
     let tint: DetailTint
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.headerToContent) {
-            SectionHeader(title: "Top Songs", route: Route.items(title: "Top Songs", items: tracks))
+            SectionHeader(title: "Top Songs", route: Route.items(title: "Top Songs", items: tracks, more: more))
             Carousel(spacing: Theme.Spacing.cardGap) {
                 ForEach(Array(columns.enumerated()), id: \.offset) { columnIndex, column in
                     DetailTopSongsColumn(tracks: tracks, column: column, firstIndex: columnIndex * DetailMetrics.songsPerColumn, tint: tint)

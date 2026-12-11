@@ -1,6 +1,7 @@
 package com.metrolist.music.ios
 
 import com.metrolist.music.playback.IosPlayer
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.random.Random
 
 internal class SampleArtist(val id: String, val name: String, val picture: String, val followers: String, val about: String)
@@ -35,6 +36,9 @@ private class SamplePlaylist(
 internal object SampleData {
     private const val OWNER = "You"
     private const val EDITOR = "Metrolist"
+
+    /** Goes up with every edit of the sample library, for the flows that show it. */
+    val version = MutableStateFlow(0)
 
     private val artistsById = sampleArtists.associateBy { it.id }
     private val albumsById = sampleAlbums.associateBy { it.id }
@@ -284,6 +288,7 @@ internal object SampleData {
     fun createPlaylist(name: String): Item {
         val playlist = SamplePlaylist("pl-user-${playlists.size}", name.trim().ifEmpty { "New playlist" }, OWNER, "", mutableListOf())
         playlists += playlist
+        version.value++
         return playlist.item()
     }
 
@@ -293,8 +298,13 @@ internal object SampleData {
             IosPlayer.setFavourites(IosPlayer.state.value.favouriteIds + songsToAdd.map { it.id })
         } else {
             playlists.firstOrNull { it.id == playlistId }?.songs?.addAll(songsToAdd)
+            version.value++
         }
     }
+
+    /** The most played songs, artists and albums, the same whatever the period. */
+    fun stats(): Triple<List<Item>, List<Item>, List<Item>> =
+        Triple(songs.take(20), sampleArtists.map { it.item() }, sampleAlbums.take(8).map { it.item() })
 
     /** What plays on after [queued] ends: other popular songs, the same every time. */
     fun autoplayAfter(queued: List<Item>): List<Item> {

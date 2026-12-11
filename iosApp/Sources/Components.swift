@@ -650,7 +650,7 @@ struct ItemMenu: View {
         let liked: Bool = player.isFavourite(item.id)
         let title: LocalizedStringKey = liked ? "action_remove_like" : "action_like"
         return Button {
-            player.toggleFavourite(item.id)
+            player.toggleFavourite(item)
         } label: {
             Label(title, systemImage: liked ? "star.fill" : "star")
         }
@@ -705,7 +705,7 @@ struct ShelfView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.headerToContent) {
-            SectionHeader(title: shelf.title, route: shelf.style == ShelfStyle.topPicks ? nil : Route.items(title: shelf.title, items: shelf.items))
+            SectionHeader(title: shelf.title, route: shelf.style == ShelfStyle.topPicks ? nil : Route.items(title: shelf.title, items: shelf.items, more: shelf.moreEndpoint))
             content
         }
     }
@@ -799,6 +799,8 @@ struct SongColumns: View {
 struct ItemListView: View {
     let title: String
     let items: [Item]
+    /// Called when the end of the list comes on screen.
+    var onEnd: (() -> Void)? = nil
 
     var body: some View {
         ScrollView {
@@ -810,10 +812,17 @@ struct ItemListView: View {
                         }
                         Divider().padding(.leading, Theme.Size.rowArtwork + Theme.Spacing.rowTextGap)
                     }
+                    if let onEnd {
+                        Color.clear
+                            .frame(height: 1)
+                            .task(id: items.count) {
+                                onEnd()
+                            }
+                    }
                 }
                 .padding(.horizontal, Theme.Spacing.listMargin)
             } else {
-                ItemGrid(items: items)
+                ItemGrid(items: items, onEnd: onEnd)
             }
         }
         .navigationTitle(Text(verbatim: title))
@@ -821,19 +830,59 @@ struct ItemListView: View {
     }
 }
 
+/// An artist section's "see all": the section's items until the full list arrives, then that list,
+/// continued page by page as its end is reached. A list that cannot be loaded leaves the section's items.
+struct ArtistItemsView: View {
+    let title: String
+    let preview: [Item]
+
+    @State private var box: ScreenBox<ArtistItemsModel>
+    @State private var loaded: [Item] = []
+
+    init(title: String, preview: [Item], endpoint: String) {
+        self.title = title
+        self.preview = preview
+        _box = State(initialValue: ScreenBox<ArtistItemsModel> { ArtistItemsModel(endpoint: endpoint) })
+    }
+
+    var body: some View {
+        ItemListView(title: title, items: loaded.isEmpty ? preview : loaded) {
+            box.model.loadMore()
+        }
+        .task {
+            for await items in box.model.items {
+                loaded = items
+            }
+        }
+    }
+}
+
 /// Cards in as many 180 pt columns as fit (two on an iPhone).
 struct ItemGrid: View {
     let items: [Item]
+    /// Called when the end of the grid comes on screen.
+    var onEnd: (() -> Void)? = nil
 
     var body: some View {
         LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 150, maximum: 240), spacing: Theme.Spacing.gridGap, alignment: .top)],
+            columns: [GridItem(
+                .adaptive(minimum: AppSettings.shared.gridMinimum(regular: false), maximum: 240),
+                spacing: Theme.Spacing.gridGap,
+                alignment: .top
+            )],
             spacing: 20
         ) {
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                 ItemLink(item: item, siblings: items) {
                     SquareCard(item: item, size: nil)
                 }
+            }
+            if let onEnd {
+                Color.clear
+                    .frame(height: 1)
+                    .task(id: items.count) {
+                        onEnd()
+                    }
             }
         }
         .padding(.horizontal, Theme.Spacing.listMargin)
@@ -910,8 +959,12 @@ struct RouteView: View {
             ArtistView(id: id)
         case .playlist(let id):
             PlaylistView(id: id)
-        case .items(let title, let items):
-            ItemListView(title: title, items: items)
+        case .items(let title, let items, let more):
+            if let more {
+                ArtistItemsView(title: title, preview: items, endpoint: more)
+            } else {
+                ItemListView(title: title, items: items)
+            }
         case .library(let kind):
             LibraryListView(kind: kind)
         case .category(let id, let title):
@@ -1072,34 +1125,26 @@ struct PlaylistPickerView: View {
     let item: Item
 
     @Environment(\.dismiss) private var dismiss: DismissAction
-    @Environment(AppModel.self) private var app: AppModel
     @State private var showCreate: Bool = false
     @State private var newName: String = ""
-    @State private var reload: Int = 0
+    /// nil until the library has answered.
+    @State private var playlists: [Item]?
 
     var body: some View {
         NavigationStack {
-            Loader {
-                try await BrowseKt.libraryItems(kind: LibraryKind.playlists)
-            } content: { playlists in
-                List {
-                    Button {
-                        showCreate = true
-                    } label: {
-                        Label("create_playlist", systemImage: "plus")
-                    }
-                    ForEach(Array(playlists.enumerated()), id: \.offset) { _, playlist in
-                        Button {
-                            add(to: playlist.id)
-                        } label: {
-                            ItemRow(item: playlist, artworkSize: Theme.Size.rowArtwork, showsAccessory: false)
-                        }
-                        .buttonStyle(.plain)
-                    }
+            Group {
+                if let playlists {
+                    list(playlists)
+                } else {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .listStyle(.plain)
             }
-            .id(reload)
+            .task {
+                for await items in LibraryKt.libraryItems(kind: LibraryKind.playlists) {
+                    // Nothing can be added to the downloads by hand.
+                    playlists = items.filter { (playlist: Item) -> Bool in playlist.id != downloadedSongsID }
+                }
+            }
             .navigationTitle("add_to_playlist")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1124,10 +1169,29 @@ struct PlaylistPickerView: View {
         .presentationDetents([.medium, .large])
     }
 
+    private func list(_ playlists: [Item]) -> some View {
+        List {
+            Button {
+                showCreate = true
+            } label: {
+                Label("create_playlist", systemImage: "plus")
+            }
+            ForEach(Array(playlists.enumerated()), id: \.offset) { _, playlist in
+                Button {
+                    add(to: playlist.id)
+                } label: {
+                    ItemRow(item: playlist, artworkSize: Theme.Size.rowArtwork, showsAccessory: false)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .listStyle(.plain)
+    }
+
     private func add(to playlistId: String) {
         Task {
-            let songs: [Item] = (try? await BrowseKt.tracksOf(item: item)) ?? []
-            try? await BrowseKt.addToPlaylist(playlistId: playlistId, songs: songs)
+            let songs: [Item] = (try? await DetailKt.tracksOf(item: item)) ?? []
+            try? await LibraryActionsKt.addToPlaylist(playlistId: playlistId, songs: songs)
             dismiss()
         }
     }
@@ -1136,11 +1200,8 @@ struct PlaylistPickerView: View {
         let name: String = newName
         newName = ""
         Task {
-            if let created: Item = try? await BrowseKt.createPlaylist(name: name) {
-                await app.reloadPlaylists()
+            if let created: Item = try? await LibraryActionsKt.createPlaylist(name: name) {
                 add(to: created.id)
-            } else {
-                reload += 1
             }
         }
     }
