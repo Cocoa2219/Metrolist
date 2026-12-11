@@ -50,6 +50,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import com.squareup.wire.ProtoAdapter
 import com.squareup.wire.ProtoWriter
 import okio.Buffer
 import okio.ByteString.Companion.toByteString
@@ -508,7 +509,7 @@ class ConnectManager(
 
             fun readMessage(): Message {
                 val sealed = input.readFrame().sealed_ ?: throw IOException("Expected sealed frame")
-                return Message.ADAPTER.decode(ConnectCrypto.openFrame(key, 1 - outbound, inCounter++, sealed.toByteArray()))
+                return Message.ADAPTER.decodeOrIo(ConnectCrypto.openFrame(key, 1 - outbound, inCounter++, sealed.toByteArray()))
             }
 
             val firstInfo = readMessage().device_info ?: return
@@ -752,8 +753,16 @@ class ConnectManager(
                     if (shift > 28) throw IOException("Malformed frame length")
                 }
                 if (size !in 0..MAX_FRAME_BYTES) throw IOException("Frame too large: $size")
-                return Frame.ADAPTER.decode(ByteArray(size).also(::readFully))
+                return Frame.ADAPTER.decodeOrIo(ByteArray(size).also(::readFully))
             }
+
+            // Wire throws IllegalArgumentException for a message that sets two members of a oneof.
+            private fun <T> ProtoAdapter<T>.decodeOrIo(bytes: ByteArray): T =
+                try {
+                    decode(bytes)
+                } catch (e: IllegalArgumentException) {
+                    throw IOException(e)
+                }
 
             private fun OutputStream.writeFrame(frame: Frame) =
                 synchronized(this) {
