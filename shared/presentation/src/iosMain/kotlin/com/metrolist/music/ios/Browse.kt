@@ -8,17 +8,19 @@ import com.metrolist.innertube.models.PlaylistItem
 import com.metrolist.innertube.models.PodcastItem
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.YTItem
+import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.playback.SampleMode
 import com.metrolist.music.ui.utils.resize
 import com.metrolist.music.viewmodels.MoodAndGenresStateHolder
+import com.metrolist.music.viewmodels.YouTubeBrowseStateHolder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 
 // ponytail: flat browse models for the SwiftUI screens, loaded by plain suspend calls;
 // the calls move onto the shared:presentation state holders (see loaded) as those are ported.
-// With SampleMode on every call answers from SampleData; the library, lyrics and category page
-// calls have no live implementation yet and are empty with it off.
+// With SampleMode on every call answers from SampleData; the library and lyrics calls have no
+// live implementation yet and are empty with it off.
 
 enum class ItemKind { SONG, ALBUM, ARTIST, PLAYLIST, OTHER }
 
@@ -258,8 +260,19 @@ suspend fun browseCategories(): List<BrowseCategory> =
         }.distinctBy { it.id }
     }
 
+/** Empty when loading failed; [id] is one of [browseCategories]. */
 @Throws(Throwable::class)
-suspend fun category(id: String): List<Shelf> = if (sampleMode) sample { category(id) } else emptyList()
+suspend fun category(id: String): List<Shelf> =
+    if (sampleMode) {
+        sample { category(id) }
+    } else {
+        loaded {
+            YouTubeBrowseStateHolder(it, PlatformContext.INSTANCE, id.substringBefore(':'), id.substringAfter(':', "").ifEmpty { null })
+        }.result.value?.items.orEmpty().map { section ->
+            val items = section.items.toItems()
+            Shelf(section.title.orEmpty(), items, items.shelfStyle())
+        }
+    }
 
 /** Most recent first. */
 @Throws(Throwable::class)
