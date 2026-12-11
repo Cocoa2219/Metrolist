@@ -1,0 +1,193 @@
+package com.metrolist.music.playback
+
+import com.metrolist.music.db.entities.FormatEntity
+import com.metrolist.music.db.entities.LyricsEntity
+import com.metrolist.music.db.entities.Song
+import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.models.toMediaMetadata
+import com.metrolist.music.playback.queues.Queue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+
+/**
+ * [IosPlayer] as the shared [PlayerController]. Call it on the main thread, like the player.
+ *
+ * ponytail: iOS has no user queue, cast, pitch or network-wait state, so those members are constant;
+ * the song, lyrics and format flows stay empty and [toggleLibrary] does nothing until iOS opens the
+ * database, and [toggleLike] uses the player's own favourites.
+ */
+object IosPlayerController : PlayerController {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val player = IosPlayer
+    private val current get() = player.state.value
+
+    /** [transform] only runs when [key] changes, not on every position tick. */
+    private fun <K, T> derive(key: (PlayerState) -> K, transform: (K) -> T): StateFlow<T> =
+        player.state.map(key).distinctUntilChanged().map(transform)
+            .stateIn(scope, SharingStarted.Eagerly, transform(key(current)))
+
+    private fun <T> derive(value: (PlayerState) -> T): StateFlow<T> = derive(value) { it }
+
+    override val mediaMetadata = derive({ it.current }) { it?.toMediaMetadata() }
+    override val currentSong: StateFlow<Song?> = MutableStateFlow(null)
+    override val currentLyrics: StateFlow<LyricsEntity?> = MutableStateFlow(null)
+    override val currentFormat: StateFlow<FormatEntity?> = MutableStateFlow(null)
+
+    override val state = derive { it.playbackState }
+    override val isPlaying = derive { it.isPlaying }
+    override val isEffectivelyPlaying get() = isPlaying
+    override val playbackError = derive({ it.error }) { message -> message?.let { PlaybackError(0, it) } }
+    override val waitingForNetworkConnection: StateFlow<Boolean> = MutableStateFlow(false)
+    override val currentStreamClient: StateFlow<String?> get() = player.streamClient
+
+    override val queueTitle: StateFlow<String?> get() = player.queueTitle
+    override val queue = derive({ it.queue }) { it.toQueueItems() }
+    override val queueIndex = derive { it.index }
+    // Undoing the shuffle is too slow for every position tick, hence the key; the state is read afresh when it changes.
+    override val currentMediaItemIndex =
+        derive({ Triple(it.queue, it.index, it.shuffle) }) { current.withShuffle(false).index }
+    override val userQueueSize: StateFlow<Int> = MutableStateFlow(0)
+    override val shuffleModeEnabled = derive { it.shuffle }
+    override val repeat = derive { it.repeatMode }
+    override val canSkipPrevious = derive { it.current != null }
+    override val canSkipNext =
+        derive { it.nextIndex(userInitiated = true) != null || (it.autoplay && it.autoplayQueue.isNotEmpty()) }
+
+    override val isMuted: StateFlow<Boolean> get() = player.isMuted
+    override val volume: StateFlow<Float> get() = player.volume
+
+    override val events: Flow<PlayerEvent> get() = player.events
+
+    override val positionMs: Long get() = (current.positionSeconds * 1000).toLong()
+    override val durationMs: Long? get() = current.durationSeconds.takeIf { it > 0 }?.let { (it * 1000).toLong() }
+    override var playWhenReady: Boolean
+        get() = current.playWhenReady
+        set(value) = if (value) player.resume() else player.pause()
+    override val speed: Float get() = player.speed
+    override val pitch: Float get() = 1f
+    override val itemCount: Int get() = current.queue.size
+
+    override var shouldBlockPlaybackChanges: (() -> Boolean)? = null
+    override var allowInternalSync: Boolean = false
+    override var onSkipPrevious: (() -> Unit)? = null
+    override var onSkipNext: (() -> Unit)? = null
+    override var onRestartSong: (() -> Unit)? = null
+
+    private val blocked get() = !allowInternalSync && shouldBlockPlaybackChanges?.invoke() == true
+
+    override fun playQueue(queue: Queue) {
+        if (!blocked) player.playQueue(queue)
+    }
+
+    override fun playNext(items: List<MediaMetadata>) {
+        if (!blocked) player.playNext(items.map { it.toPlayerTrack() })
+    }
+
+    override fun addToQueue(items: List<MediaMetadata>) {
+        if (!blocked) player.addToQueue(items.map { it.toPlayerTrack() })
+    }
+
+    override fun startRadioSeamlessly() {
+        if (shouldBlockPlaybackChanges?.invoke() != true) player.startRadio()
+    }
+
+    override fun togglePlayPause() {
+        if (!blocked) player.togglePlayPause()
+    }
+
+    override fun play() = player.resume()
+
+    override fun pause() = player.pause()
+
+    override fun stop() = player.stop()
+
+    override fun seekTo(position: Long) = player.seek(position / 1000.0)
+
+    override fun seekToNext() {
+        player.next()
+        onSkipNext?.invoke()
+    }
+
+    override fun seekToPrevious() {
+        val state = current
+        if (state.positionSeconds > 3 || state.index <= 0) {
+            player.seek(0.0)
+            player.resume()
+            onRestartSong?.invoke()
+        } else {
+            player.jumpTo(state.index - 1)
+            onSkipPrevious?.invoke()
+        }
+    }
+
+    override fun setShuffle(enabled: Boolean) {
+        if (current.shuffle != enabled) player.toggleShuffle()
+    }
+
+    override fun setRepeatMode(mode: RepeatMode) = player.setRepeatMode(mode)
+
+    override fun setPlaybackSpeed(speed: Float, pitch: Float) = player.setSpeed(speed)
+
+    override fun setVolume(volume: Float) = player.setVolume(volume)
+
+    override fun toggleMute() = player.setMuted(!isMuted.value)
+
+    override fun setMuted(muted: Boolean) = player.setMuted(muted)
+
+    override fun clearUserQueue() = Unit
+
+    override fun skipToQueueItem(index: Int) {
+        if (!blocked) player.jumpTo(index)
+    }
+
+    override fun moveQueueItem(from: Int, to: Int, toUserQueue: Boolean) {
+        if (!blocked) player.moveQueueItem(from, to)
+    }
+
+    override fun restoreQueueItem(index: Int, item: MediaMetadata) {
+        if (!blocked) player.edit { it.withInserted(index, listOf(item.toPlayerTrack())) }
+    }
+
+    override fun itemAt(index: Int): MediaMetadata? = current.withShuffle(false).queue.getOrNull(index)?.toMediaMetadata()
+
+    override fun setQueue(items: List<MediaMetadata>, startIndex: Int, positionMs: Long) {
+        if (items.isEmpty()) return player.stop()
+        // Shuffle only reorders what follows the start track, so the unshuffled start index is also the playback index.
+        player.start(
+            items.map { it.toPlayerTrack() },
+            startIndex,
+            autoplayTracks = emptyList(),
+            title = queueTitle.value,
+            startSeconds = positionMs / 1000.0,
+            playNow = playWhenReady,
+        )
+    }
+
+    override fun insertItems(index: Int, items: List<MediaMetadata>) {
+        val tracks = items.map { it.toPlayerTrack() }
+        player.edit { state -> state.editUnshuffled { it.withInserted(index, tracks) } }
+    }
+
+    override fun removeItems(fromIndex: Int, toIndex: Int) =
+        player.edit { state -> state.editUnshuffled { it.withRemovedRange(fromIndex, toIndex) } }
+
+    override fun clearQueue() = player.stop()
+
+    override fun toggleLike() {
+        current.current?.let { player.toggleFavourite(it.id) }
+    }
+
+    override fun toggleLibrary() = Unit
+
+    override fun refreshSongMetadata(song: Song) = player.refreshMetadata(song.toMediaMetadata())
+
+    override fun dispose() = Unit
+}

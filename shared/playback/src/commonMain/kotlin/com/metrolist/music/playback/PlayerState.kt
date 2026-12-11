@@ -1,5 +1,6 @@
 package com.metrolist.music.playback
 
+import com.metrolist.music.models.MediaMetadata
 import kotlin.random.Random
 
 data class PlayerTrack(
@@ -12,6 +13,8 @@ data class PlayerTrack(
     val album: String? = null,
     val albumId: String? = null,
     val isExplicit: Boolean = false,
+    /** What the track was queued from, when that was a [MediaMetadata]; the other fields are its display form. */
+    val metadata: MediaMetadata? = null,
 )
 
 enum class RepeatMode { OFF, ALL, ONE }
