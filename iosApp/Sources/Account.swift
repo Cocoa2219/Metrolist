@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 import WebKit
 
-/// The account sheet: sign in or out, the sample-data switch and the entry to the settings pages.
+/// The account sheet: the profile with sign in / out on top, then every settings category.
 struct AccountView: View {
     @Environment(AppModel.self) private var app: AppModel
     @Environment(\.dismiss) private var dismiss: DismissAction
@@ -14,17 +14,14 @@ struct AccountView: View {
     var body: some View {
         NavigationStack {
             List {
-                accountSection
+                profileSection
+                SettingsSections()
                 sampleSection
-                settingsSection
             }
             .environment(\.defaultMinListRowHeight, SettingsMetrics.rowHeight)
+            .navigationTitle("account")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    header
-                }
-                .sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         dismiss()
@@ -54,62 +51,63 @@ struct AccountView: View {
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 10) {
-            AccountAvatar(size: SettingsMetrics.headerAvatar)
-            Text("account")
-                .font(Theme.Fonts.headline)
-                .foregroundStyle(Color.primary)
-        }
-        .fixedSize()
-    }
-
-    @ViewBuilder
-    private var accountSection: some View {
-        if let name: String = app.account {
-            Section {
-                HStack(spacing: 12) {
-                    AccountAvatar(size: Theme.Size.rowArtwork)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: name).font(Theme.Fonts.headline)
-                        Text(verbatim: "YouTube Music")
-                            .font(Theme.Fonts.rowSubtitle)
-                            .foregroundStyle(.secondary)
+    /// Avatar, name and the sign in / out button, centred on the sheet's own background.
+    private var profileSection: some View {
+        Section {
+            VStack(spacing: 6) {
+                AccountAvatar(size: SettingsMetrics.profileAvatar)
+                    .padding(.bottom, 6)
+                if let name: String = app.account {
+                    Text(verbatim: name)
+                        .font(Font.title2.bold())
+                        .lineLimit(1)
+                    Text(verbatim: "YouTube Music")
+                        .font(Font.subheadline)
+                        .foregroundStyle(.secondary)
+                    Button("action_logout", role: .destructive) {
+                        confirmLogout = true
                     }
-                }
-                Button("action_logout", role: .destructive) {
-                    confirmLogout = true
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .padding(.top, 10)
+                } else {
+                    Text(verbatim: "YouTube Music")
+                        .font(Font.title2.bold())
+                    Text(verbatim: "Log in to see your library and recommendations.")
+                        .font(Font.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button {
+                        showLogin = true
+                    } label: {
+                        Text("action_login")
+                            .font(Font.headline)
+                            .padding(.horizontal, 28)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .padding(.top, 10)
                 }
             }
-        } else {
-            Section {
-                Button("action_login") {
-                    showLogin = true
-                }
-            } footer: {
-                Text(verbatim: "Log in with your YouTube Music account to see your library and recommendations.")
-            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets())
         }
     }
 
     private var sampleSection: some View {
         Section {
             Toggle(isOn: sampleMode) {
-                Text(verbatim: "Sample data")
+                Label {
+                    Text(verbatim: "Sample data")
+                } icon: {
+                    Image(systemName: "shippingbox")
+                }
             }
         } footer: {
             Text(verbatim: "Shows a built-in catalogue and plays 30-second previews. Turn off to use YouTube Music.")
-        }
-    }
-
-    private var settingsSection: some View {
-        Section {
-            NavigationLink {
-                SettingsRootPage()
-            } label: {
-                Label("settings", systemImage: "gearshape")
-                    .foregroundStyle(Theme.accent)
-            }
         }
     }
 
@@ -136,9 +134,9 @@ struct AccountView: View {
 // MARK: - Shared pieces
 
 private enum SettingsMetrics {
-    /// components.md 4.1: 52 pt rows, 31 pt header glyph.
+    /// 52 pt rows.
     static let rowHeight: CGFloat = 52
-    static let headerAvatar: CGFloat = 31
+    static let profileAvatar: CGFloat = 76
 }
 
 /// UserDefaults keys read by more than one view.
@@ -268,9 +266,10 @@ private struct SettingsClearButton: View {
 
 // MARK: - Settings root
 
-private struct SettingsRootPage: View {
+/// Every settings category, as sections of the account sheet's list.
+private struct SettingsSections: View {
     var body: some View {
-        Form {
+        Group {
             Section {
                 SettingsLink("appearance", systemImage: "paintpalette") {
                     AppearanceSettingsPage()
@@ -325,8 +324,6 @@ private struct SettingsRootPage: View {
                 Text(verbatim: "In this preview, settings are saved on this device. Dark theme, autoplay and the clear actions take effect; the others do not change the app yet.")
             }
         }
-        .navigationTitle("settings")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
