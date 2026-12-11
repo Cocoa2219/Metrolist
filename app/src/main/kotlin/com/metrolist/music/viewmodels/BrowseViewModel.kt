@@ -4,38 +4,16 @@
  */
 
 package com.metrolist.music.viewmodels
- 
+
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.metrolist.innertube.YouTube
-import com.metrolist.innertube.models.YTItem
-import com.metrolist.music.utils.reportException
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.launch
 
 class BrowseViewModel(
     savedStateHandle: SavedStateHandle
 ) : ViewModel() {
-    private val browseId: String? = savedStateHandle.get<String>("browseId")
- 
-    val items = MutableStateFlow<List<YTItem>?>(emptyList())
-    val title = MutableStateFlow<String?>("")
- 
-    init {
-        viewModelScope.launch {
-            browseId?.let {
-                YouTube.browse(browseId, null).onSuccess { result ->
-                    // Store the title
-                    title.value = result.title
- 
-                    // Flatten the nested structure to get all YTItems
-                    val allItems = result.items.flatMap { it.items }
-                    items.value = allItems
-                }.onFailure {
-                    reportException(it)
-                }
-            }
-        }
-    }
+    private val holder = BrowseStateHolder(viewModelScope, savedStateHandle.get<String>("browseId"))
+
+    val items = holder.items
+    val title = holder.title
 }

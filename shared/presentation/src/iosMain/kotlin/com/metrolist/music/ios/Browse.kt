@@ -10,12 +10,15 @@ import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.YTItem
 import com.metrolist.music.playback.SampleMode
 import com.metrolist.music.ui.utils.resize
+import com.metrolist.music.viewmodels.MoodAndGenresStateHolder
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 
 // ponytail: flat browse models for the SwiftUI screens, loaded by plain suspend calls;
-// they move behind shared:presentation state holders once those exist.
-// With SampleMode on every call answers from SampleData; the library, lyrics and category calls
-// have no live implementation yet and are empty with it off.
+// the calls move onto the shared:presentation state holders (see loaded) as those are ported.
+// With SampleMode on every call answers from SampleData; the library, lyrics and category page
+// calls have no live implementation yet and are empty with it off.
 
 enum class ItemKind { SONG, ALBUM, ARTIST, PLAYLIST, OTHER }
 
@@ -238,8 +241,22 @@ suspend fun tracksOf(item: Item): List<Item> =
         ItemKind.OTHER -> emptyList()
     }
 
+/**
+ * A shared state holder loaded to completion: Swift keeps calling plain suspend functions and gets
+ * the flat models, the holder's own launches run inside the call and are cancelled with it.
+ */
+private suspend fun <H> loaded(create: (CoroutineScope) -> H): H = coroutineScope { create(this) }
+
+/** Empty when loading failed; the id carries the params because the moods share one browse id. */
 @Throws(Throwable::class)
-suspend fun browseCategories(): List<BrowseCategory> = if (sampleMode) sample { categories() } else emptyList()
+suspend fun browseCategories(): List<BrowseCategory> =
+    if (sampleMode) {
+        sample { categories() }
+    } else {
+        loaded(::MoodAndGenresStateHolder).moodAndGenres.value.orEmpty().flatMap { it.items }.map {
+            BrowseCategory("${it.endpoint.browseId}:${it.endpoint.params.orEmpty()}", it.title, it.stripeColor)
+        }.distinctBy { it.id }
+    }
 
 @Throws(Throwable::class)
 suspend fun category(id: String): List<Shelf> = if (sampleMode) sample { category(id) } else emptyList()

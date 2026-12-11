@@ -7,24 +7,7 @@ package com.metrolist.music.viewmodels
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.metrolist.innertube.YouTube
-import com.metrolist.innertube.pages.MoodAndGenres
-import com.metrolist.music.utils.reportException
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.launch
 
 class MoodAndGenresViewModel() : ViewModel() {
-    val moodAndGenres = MutableStateFlow<List<MoodAndGenres>?>(null)
-
-    init {
-        viewModelScope.launch {
-            YouTube
-                .moodAndGenres()
-                .onSuccess {
-                    moodAndGenres.value = it
-                }.onFailure {
-                    reportException(it)
-                }
-        }
-    }
+    val moodAndGenres = MoodAndGenresStateHolder(viewModelScope).moodAndGenres
 }
