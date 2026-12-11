@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import platform.Foundation.NSApplicationSupportDirectory
+import platform.Foundation.NSBundle
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSUserDomainMask
 
@@ -26,3 +27,12 @@ fun appSupportDirectory(): String =
             error = null,
         )?.path,
     ) { "No Application Support directory" }
+
+/**
+ * The app's string for [key], a name from the Android string resources, with [args] in place of
+ * its `%@` and `%1$@` placeholders.
+ */
+fun localizedString(key: String, vararg args: String): String =
+    args.foldIndexed(NSBundle.mainBundle.localizedStringForKey(key, value = null, table = null)) { index, text, arg ->
+        text.replace("%${index + 1}\$@", arg).replaceFirst("%@", arg)
+    }
