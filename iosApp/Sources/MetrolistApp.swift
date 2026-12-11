@@ -241,6 +241,7 @@ struct TabRoot: View {
     let transition: Namespace.ID
 
     @Environment(AppModel.self) private var app: AppModel
+    @Namespace private var zoom: Namespace.ID
 
     static func transitionID(_ tab: AppTab) -> String {
         "nowPlaying-" + String(describing: tab)
@@ -250,6 +251,7 @@ struct TabRoot: View {
         NavigationStack(path: path) {
             screen.browseDestinations()
         }
+        .environment(\.zoomNamespace, zoom)
         // A different account or data source invalidates everything that was loaded.
         .id(app.reloadKey)
         .safeAreaInset(edge: .bottom, spacing: 0) {

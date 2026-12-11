@@ -955,6 +955,7 @@ struct SearchCategoriesView: View {
             ForEach(Array(categories.enumerated()), id: \.offset) { _, category in
                 NavigationLink(value: Route.category(id: category.id, title: category.title)) {
                     SearchCategoryTile(category: category)
+                        .zoomSource(id: "category-" + category.id)
                 }
                 .buttonStyle(.plain)
             }

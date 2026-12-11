@@ -95,8 +95,21 @@ struct ItemArtwork: View {
     var size: CGFloat? = nil
     var radius: CGFloat = Theme.Radius.card
     var shadow: Bool = false
+    /// False for the artwork on the item's own page, which is where the zoom lands.
+    var zoomSource: Bool = true
+
+    @Environment(\.zoomNamespace) private var zoomNamespace: Namespace.ID?
 
     var body: some View {
+        if zoomSource, let zoomNamespace, item.kind == ItemKind.album || item.kind == ItemKind.playlist || item.kind == ItemKind.artist {
+            artwork.matchedTransitionSource(id: item.id, in: zoomNamespace)
+        } else {
+            artwork
+        }
+    }
+
+    @ViewBuilder
+    private var artwork: some View {
         if item.id == likedSongsID && item.thumbnail == nil {
             LikedSongsArtwork(radius: radius).frame(width: size, height: size)
         } else if let size {
@@ -830,10 +843,58 @@ extension View {
     }
 }
 
+extension EnvironmentValues {
+    /// The namespace of the tab's navigation stack: artwork and category tiles zoom into their pages.
+    @Entry var zoomNamespace: Namespace.ID? = nil
+}
+
+extension View {
+    /// Marks the view a page zooms out of; `id` as in `RouteView.zoomID`.
+    func zoomSource(id: String) -> some View {
+        modifier(ZoomSource(id: id))
+    }
+}
+
+private struct ZoomSource: ViewModifier {
+    let id: String
+
+    @Environment(\.zoomNamespace) private var zoomNamespace: Namespace.ID?
+
+    func body(content: Content) -> some View {
+        if let zoomNamespace {
+            content.matchedTransitionSource(id: id, in: zoomNamespace)
+        } else {
+            content
+        }
+    }
+}
+
 struct RouteView: View {
     let route: Route
 
+    @Environment(\.zoomNamespace) private var zoomNamespace: Namespace.ID?
+
     var body: some View {
+        if let zoomNamespace, let id: String = zoomID {
+            page.navigationTransition(.zoom(sourceID: id, in: zoomNamespace))
+        } else {
+            page
+        }
+    }
+
+    private var zoomID: String? {
+        switch route {
+        case .album(let id), .playlist(let id), .artist(let id):
+            return id
+        case .category(let id, _):
+            return "category-" + id
+        default:
+            return nil
+        }
+    }
+
+    @ViewBuilder
+    private var page: some View {
         switch route {
         case .album(let id):
             AlbumView(id: id)

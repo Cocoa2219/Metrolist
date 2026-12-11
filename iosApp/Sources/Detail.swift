@@ -388,7 +388,7 @@ struct DetailHeader: View {
     private var artwork: some View {
         let radius: CGFloat = isPlaylist ? DetailMetrics.playlistRadius : DetailMetrics.albumRadius
         let size: CGFloat = wide ? DetailMetrics.padArtwork : Theme.Size.detailArtwork
-        return ItemArtwork(item: detail.asItem(), size: size, radius: radius, shadow: true)
+        return ItemArtwork(item: detail.asItem(), size: size, radius: radius, shadow: true, zoomSource: false)
             .overlay {
                 // Keeps a white cover apart from a pale page.
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
