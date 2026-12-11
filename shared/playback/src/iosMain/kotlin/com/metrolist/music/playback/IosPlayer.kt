@@ -104,7 +104,7 @@ object IosPlayer {
     private val store: QueueStore = IosQueueStore()
     private var saveJob: Job? = null
 
-    /** Where a track loaded by [resume] starts: the restored position, or a seek made while nothing was loaded. */
+    /** Where the next track put into the player starts: the restored position, or a seek made while nothing was loaded. */
     private var pendingStartSeconds = 0.0
 
     /** The shared queue the tracks came from; it is asked for more when the upcoming tracks run low. */
@@ -390,6 +390,8 @@ object IosPlayer {
     private fun load(index: Int, reason: TransitionReason = TransitionReason.SEEK, startSeconds: Double = 0.0) {
         val track = state.value.queue.getOrNull(index) ?: return
         unload()
+        // Kept until the item is in the player, so that a seek made while it loads moves the start.
+        pendingStartSeconds = startSeconds
         mutate(reason) {
             it.copy(index = index, isLoading = true, isPlaying = false, positionSeconds = startSeconds, durationSeconds = 0.0, error = null)
         }
@@ -399,7 +401,9 @@ object IosPlayer {
                 val item = AVPlayerItem.playerItemWithAsset(if (SampleMode.isEnabled) previewAsset(track) else streamAsset(track))
                 AVAudioSession.sharedInstance().setActive(true, error = null)
                 player.replaceCurrentItemWithPlayerItem(item)
-                if (startSeconds > 0) player.seekToTime(seconds(startSeconds))
+                val start = pendingStartSeconds
+                pendingStartSeconds = 0.0
+                if (start > 0) player.seekToTime(seconds(start))
                 startPlayer()
                 // A stream that cannot be opened only shows in the item's status, never as a notification.
                 while (item.status == AVPlayerItemStatusUnknown) delay(100)
