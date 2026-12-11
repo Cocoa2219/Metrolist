@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,39 +51,23 @@ import platform.MediaPlayer.MPRemoteCommandCenter
 import platform.MediaPlayer.MPRemoteCommandHandlerStatusSuccess
 import platform.darwin.dispatch_get_main_queue
 
-data class PlayerTrack(
-    val id: String,
-    val title: String,
-    val artist: String?,
-    val artworkUrl: String?,
-)
-
-data class PlayerState(
-    val queue: List<PlayerTrack> = emptyList(),
-    val index: Int = -1,
-    val isPlaying: Boolean = false,
-    val isLoading: Boolean = false,
-    val positionSeconds: Double = 0.0,
-    val durationSeconds: Double = 0.0,
-    val error: String? = null,
-) {
-    val current: PlayerTrack? get() = queue.getOrNull(index)
-}
-
 /**
  * The iOS player: an AVQueuePlayer fed with stream URLs resolved on demand.
  *
  * ponytail: plays the AAC stream (AudioQuality.MP4) because AVPlayer cannot open WebM; Opus rewrapping
- * replaces this. One item is loaded at a time (no gapless preload), no artwork on the lock screen,
- * and no shuffle/repeat yet.
+ * replaces this. One item is loaded at a time (no gapless preload) and there is no artwork on the lock
+ * screen. With [SampleMode] on nothing is streamed: playback is simulated by a timer.
  */
 object IosPlayer {
     private const val TAG = "IosPlayer"
+    private const val TICK_MILLIS = 500L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val player = AVQueuePlayer()
     private val mutableState = MutableStateFlow(PlayerState())
     private var loadJob: Job? = null
+    private var tickJob: Job? = null
+    private val simulated get() = SampleMode.isEnabled
 
     val state: StateFlow<PlayerState> = mutableState.asStateFlow()
 
@@ -91,13 +76,14 @@ object IosPlayer {
         AVAudioSession.sharedInstance().setCategory(AVAudioSessionCategoryPlayback, error = null)
 
         player.addPeriodicTimeObserverForInterval(seconds(0.5), dispatch_get_main_queue()) { time ->
+            if (simulated) return@addPeriodicTimeObserverForInterval
             val duration = player.currentItem?.duration?.let(::secondsOf) ?: 0.0
             mutableState.update { it.copy(positionSeconds = secondsOf(time), durationSeconds = duration) }
             publishNowPlaying()
         }
         val notifications = NSNotificationCenter.defaultCenter
         notifications.addObserverForName(AVPlayerItemDidPlayToEndTimeNotification, null, NSOperationQueue.mainQueue) { _ ->
-            next()
+            advance(userInitiated = false)
         }
         notifications.addObserverForName(AVPlayerItemFailedToPlayToEndTimeNotification, null, NSOperationQueue.mainQueue) { _ ->
             mutableState.update { it.copy(isPlaying = false, error = player.currentItem?.error?.localizedDescription) }
@@ -115,14 +101,32 @@ object IosPlayer {
         }
     }
 
-    fun play(tracks: List<PlayerTrack>, startIndex: Int) {
-        mutableState.update { PlayerState(queue = tracks) }
-        load(startIndex)
+    /** [autoplayTracks] continue playback after the last track while autoplay is on. */
+    fun play(tracks: List<PlayerTrack>, startIndex: Int, autoplayTracks: List<PlayerTrack>) {
+        if (tracks.isEmpty()) return
+        val old = state.value
+        val fresh =
+            PlayerState(
+                queue = tracks,
+                index = startIndex.coerceIn(tracks.indices),
+                repeatMode = old.repeatMode,
+                autoplay = old.autoplay,
+                autoplayQueue = autoplayTracks,
+                favouriteIds = old.favouriteIds,
+            )
+        mutableState.value = if (old.shuffle) fresh.withShuffle(true) else fresh
+        load(state.value.index)
     }
 
     fun togglePlayPause() = if (state.value.isPlaying) pause() else resume()
 
     fun resume() {
+        if (simulated) {
+            if (state.value.current == null) return
+            mutableState.update { it.copy(isPlaying = true) }
+            startTicker()
+            return
+        }
         if (player.currentItem == null) return
         player.play()
         mutableState.update { it.copy(isPlaying = true) }
@@ -130,15 +134,13 @@ object IosPlayer {
     }
 
     fun pause() {
+        tickJob?.cancel()
         player.pause()
         mutableState.update { it.copy(isPlaying = false) }
         publishNowPlaying()
     }
 
-    fun next() {
-        val state = state.value
-        if (state.index + 1 < state.queue.size) load(state.index + 1) else pause()
-    }
+    fun next() = advance(userInitiated = true)
 
     fun previous() {
         val state = state.value
@@ -147,13 +149,119 @@ object IosPlayer {
     }
 
     fun seek(seconds: Double) {
+        if (simulated) {
+            mutableState.update { it.copy(positionSeconds = seconds.coerceIn(0.0, it.durationSeconds)) }
+            return
+        }
         player.seekToTime(seconds(seconds))
         mutableState.update { it.copy(positionSeconds = seconds) }
+    }
+
+    fun jumpTo(index: Int) = load(index)
+
+    fun playNext(tracks: List<PlayerTrack>) {
+        if (state.value.current == null) play(tracks, 0, emptyList()) else mutableState.update { it.withPlayNext(tracks) }
+    }
+
+    fun addToQueue(tracks: List<PlayerTrack>) {
+        if (state.value.current == null) play(tracks, 0, emptyList()) else mutableState.update { it.withAdded(tracks) }
+    }
+
+    /** Moves the queue entry at [from] so that it ends up at index [to]. */
+    fun moveQueueItem(from: Int, to: Int) = mutableState.update { it.withMoved(from, to) }
+
+    fun removeQueueItem(index: Int) {
+        val wasCurrent = index == state.value.index
+        mutableState.update { it.withRemoved(index) }
+        if (!wasCurrent) return
+        if (state.value.current == null) stop() else load(state.value.index)
+    }
+
+    fun clearUpcoming() = mutableState.update { it.withUpcomingCleared() }
+
+    fun toggleShuffle() = mutableState.update { it.withShuffle(!it.shuffle) }
+
+    fun setRepeatMode(mode: RepeatMode) = mutableState.update { it.copy(repeatMode = mode) }
+
+    /** Off, then all, then one. */
+    fun cycleRepeatMode() =
+        mutableState.update { it.copy(repeatMode = RepeatMode.entries[(it.repeatMode.ordinal + 1) % RepeatMode.entries.size]) }
+
+    fun toggleAutoplay() = mutableState.update { it.copy(autoplay = !it.autoplay) }
+
+    /** Favourites are kept for any id (songs, albums, artists, playlists), not only queued tracks. */
+    fun toggleFavourite(id: String) = mutableState.update { it.withFavouriteToggled(id) }
+
+    fun setFavourites(ids: Set<String>) = mutableState.update { it.copy(favouriteIds = ids) }
+
+    /** Stops playback and empties the queue; the shuffle, repeat, autoplay and favourite choices stay. */
+    fun stop() {
+        loadJob?.cancel()
+        tickJob?.cancel()
+        player.pause()
+        player.replaceCurrentItemWithPlayerItem(null)
+        mutableState.update {
+            PlayerState(shuffle = it.shuffle, repeatMode = it.repeatMode, autoplay = it.autoplay, favouriteIds = it.favouriteIds)
+        }
+        publishNowPlaying()
+    }
+
+    private fun advance(userInitiated: Boolean) {
+        val before = state.value
+        var target = before.nextIndex(userInitiated)
+        if (target == null && before.autoplay && before.autoplayQueue.isNotEmpty()) {
+            mutableState.update { it.withAutoplayAppended() }
+            target = before.index + 1
+        }
+        when {
+            target == null -> {
+                pause()
+                if (simulated) seek(0.0)
+            }
+            // Repeat-one in real playback: the item is already loaded.
+            target == before.index && !simulated && player.currentItem != null -> {
+                seek(0.0)
+                resume()
+            }
+            else -> load(target)
+        }
+    }
+
+    /** Sample mode: no audio, the position just advances with the clock. */
+    private fun startTicker() {
+        tickJob?.cancel()
+        tickJob = scope.launch {
+            while (true) {
+                delay(TICK_MILLIS)
+                val state = state.value
+                val position = state.positionSeconds + TICK_MILLIS / 1000.0
+                if (position >= state.durationSeconds) {
+                    advance(userInitiated = false)
+                    // advance() started a new ticker for the next track, or paused.
+                    return@launch
+                }
+                mutableState.update { it.copy(positionSeconds = position) }
+            }
+        }
     }
 
     private fun load(index: Int) {
         val track = state.value.queue.getOrNull(index) ?: return
         loadJob?.cancel()
+        if (simulated) {
+            mutableState.update {
+                it.copy(
+                    index = index,
+                    isLoading = false,
+                    isPlaying = true,
+                    positionSeconds = 0.0,
+                    durationSeconds = track.durationSeconds.takeIf { seconds -> seconds > 0 } ?: 180.0,
+                    error = null,
+                )
+            }
+            startTicker()
+            return
+        }
         player.pause()
         player.replaceCurrentItemWithPlayerItem(null)
         mutableState.update {
@@ -182,6 +290,7 @@ object IosPlayer {
     }
 
     private fun publishNowPlaying() {
+        if (simulated) return
         val state = state.value
         val track = state.current
         MPNowPlayingInfoCenter.defaultCenter().nowPlayingInfo =

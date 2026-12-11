@@ -183,39 +183,3 @@ private struct LoginWebView: UIViewRepresentable {
         }
     }
 }
-
-struct AccountMenu: View {
-    @Binding var account: String?
-    @State private var showLogin = false
-
-    var body: some View {
-        Menu {
-            if let account {
-                Section(account) {
-                    Button("action_logout", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                        Task {
-                            try? await SessionKt.logout()
-                            // Otherwise the web view would sign straight back in.
-                            await WKWebsiteDataStore.default().removeData(
-                                ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
-                                modifiedSince: .distantPast
-                            )
-                            self.account = nil
-                        }
-                    }
-                }
-            } else {
-                Button("action_login", systemImage: "person.crop.circle.badge.plus") {
-                    showLogin = true
-                }
-            }
-        } label: {
-            Image(systemName: account == nil ? "person.crop.circle" : "person.crop.circle.fill")
-        }
-        .sheet(isPresented: $showLogin) {
-            LoginView { name in
-                account = name
-            }
-        }
-    }
-}

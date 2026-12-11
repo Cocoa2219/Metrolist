@@ -1,0 +1,1030 @@
+import ImageIO
+import Shared
+import SwiftUI
+
+// MARK: - Artwork
+
+/// A remote image that fills whatever frame it is given; `pixels` is the longest edge it will be shown at.
+struct RemoteImage: View {
+    let url: String?
+    let pixels: Int
+
+    var body: some View {
+        AsyncImage(url: resolved) { image in
+            image.resizable().aspectRatio(contentMode: .fill)
+        } placeholder: {
+            Rectangle().fill(.quaternary)
+        }
+    }
+
+    private var resolved: URL? {
+        guard let sized: String = BrowseKt.artworkUrl(url: url, pixels: Int32(pixels)) else { return nil }
+        return URL(string: sized)
+    }
+}
+
+/// Square (or circular) artwork at a fixed size.
+struct Artwork: View {
+    let url: String?
+    let size: CGFloat
+    var radius: CGFloat = Theme.Radius.card
+    var circular: Bool = false
+    var shadow: Bool = false
+
+    @Environment(\.displayScale) private var displayScale: CGFloat
+    @Environment(\.colorScheme) private var colorScheme: ColorScheme
+
+    var body: some View {
+        RemoteImage(url: url, pixels: Int(size * displayScale))
+            .frame(width: size, height: size)
+            .clipShape(ArtworkShape(radius: radius, circular: circular))
+            .shadow(color: shadow ? Theme.cardShadow(colorScheme) : Color.clear, radius: 15, x: 0, y: 8)
+    }
+}
+
+/// Artwork that takes the width it is offered (grids); stays square.
+struct FlexibleArtwork: View {
+    let url: String?
+    var radius: CGFloat = Theme.Radius.card
+    var circular: Bool = false
+
+    var body: some View {
+        Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                RemoteImage(url: url, pixels: 500)
+            }
+            .clipShape(ArtworkShape(radius: radius, circular: circular))
+    }
+}
+
+struct ArtworkShape: Shape {
+    let radius: CGFloat
+    let circular: Bool
+
+    func path(in rect: CGRect) -> Path {
+        if circular {
+            return Circle().path(in: rect)
+        }
+        return RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: rect)
+    }
+}
+
+/// The liked-songs tile: an accent star on a pale fill, the same in light and dark.
+struct LikedSongsArtwork: View {
+    var radius: CGFloat = Theme.Radius.card
+
+    var body: some View {
+        Color(hex: 0xF2F2F7)
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                GeometryReader { proxy in
+                    Image(systemName: "star.fill")
+                        .font(.system(size: proxy.size.width * 0.45))
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+    }
+}
+
+/// An item's artwork: circular for artists, the star tile for the liked songs. `size` nil fills the width.
+struct ItemArtwork: View {
+    let item: Item
+    var size: CGFloat? = nil
+    var radius: CGFloat = Theme.Radius.card
+    var shadow: Bool = false
+
+    var body: some View {
+        if item.id == likedSongsID && item.thumbnail == nil {
+            LikedSongsArtwork(radius: radius).frame(width: size, height: size)
+        } else if let size {
+            Artwork(url: item.thumbnail, size: size, radius: radius, circular: item.kind == ItemKind.artist, shadow: shadow)
+        } else {
+            FlexibleArtwork(url: item.thumbnail, radius: radius, circular: item.kind == ItemKind.artist)
+        }
+    }
+}
+
+// MARK: - Artwork colours
+
+/// Colours taken from an artwork, for tinted pages, card footers and the player background.
+struct ArtworkPalette: Equatable {
+    /// 3 x 3 colours sampled across the artwork, row by row from the top-left (ready for a MeshGradient).
+    let grid: [Color]
+    let hue: Double
+    let saturation: Double
+    let brightness: Double
+    private let bottom: PaletteSample
+
+    var dominant: Color {
+        Color(hue: hue, saturation: saturation, brightness: brightness)
+    }
+
+    /// Greyscale covers keep no tint instead of picking up a random hue.
+    private var isGrey: Bool { saturation < 0.08 }
+
+    /// The flat page colour of album, playlist and artist pages.
+    func pageBackground(_ scheme: ColorScheme) -> Color {
+        if scheme == .dark {
+            return Color(hue: hue, saturation: isGrey ? saturation : min(max(saturation, 0.35), 0.65), brightness: 0.30)
+        }
+        return Color(hue: hue, saturation: isGrey ? saturation : min(saturation, 0.5) * 0.3, brightness: 0.96)
+    }
+
+    /// Now Playing background, top and bottom.
+    var playerTop: Color {
+        Color(hue: hue, saturation: isGrey ? saturation : 0.45, brightness: 0.45)
+    }
+
+    var playerBottom: Color {
+        Color(hue: hue, saturation: isGrey ? saturation : 0.55, brightness: 0.28)
+    }
+
+    /// A pale shade of the hue for secondary text and control fills on dark tinted surfaces.
+    var paleTint: Color {
+        Color(hue: hue, saturation: isGrey ? 0 : 0.25, brightness: 1.0)
+    }
+
+    /// The colour under white text at the foot of a card: the artwork's lower edge, kept dark enough to read on.
+    var footer: Color {
+        Color(hue: bottom.hue, saturation: bottom.saturation, brightness: min(bottom.brightness, 0.55))
+    }
+
+    @MainActor private static var cache: [String: ArtworkPalette] = [:]
+
+    /// Downloads a thumbnail of the artwork and samples it; nil when there is no usable image.
+    @MainActor
+    static func load(_ url: String?) async -> ArtworkPalette? {
+        guard let small: String = BrowseKt.artworkUrl(url: url, pixels: 120),
+              let address: URL = URL(string: small) else { return nil }
+        if let cached: ArtworkPalette = cache[small] {
+            return cached
+        }
+        let response: (Data, URLResponse)? = try? await URLSession.shared.data(from: address)
+        guard let response, let palette: ArtworkPalette = decode(response.0) else { return nil }
+        cache[small] = palette
+        return palette
+    }
+
+    private static func decode(_ data: Data) -> ArtworkPalette? {
+        guard let source: CGImageSource = CGImageSourceCreateWithData(data as CFData, nil),
+              let image: CGImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        let side: Int = 3
+        var pixels: [UInt8] = [UInt8](repeating: 0, count: side * side * 4)
+        // Drawing into a 3 x 3 bitmap lets Core Graphics do the averaging.
+        let drawn: Bool = pixels.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) -> Bool in
+            guard let context: CGContext = CGContext(
+                data: buffer.baseAddress,
+                width: side,
+                height: side,
+                bitsPerComponent: 8,
+                bytesPerRow: side * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            ) else { return false }
+            context.interpolationQuality = .high
+            context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        guard drawn else { return nil }
+
+        var samples: [PaletteSample] = []
+        for cell in 0..<(side * side) {
+            samples.append(PaletteSample(
+                red: Double(pixels[cell * 4]) / 255.0,
+                green: Double(pixels[cell * 4 + 1]) / 255.0,
+                blue: Double(pixels[cell * 4 + 2]) / 255.0
+            ))
+        }
+        // Vivid areas decide the tint; near-grey ones barely count.
+        var red: Double = 0
+        var green: Double = 0
+        var blue: Double = 0
+        var total: Double = 0
+        for sample in samples {
+            let weight: Double = sample.saturation * sample.saturation + 0.02
+            red += sample.red * weight
+            green += sample.green * weight
+            blue += sample.blue * weight
+            total += weight
+        }
+        let dominant: PaletteSample = PaletteSample(red: red / total, green: green / total, blue: blue / total)
+        let lower: [PaletteSample] = Array(samples[6..<9])
+        let bottom: PaletteSample = PaletteSample(
+            red: lower.map(\.red).reduce(0, +) / 3.0,
+            green: lower.map(\.green).reduce(0, +) / 3.0,
+            blue: lower.map(\.blue).reduce(0, +) / 3.0
+        )
+        return ArtworkPalette(
+            grid: samples.map { Color(red: $0.red, green: $0.green, blue: $0.blue) },
+            hue: dominant.hue,
+            saturation: dominant.saturation,
+            brightness: dominant.brightness,
+            bottom: bottom
+        )
+    }
+}
+
+struct PaletteSample: Equatable {
+    let red: Double
+    let green: Double
+    let blue: Double
+
+    var brightness: Double { max(red, green, blue) }
+
+    var saturation: Double {
+        let high: Double = max(red, green, blue)
+        let low: Double = min(red, green, blue)
+        return high <= 0 ? 0 : (high - low) / high
+    }
+
+    /// 0...1
+    var hue: Double {
+        let high: Double = max(red, green, blue)
+        let low: Double = min(red, green, blue)
+        let delta: Double = high - low
+        if delta <= 0 { return 0 }
+        var sixth: Double
+        if high == red {
+            sixth = (green - blue) / delta
+        } else if high == green {
+            sixth = 2 + (blue - red) / delta
+        } else {
+            sixth = 4 + (red - green) / delta
+        }
+        if sixth < 0 { sixth += 6 }
+        return sixth / 6.0
+    }
+}
+
+// MARK: - Text pieces
+
+struct ExplicitBadge: View {
+    var body: some View {
+        Image(systemName: "e.square.fill")
+            .font(.system(size: Theme.Size.explicitBadge))
+            .foregroundStyle(.secondary)
+            .accessibilityLabel(Text(verbatim: "Explicit"))
+    }
+}
+
+/// A shelf or section title; with a route it becomes a link with a chevron.
+struct SectionHeader: View {
+    let title: String
+    var route: Route? = nil
+
+    var body: some View {
+        Group {
+            if let route {
+                NavigationLink(value: route) {
+                    label(showsChevron: true)
+                }
+                .buttonStyle(.plain)
+            } else {
+                label(showsChevron: false)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Theme.Spacing.margin)
+    }
+
+    private func label(showsChevron: Bool) -> some View {
+        HStack(spacing: 6) {
+            Text(verbatim: title)
+                .font(Theme.Fonts.sectionHeader)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            if showsChevron {
+                Image(systemName: "chevron.right")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+// MARK: - Cards
+
+/// Artwork with a title and subtitle underneath. `size` nil fills the offered width (grids).
+struct SquareCard: View {
+    let item: Item
+    var size: CGFloat? = Theme.Size.card
+
+    var body: some View {
+        VStack(alignment: isArtist ? .center : .leading, spacing: Theme.Spacing.cardTextGap) {
+            ItemArtwork(item: item, size: size)
+            VStack(alignment: isArtist ? .center : .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(verbatim: item.title)
+                        .font(Theme.Fonts.cardTitle)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if item.isExplicit {
+                        ExplicitBadge()
+                    }
+                }
+                if let subtitle: String = item.subtitle, !isArtist {
+                    Text(verbatim: subtitle)
+                        .font(Theme.Fonts.cardTitle)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: isArtist ? .center : .leading)
+        }
+        .frame(width: size)
+        .contentShape(.rect)
+    }
+
+    private var isArtist: Bool { item.kind == ItemKind.artist }
+}
+
+/// The tall home card: a caption above, square artwork and a footer in the artwork's colour.
+struct TopPickCard: View {
+    let item: Item
+
+    @State private var palette: ArtworkPalette?
+    @Environment(\.colorScheme) private var colorScheme: ColorScheme
+    @Environment(\.displayScale) private var displayScale: CGFloat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(verbatim: item.caption ?? " ")
+                .font(Theme.Fonts.cardTitle)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            card
+        }
+        .frame(width: Theme.Size.topPickWidth, alignment: .leading)
+        .task(id: item.thumbnail) {
+            palette = await ArtworkPalette.load(item.thumbnail)
+        }
+    }
+
+    private var card: some View {
+        VStack(spacing: 0) {
+            RemoteImage(url: item.thumbnail, pixels: Int(Theme.Size.topPickWidth * displayScale))
+                .frame(width: Theme.Size.topPickWidth, height: Theme.Size.topPickWidth)
+                .clipped()
+            footer
+        }
+        .frame(width: Theme.Size.topPickWidth, height: Theme.Size.topPickHeight)
+        .background(footerColor)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.topPick, style: .continuous))
+        .shadow(color: Theme.cardShadow(colorScheme), radius: 15, x: 0, y: 8)
+    }
+
+    private var footer: some View {
+        VStack(spacing: 2) {
+            Text(verbatim: item.title)
+                .font(Theme.Fonts.cardFooter)
+                .lineLimit(1)
+            if let subtitle: String = item.subtitle {
+                Text(verbatim: subtitle)
+                    .font(Theme.Fonts.footnote)
+                    .opacity(0.85)
+                    .lineLimit(2)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .foregroundStyle(Color.white)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var footerColor: Color {
+        palette?.footer ?? Color(white: 0.25)
+    }
+}
+
+// MARK: - Rows
+
+/// A list row for any item: songs get a menu button, everything else a chevron.
+/// The row is the content only; wrap it in `ItemLink` (or a Button) to make it act.
+struct ItemRow: View {
+    let item: Item
+    var artworkSize: CGFloat = Theme.Size.rowArtwork
+    /// Replaces the item's own subtitle ("Song · Artist" in search results).
+    var subtitle: String? = nil
+    var showsAccessory: Bool = true
+
+    @Environment(PlayerModel.self) private var player: PlayerModel
+
+    var body: some View {
+        HStack(spacing: Theme.Spacing.rowTextGap) {
+            ItemArtwork(item: item, size: artworkSize, radius: Theme.Radius.rowArtwork)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(verbatim: item.title)
+                        .font(Theme.Fonts.rowTitle)
+                        .foregroundStyle(isCurrent ? Theme.accent : Color.primary)
+                        .lineLimit(1)
+                    if item.isExplicit {
+                        ExplicitBadge()
+                    }
+                }
+                if let line: String = subtitle ?? item.subtitle {
+                    Text(verbatim: line)
+                        .font(Theme.Fonts.rowSubtitle)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            if showsAccessory {
+                accessory
+            }
+        }
+        .frame(minHeight: artworkSize + 8)
+        .contentShape(.rect)
+    }
+
+    @ViewBuilder
+    private var accessory: some View {
+        if item.kind == ItemKind.song {
+            ItemMenuButton(item: item)
+        } else {
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+    }
+
+    private var isCurrent: Bool {
+        item.kind == ItemKind.song && player.currentID == item.id
+    }
+}
+
+/// An album track row: number, title (and artist when it differs from the album's), menu button.
+struct TrackRow: View {
+    let number: Int
+    let item: Item
+    var showsArtist: Bool = false
+
+    @Environment(PlayerModel.self) private var player: PlayerModel
+
+    var body: some View {
+        HStack(spacing: 14) {
+            leading.frame(width: 24, alignment: .trailing)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(verbatim: item.title)
+                        .font(Theme.Fonts.rowTitle)
+                        .foregroundStyle(isCurrent ? Theme.accent : Color.primary)
+                        .lineLimit(1)
+                    if item.isExplicit {
+                        ExplicitBadge()
+                    }
+                }
+                if showsArtist, let artist: String = item.artist {
+                    Text(verbatim: artist)
+                        .font(Theme.Fonts.rowSubtitle)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            ItemMenuButton(item: item)
+        }
+        .frame(minHeight: Theme.Size.trackRowHeight)
+        .contentShape(.rect)
+    }
+
+    @ViewBuilder
+    private var leading: some View {
+        if isCurrent {
+            Image(systemName: "waveform")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.accent)
+                .symbolEffect(.variableColor.iterative, isActive: player.isPlaying)
+        } else {
+            Text(verbatim: String(number))
+                .font(Theme.Fonts.rowTitle)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        }
+    }
+
+    private var isCurrent: Bool { player.currentID == item.id }
+}
+
+/// A library category row: icon, label, chevron. Pass an already localized title.
+struct CategoryRow: View {
+    let title: String
+    let systemImage: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: systemImage)
+                .font(.title3)
+                .foregroundStyle(.primary)
+                .frame(width: 28)
+            Text(verbatim: title)
+                .font(Theme.Fonts.rowTitle)
+                .foregroundStyle(.primary)
+            Spacer(minLength: 8)
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .frame(minHeight: Theme.Size.categoryRowHeight)
+        .contentShape(.rect)
+    }
+}
+
+// MARK: - Actions on items
+
+/// Navigates for albums, artists and playlists; plays songs within `siblings`. Adds the item context menu.
+struct ItemLink<Label: View>: View {
+    let item: Item
+    let siblings: [Item]
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        Group {
+            if let route: Route = Route(item) {
+                NavigationLink(value: route, label: label)
+            } else {
+                Button {
+                    ItemActions.play(item, among: siblings)
+                } label: {
+                    label()
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .itemContextMenu(item)
+    }
+}
+
+/// The standard actions for an item, as menu content. Takes the models as arguments because menu
+/// content is built outside the view that declares it.
+struct ItemMenu: View {
+    let item: Item
+    let app: AppModel
+    let player: PlayerModel
+
+    var body: some View {
+        ControlGroup {
+            favouriteButton
+            if let url: URL = ItemActions.shareURL(for: item) {
+                ShareLink(item: url) {
+                    Label("share", systemImage: "square.and.arrow.up")
+                }
+            }
+        }
+        Section {
+            if item.kind != ItemKind.song {
+                Button {
+                    ItemActions.playAll(of: item, shuffled: false)
+                } label: {
+                    Label("play", systemImage: "play")
+                }
+                Button {
+                    ItemActions.playAll(of: item, shuffled: true)
+                } label: {
+                    Label("shuffle", systemImage: "shuffle")
+                }
+            }
+            Button {
+                ItemActions.playNext(item)
+            } label: {
+                Label("play_next", systemImage: "text.line.first.and.arrowtriangle.forward")
+            }
+            Button {
+                ItemActions.addToQueue(item)
+            } label: {
+                Label("add_to_queue", systemImage: "text.line.last.and.arrowtriangle.forward")
+            }
+            if item.kind != ItemKind.artist {
+                Button {
+                    app.playlistPickerItem = item
+                } label: {
+                    Label("add_to_playlist", systemImage: "text.badge.plus")
+                }
+            }
+        }
+        Section {
+            if let albumId: String = item.albumId {
+                Button {
+                    app.open(Route.album(albumId))
+                } label: {
+                    Label("view_album", systemImage: "square.stack")
+                }
+            }
+            if let artistId: String = item.artistId, item.kind != ItemKind.artist {
+                Button {
+                    app.open(Route.artist(artistId))
+                } label: {
+                    Label("view_artist", systemImage: "music.microphone")
+                }
+            }
+        }
+    }
+
+    private var favouriteButton: some View {
+        let liked: Bool = player.isFavourite(item.id)
+        let title: LocalizedStringKey = liked ? "action_remove_like" : "action_like"
+        return Button {
+            player.toggleFavourite(item.id)
+        } label: {
+            Label(title, systemImage: liked ? "star.fill" : "star")
+        }
+    }
+}
+
+/// The trailing ellipsis that opens the item menu.
+struct ItemMenuButton: View {
+    let item: Item
+
+    @Environment(AppModel.self) private var app: AppModel
+    @Environment(PlayerModel.self) private var player: PlayerModel
+
+    var body: some View {
+        Menu {
+            ItemMenu(item: item, app: app, player: player)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.body.weight(.semibold))
+                .frame(width: 36, height: 36)
+                .contentShape(.rect)
+        }
+        .foregroundStyle(.primary)
+    }
+}
+
+private struct ItemContextMenuModifier: ViewModifier {
+    let item: Item
+
+    @Environment(AppModel.self) private var app: AppModel
+    @Environment(PlayerModel.self) private var player: PlayerModel
+
+    func body(content: Content) -> some View {
+        content.contextMenu {
+            ItemMenu(item: item, app: app, player: player)
+        }
+    }
+}
+
+extension View {
+    /// Long-press menu with the standard item actions.
+    func itemContextMenu(_ item: Item) -> some View {
+        modifier(ItemContextMenuModifier(item: item))
+    }
+}
+
+// MARK: - Shelves
+
+/// A titled shelf drawn according to its style: card carousel, top-pick carousel or paged song columns.
+struct ShelfView: View {
+    let shelf: Shelf
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.headerToContent) {
+            SectionHeader(title: shelf.title, route: shelf.style == ShelfStyle.topPicks ? nil : Route.items(title: shelf.title, items: shelf.items))
+            content
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if shelf.style == ShelfStyle.songs {
+            SongColumns(items: shelf.items)
+        } else if shelf.style == ShelfStyle.topPicks {
+            Carousel(spacing: Theme.Spacing.topPickGap) {
+                ForEach(Array(shelf.items.enumerated()), id: \.offset) { _, item in
+                    ItemLink(item: item, siblings: shelf.items) {
+                        TopPickCard(item: item)
+                    }
+                }
+            }
+        } else {
+            Carousel(spacing: Theme.Spacing.cardGap) {
+                ForEach(Array(shelf.items.enumerated()), id: \.offset) { _, item in
+                    ItemLink(item: item, siblings: shelf.items) {
+                        SquareCard(item: item)
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct ShelfList: View {
+    let shelves: [Shelf]
+
+    var body: some View {
+        LazyVStack(alignment: .leading, spacing: Theme.Spacing.section) {
+            ForEach(Array(shelves.enumerated()), id: \.offset) { _, shelf in
+                ShelfView(shelf: shelf)
+            }
+        }
+    }
+}
+
+/// A horizontal row that bleeds off the trailing edge and snaps to its items.
+struct Carousel<Content: View>: View {
+    var spacing: CGFloat = Theme.Spacing.cardGap
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            LazyHStack(alignment: .top, spacing: spacing) {
+                content()
+            }
+            .scrollTargetLayout()
+        }
+        .contentMargins(.horizontal, Theme.Spacing.margin, for: .scrollContent)
+        .scrollTargetBehavior(.viewAligned)
+        .scrollIndicators(.hidden)
+        // Card shadows must not be cut off at the scroll view's edge.
+        .scrollClipDisabled()
+    }
+}
+
+/// Songs in columns of four that page horizontally.
+struct SongColumns: View {
+    let items: [Item]
+    var rowsPerColumn: Int = 4
+
+    var body: some View {
+        Carousel(spacing: Theme.Spacing.cardGap) {
+            ForEach(Array(columns.enumerated()), id: \.offset) { _, column in
+                VStack(spacing: 0) {
+                    ForEach(Array(column.enumerated()), id: \.offset) { _, item in
+                        ItemLink(item: item, siblings: items) {
+                            ItemRow(item: item, artworkSize: Theme.Size.mediumRowArtwork)
+                        }
+                    }
+                }
+                .containerRelativeFrame(.horizontal) { length, _ in
+                    min(max(length - 60, 240), 420)
+                }
+            }
+        }
+    }
+
+    private var columns: [[Item]] {
+        stride(from: 0, to: items.count, by: rowsPerColumn).map { start in
+            Array(items[start..<min(start + rowsPerColumn, items.count)])
+        }
+    }
+}
+
+/// The "see all" page behind a section header: song rows, or a grid of cards.
+struct ItemListView: View {
+    let title: String
+    let items: [Item]
+
+    var body: some View {
+        ScrollView {
+            if items.allSatisfy({ $0.kind == ItemKind.song }) {
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                        ItemLink(item: item, siblings: items) {
+                            ItemRow(item: item)
+                        }
+                        Divider().padding(.leading, Theme.Size.rowArtwork + Theme.Spacing.rowTextGap)
+                    }
+                }
+                .padding(.horizontal, Theme.Spacing.listMargin)
+            } else {
+                ItemGrid(items: items)
+            }
+        }
+        .navigationTitle(Text(verbatim: title))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Cards in as many 180 pt columns as fit (two on an iPhone).
+struct ItemGrid: View {
+    let items: [Item]
+
+    var body: some View {
+        LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: 150, maximum: 240), spacing: Theme.Spacing.gridGap, alignment: .top)],
+            spacing: 20
+        ) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                ItemLink(item: item, siblings: items) {
+                    SquareCard(item: item, size: nil)
+                }
+            }
+        }
+        .padding(.horizontal, Theme.Spacing.listMargin)
+    }
+}
+
+// MARK: - Navigation
+
+extension View {
+    /// Registers the pages behind `Route`; applied by the shell to every tab's root.
+    func browseDestinations() -> some View {
+        navigationDestination(for: Route.self) { route in
+            RouteView(route: route)
+        }
+    }
+}
+
+struct RouteView: View {
+    let route: Route
+
+    var body: some View {
+        switch route {
+        case .album(let id):
+            AlbumView(id: id)
+        case .artist(let id):
+            ArtistView(id: id)
+        case .playlist(let id):
+            PlaylistView(id: id)
+        case .items(let title, let items):
+            ItemListView(title: title, items: items)
+        case .library(let kind):
+            LibraryListView(kind: kind)
+        case .category(let id, let title):
+            CategoryView(id: id, title: title)
+        }
+    }
+}
+
+// MARK: - Account button
+
+/// The round account button for a screen's toolbar: `.toolbar { AccountToolbarItem() }`.
+struct AccountToolbarItem: ToolbarContent {
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            AccountButton()
+        }
+        .sharedBackgroundVisibility(.hidden)
+    }
+}
+
+struct AccountButton: View {
+    var size: CGFloat = Theme.Size.avatar
+
+    @Environment(AppModel.self) private var app: AppModel
+
+    var body: some View {
+        Button {
+            app.showAccount = true
+        } label: {
+            AccountAvatar(size: size)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("account"))
+    }
+}
+
+/// Initials on a gradient when signed in, a person glyph otherwise.
+struct AccountAvatar: View {
+    var size: CGFloat = Theme.Size.avatar
+
+    @Environment(AppModel.self) private var app: AppModel
+
+    var body: some View {
+        ZStack {
+            Circle().fill(LinearGradient(
+                colors: [Color(hex: 0xA8BCD9), Color(hex: 0x8B95BD), Color(hex: 0x7D83B0)],
+                startPoint: .top,
+                endPoint: .bottom
+            ))
+            if let initials: String = initials {
+                Text(verbatim: initials)
+                    .font(.system(size: size * 0.39, weight: .semibold))
+                    .foregroundStyle(Color.white)
+            } else {
+                Image(systemName: "person.fill")
+                    .font(.system(size: size * 0.45))
+                    .foregroundStyle(Color.white)
+            }
+        }
+        .frame(width: size, height: size)
+    }
+
+    private var initials: String? {
+        guard let name: String = app.account, !name.isEmpty else { return nil }
+        let letters: [String] = name.split(separator: " ").prefix(2).compactMap { word in
+            word.first.map { String($0).uppercased() }
+        }
+        return letters.isEmpty ? nil : letters.joined()
+    }
+}
+
+// MARK: - Add to playlist
+
+/// The sheet behind "Add to playlist": pick one of the library playlists or create one.
+struct PlaylistPickerView: View {
+    let item: Item
+
+    @Environment(\.dismiss) private var dismiss: DismissAction
+    @State private var showCreate: Bool = false
+    @State private var newName: String = ""
+    @State private var reload: Int = 0
+
+    var body: some View {
+        NavigationStack {
+            Loader {
+                try await BrowseKt.libraryItems(kind: LibraryKind.playlists)
+            } content: { playlists in
+                List {
+                    Button {
+                        showCreate = true
+                    } label: {
+                        Label("create_playlist", systemImage: "plus")
+                    }
+                    ForEach(Array(playlists.enumerated()), id: \.offset) { _, playlist in
+                        Button {
+                            add(to: playlist.id)
+                        } label: {
+                            ItemRow(item: playlist, artworkSize: Theme.Size.rowArtwork, showsAccessory: false)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .listStyle(.plain)
+            }
+            .id(reload)
+            .navigationTitle("add_to_playlist")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                }
+            }
+            .alert("create_playlist", isPresented: $showCreate) {
+                TextField("playlist_name", text: $newName)
+                Button("cancel", role: .cancel) {
+                    newName = ""
+                }
+                Button("create_playlist") {
+                    create()
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func add(to playlistId: String) {
+        Task {
+            let songs: [Item] = (try? await BrowseKt.tracksOf(item: item)) ?? []
+            try? await BrowseKt.addToPlaylist(playlistId: playlistId, songs: songs)
+            dismiss()
+        }
+    }
+
+    private func create() {
+        let name: String = newName
+        newName = ""
+        Task {
+            if let created: Item = try? await BrowseKt.createPlaylist(name: name) {
+                add(to: created.id)
+            } else {
+                reload += 1
+            }
+        }
+    }
+}
+
+private struct PlaylistPickerSheet: ViewModifier {
+    let inNowPlaying: Bool
+
+    @Environment(AppModel.self) private var app: AppModel
+    @Environment(PlayerModel.self) private var player: PlayerModel
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: isPresented) {
+            if let item: Item = app.playlistPickerItem {
+                PlaylistPickerView(item: item)
+                    .environment(app)
+                    .environment(player)
+            }
+        }
+    }
+
+    private var isPresented: Binding<Bool> {
+        Binding<Bool>(
+            get: { app.playlistPickerItem != nil && app.showNowPlaying == inNowPlaying },
+            set: { shown in
+                if !shown {
+                    app.playlistPickerItem = nil
+                }
+            }
+        )
+    }
+}
+
+extension View {
+    /// Presents the "add to playlist" sheet when an item menu asks for it. The root attaches it with
+    /// `inNowPlaying: false`, the Now Playing cover with `true`, so that exactly one of them presents.
+    func playlistPickerSheet(inNowPlaying: Bool) -> some View {
+        modifier(PlaylistPickerSheet(inNowPlaying: inNowPlaying))
+    }
+}

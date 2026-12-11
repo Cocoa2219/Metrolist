@@ -1,0 +1,114 @@
+package com.metrolist.music.playback
+
+import kotlin.random.Random
+
+data class PlayerTrack(
+    val id: String,
+    val title: String,
+    val artist: String?,
+    val artworkUrl: String?,
+    val durationSeconds: Double = 0.0,
+    val artistId: String? = null,
+    val album: String? = null,
+    val albumId: String? = null,
+    val isExplicit: Boolean = false,
+)
+
+enum class RepeatMode { OFF, ALL, ONE }
+
+data class PlayerState(
+    val queue: List<PlayerTrack> = emptyList(),
+    val index: Int = -1,
+    val isPlaying: Boolean = false,
+    val isLoading: Boolean = false,
+    val positionSeconds: Double = 0.0,
+    val durationSeconds: Double = 0.0,
+    val error: String? = null,
+    val shuffle: Boolean = false,
+    val repeatMode: RepeatMode = RepeatMode.OFF,
+    val autoplay: Boolean = true,
+    /** Tracks that continue playback after the queue ends while [autoplay] is on. */
+    val autoplayQueue: List<PlayerTrack> = emptyList(),
+    val favouriteIds: Set<String> = emptySet(),
+    /** The queue order from before shuffle was turned on. */
+    val unshuffledQueue: List<PlayerTrack> = emptyList(),
+) {
+    val current: PlayerTrack? get() = queue.getOrNull(index)
+    val history: List<PlayerTrack> get() = queue.take(index.coerceAtLeast(0))
+    val upcoming: List<PlayerTrack> get() = queue.drop(index + 1)
+    val isCurrentFavourite: Boolean get() = current?.id in favouriteIds
+}
+
+internal fun PlayerState.withPlayNext(tracks: List<PlayerTrack>): PlayerState =
+    copy(queue = queue.take(index + 1) + tracks + queue.drop(index + 1))
+
+internal fun PlayerState.withAdded(tracks: List<PlayerTrack>): PlayerState = copy(queue = queue + tracks)
+
+/** Moves the track at [from] so that it ends up at [to]; the current track stays current. */
+internal fun PlayerState.withMoved(from: Int, to: Int): PlayerState {
+    if (from !in queue.indices || to !in queue.indices || from == to) return this
+    val moved = queue.toMutableList().apply { add(to, removeAt(from)) }
+    val newIndex =
+        when {
+            index == from -> to
+            index in (from + 1)..to -> index - 1
+            index in to..<from -> index + 1
+            else -> index
+        }
+    return copy(queue = moved, index = newIndex)
+}
+
+/** Removing the current track leaves [PlayerState.index] on its successor (or the new last track). */
+internal fun PlayerState.withRemoved(at: Int): PlayerState {
+    if (at !in queue.indices) return this
+    val remaining = queue.filterIndexed { i, _ -> i != at }
+    val newIndex = (if (at < index) index - 1 else index).coerceAtMost(remaining.lastIndex)
+    return copy(queue = remaining, index = newIndex)
+}
+
+internal fun PlayerState.withUpcomingCleared(): PlayerState = copy(queue = queue.take(index + 1))
+
+internal fun PlayerState.withAutoplayAppended(): PlayerState =
+    copy(queue = queue + autoplayQueue, autoplayQueue = emptyList())
+
+internal fun PlayerState.withFavouriteToggled(id: String): PlayerState =
+    copy(favouriteIds = if (id in favouriteIds) favouriteIds - id else favouriteIds + id)
+
+/**
+ * The index to play after the current track, or null when playback stops.
+ * Repeat-one only holds the track when it ends by itself; a skip moves on.
+ */
+internal fun PlayerState.nextIndex(userInitiated: Boolean): Int? =
+    when {
+        queue.isEmpty() -> null
+        !userInitiated && repeatMode == RepeatMode.ONE -> index
+        index + 1 < queue.size -> index + 1
+        repeatMode != RepeatMode.OFF -> 0
+        else -> null
+    }
+
+/** Turning shuffle on shuffles what is still to come; turning it off restores the original order. */
+internal fun PlayerState.withShuffle(enabled: Boolean, random: Random = Random): PlayerState {
+    if (enabled == shuffle) return this
+    if (enabled) {
+        return copy(
+            shuffle = true,
+            unshuffledQueue = queue,
+            queue = queue.take(index + 1) + queue.drop(index + 1).shuffled(random),
+        )
+    }
+    // Tracks added while shuffled are not in the original order; they keep their place at the end.
+    val remaining = queue.withIndex().toMutableList()
+    val restored = mutableListOf<IndexedValue<PlayerTrack>>()
+    for (track in unshuffledQueue) {
+        val position = remaining.indexOfFirst { it.value == track }
+        if (position >= 0) restored += remaining.removeAt(position)
+    }
+    restored += remaining
+    return copy(
+        shuffle = false,
+        unshuffledQueue = emptyList(),
+        queue = restored.map { it.value },
+        index = restored.indexOfFirst { it.index == index },
+    )
+}
