@@ -346,6 +346,9 @@ struct MiniPlayerPager<Row: View>: View {
         .onChange(of: player.currentID) {
             settle()
         }
+        .onChange(of: offset != 0 || committing) { (_: Bool, now: Bool) in
+            app.miniPlayerSliding = now
+        }
         // The track may not change (repeat one, a failed skip): do not stay on the neighbour.
         .task(id: committing) {
             guard committing else { return }

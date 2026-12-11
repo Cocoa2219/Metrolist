@@ -82,7 +82,7 @@ struct MainTabs: View {
                 }
             }
             .overlay {
-                if !app.showNowPlaying && player.hasTrack && !app.miniArtworkFrame.isEmpty {
+                if !app.showNowPlaying && player.hasTrack && !app.miniArtworkFrame.isEmpty && !app.miniPlayerSliding {
                     // An exact copy over the mini player's artwork: the end the cover flies from and to.
                     let frame: CGRect = app.miniArtworkFrame
                     NowPlayingCover(url: player.current?.artworkUrl, radius: 5)

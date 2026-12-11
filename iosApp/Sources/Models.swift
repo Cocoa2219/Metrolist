@@ -259,6 +259,9 @@ final class AppModel {
     var showNowPlaying: Bool = false
     /// Where the mini player's artwork is on screen (global), for the cover's flight to Now Playing.
     var miniArtworkFrame: CGRect = CGRect.zero
+    /// True while the mini player's pager is off its resting place: the cover stand-in, which is
+    /// drawn above the bar and so is not clipped by it, stays out of the way.
+    var miniPlayerSliding: Bool = false
     /// The mini player's long-press card is showing.
     var miniPlayerLifted: Bool = false
     var nowPlayingPanel: NowPlayingPanel = .artwork
