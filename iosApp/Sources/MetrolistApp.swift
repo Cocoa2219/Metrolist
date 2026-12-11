@@ -54,7 +54,6 @@ struct MainTabs: View {
     @Environment(AppModel.self) private var app: AppModel
     @Environment(PlayerModel.self) private var player: PlayerModel
     @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
-    @Namespace private var transition: Namespace.ID
     @AppStorage("tabs.customization") private var customization: TabViewCustomization
     @State private var showNewPlaylist: Bool = false
 
@@ -62,6 +61,9 @@ struct MainTabs: View {
         sheets
             .onChange(of: usesPadLayout, initial: true) { (_: Bool, pad: Bool) in
                 app.setPadLayout(pad)
+            }
+            .onChange(of: app.selectedTab) {
+                app.morph.finishNow()
             }
             .task(id: app.reloadKey) {
                 await app.observePlaylists()
@@ -71,28 +73,18 @@ struct MainTabs: View {
     private var sheets: some View {
         @Bindable var app: AppModel = app
         return layout
-            // Now Playing is an overlay, not a cover: only inside one hierarchy can its artwork fly
-            // out of the mini player's and back.
+            // Now Playing is an overlay, not a cover: its layout is at its final place while it fades
+            // in, which is where the cover flies to.
             .overlay {
                 if app.showNowPlaying {
-                    NowPlayingView(heroSpace: transition)
+                    NowPlayingView()
                         .contentShape(.rect)
                         .accessibilityAddTraits(.isModal)
                         .transition(AnyTransition.opacity)
                 }
             }
             .overlay {
-                if !app.showNowPlaying && player.hasTrack && !app.miniArtworkFrame.isEmpty && !app.miniPlayerSliding {
-                    // An exact copy over the mini player's artwork: the end the cover flies from and to.
-                    let frame: CGRect = app.miniArtworkFrame
-                    NowPlayingCover(url: player.current?.artworkUrl, radius: 5)
-                        .matchedGeometryEffect(id: "nowPlayingCover", in: transition)
-                        .frame(width: frame.width, height: frame.height)
-                        .position(x: frame.midX, y: frame.midY)
-                        .ignoresSafeArea()
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
+                MorphLayer()
             }
             .sheet(isPresented: $app.showAccount) {
                 AccountView()
@@ -115,7 +107,7 @@ struct MainTabs: View {
             tabs
         } else {
             tabs.tabViewBottomAccessory {
-                MiniPlayer().matchedTransitionSource(id: transitionID, in: transition)
+                MiniPlayer()
             }
         }
     }
@@ -228,7 +220,7 @@ struct MainTabs: View {
     }
 
     private func root(_ tab: AppTab) -> TabRoot {
-        TabRoot(tab: tab, showsPadMiniPlayer: usesPadLayout, transition: transition)
+        TabRoot(tab: tab, showsPadMiniPlayer: usesPadLayout)
     }
 
     private func playlistCreated(_ created: Item) {
@@ -239,31 +231,20 @@ struct MainTabs: View {
     private var usesPadLayout: Bool {
         UIDevice.current.userInterfaceIdiom == .pad && sizeClass == .regular
     }
-
-    /// The mini player that Now Playing zooms out of: the accessory, or the selected tab's floating bar.
-    private var transitionID: String {
-        usesPadLayout ? TabRoot.transitionID(app.selectedTab) : "nowPlaying"
-    }
 }
 
 /// One tab: its navigation stack, bound to the tab's path in `AppModel`, around the tab's root screen.
 struct TabRoot: View {
     let tab: AppTab
     let showsPadMiniPlayer: Bool
-    let transition: Namespace.ID
 
     @Environment(AppModel.self) private var app: AppModel
-    @Namespace private var zoom: Namespace.ID
-
-    static func transitionID(_ tab: AppTab) -> String {
-        "nowPlaying-" + String(describing: tab)
-    }
+    @State private var rootPage: MorphPage = MorphPage()
 
     var body: some View {
         NavigationStack(path: path) {
-            screen.browseDestinations()
+            screen.browseDestinations().morphPage(rootPage)
         }
-        .environment(\.zoomNamespace, zoom)
         // A different account or data source invalidates everything that was loaded.
         .id(app.reloadKey)
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -278,8 +259,7 @@ struct TabRoot: View {
             if showsPadMiniPlayer {
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
-                    PadMiniPlayer()
-                        .matchedTransitionSource(id: TabRoot.transitionID(tab), in: transition)
+                    PadMiniPlayer(tab: tab)
                         .padding(.horizontal, Theme.Spacing.padMargin)
                         .padding(.bottom, 14)
                 }

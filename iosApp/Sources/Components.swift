@@ -9,11 +9,25 @@ struct RemoteImage: View {
     let url: String?
     let pixels: Int
 
+    @Environment(\.morphAnchor) private var anchor: MorphAnchor?
+
     var body: some View {
+        // The image a flight arrived with stands in until this size of it has loaded.
+        let held: Image? = anchor?.placeholder
         AsyncImage(url: resolved) { image in
             image.resizable().aspectRatio(contentMode: .fill)
+                .onAppear {
+                    anchor?.loaded(image, url: url)
+                }
         } placeholder: {
-            Rectangle().fill(.quaternary)
+            if let held {
+                held.resizable().aspectRatio(contentMode: .fill)
+            } else {
+                Rectangle().fill(.quaternary)
+            }
+        }
+        .onChange(of: url, initial: true) { (_: String?, new: String?) in
+            anchor?.show(url: new)
         }
     }
 
@@ -95,14 +109,14 @@ struct ItemArtwork: View {
     var size: CGFloat? = nil
     var radius: CGFloat = Theme.Radius.card
     var shadow: Bool = false
-    /// False for the artwork on the item's own page, which is where the zoom lands.
-    var zoomSource: Bool = true
-
-    @Environment(\.zoomNamespace) private var zoomNamespace: Namespace.ID?
 
     var body: some View {
-        if zoomSource, let zoomNamespace, item.kind == ItemKind.album || item.kind == ItemKind.playlist || item.kind == ItemKind.artist {
-            artwork.matchedTransitionSource(id: item.id, in: zoomNamespace)
+        if Route(item) != nil {
+            artwork.morphAnchor(
+                MorphID.item(item.id),
+                role: MorphRole.link,
+                style: MorphStyle(radius: radius, circular: item.kind == ItemKind.artist, likedSongs: item.id == likedSongsID && item.thumbnail == nil)
+            )
         } else {
             artwork
         }
@@ -382,6 +396,11 @@ struct TopPickCard: View {
             RemoteImage(url: item.thumbnail, pixels: Int(Theme.Size.topPickWidth * displayScale))
                 .frame(width: Theme.Size.topPickWidth, height: Theme.Size.topPickWidth)
                 .clipped()
+                .morphAnchor(
+                    Route(item) == nil ? nil : MorphID.item(item.id),
+                    role: MorphRole.link,
+                    style: MorphStyle(radius: Theme.Radius.topPick, bottomRadius: 0)
+                )
             footer
         }
         .frame(width: Theme.Size.topPickWidth, height: Theme.Size.topPickHeight)
@@ -556,10 +575,18 @@ struct ItemLink<Label: View>: View {
     let siblings: [Item]
     @ViewBuilder let label: () -> Label
 
+    @Environment(AppModel.self) private var app: AppModel
+
     var body: some View {
         Group {
             if let route: Route = Route(item) {
-                NavigationLink(value: route, label: label)
+                MorphSource { (slot: MorphSlot) in
+                    Button {
+                        app.open(route, from: slot.anchor)
+                    } label: {
+                        label()
+                    }
+                }
             } else {
                 Button {
                     ItemActions.play(item, among: siblings)
@@ -900,54 +927,24 @@ extension View {
     }
 }
 
-extension EnvironmentValues {
-    /// The namespace of the tab's navigation stack: artwork and category tiles zoom into their pages.
-    @Entry var zoomNamespace: Namespace.ID? = nil
-}
-
-extension View {
-    /// Marks the view a page zooms out of; `id` as in `RouteView.zoomID`.
-    func zoomSource(id: String) -> some View {
-        modifier(ZoomSource(id: id))
-    }
-}
-
-private struct ZoomSource: ViewModifier {
-    let id: String
-
-    @Environment(\.zoomNamespace) private var zoomNamespace: Namespace.ID?
-
-    func body(content: Content) -> some View {
-        if let zoomNamespace {
-            content.matchedTransitionSource(id: id, in: zoomNamespace)
-        } else {
-            content
-        }
-    }
-}
-
 struct RouteView: View {
     let route: Route
 
-    @Environment(\.zoomNamespace) private var zoomNamespace: Namespace.ID?
+    @Environment(AppModel.self) private var app: AppModel
+    @State private var morphPage: MorphPage = MorphPage()
 
     var body: some View {
-        if let zoomNamespace, let id: String = zoomID {
-            page.navigationTransition(.zoom(sourceID: id, in: zoomNamespace))
-        } else {
-            page
-        }
-    }
-
-    private var zoomID: String? {
-        switch route {
-        case .album(let id), .playlist(let id), .artist(let id):
-            return id
-        case .category(let id, _):
-            return "category-" + id
-        default:
-            return nil
-        }
+        page
+            .environment(\.morphHeaderID, MorphID(route))
+            .morphPage(morphPage)
+            .background {
+                MorphPopProbe(page: morphPage, morph: app.morph)
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
+            }
+            .onAppear {
+                app.morph.adopt(morphPage, route: route)
+            }
     }
 
     @ViewBuilder

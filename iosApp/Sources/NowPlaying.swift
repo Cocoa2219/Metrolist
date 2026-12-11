@@ -2,7 +2,7 @@ import Shared
 import SwiftUI
 import UIKit
 
-// Now Playing: the full-screen cover that zooms out of the mini player. Always white content on an
+// Now Playing: the full-screen cover opened from the mini player. Always white content on an
 // artwork-coloured surface. Four arrangements: stacked (iPhone portrait; narrow or portrait iPad
 // windows, where the artwork is a full-width header fading into the colour), iPhone landscape
 // (artwork left, controls right) and wide iPad windows (a player column plus a pane).
@@ -159,9 +159,8 @@ struct NowPlayingView: View {
     @Environment(PlayerModel.self) private var player: PlayerModel
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass: UserInterfaceSizeClass?
     @Environment(\.verticalSizeClass) private var verticalSizeClass: UserInterfaceSizeClass?
+    /// The cover moves between the big artwork and the header thumbnail when the panel changes.
     @Namespace private var artworkSpace: Namespace.ID
-    /// The presenter's namespace: the cover flies in from the mini player's artwork and back.
-    var heroSpace: Namespace.ID? = nil
 
     /// As on Android: only while something plays.
     private var keepsScreenOn: Bool {
@@ -233,13 +232,13 @@ struct NowPlayingView: View {
     private func layout(in proxy: GeometryProxy) -> some View {
         switch kind(for: proxy.size) {
         case .phonePortrait:
-            NowPlayingStackedLayout(isPad: false, namespace: heroSpace ?? artworkSpace)
+            NowPlayingStackedLayout(isPad: false, namespace: artworkSpace)
         case .padPortrait:
-            NowPlayingStackedLayout(isPad: true, namespace: heroSpace ?? artworkSpace)
+            NowPlayingStackedLayout(isPad: true, namespace: artworkSpace)
         case .phoneLandscape:
-            NowPlayingPhoneLandscapeLayout(size: proxy.size, insets: proxy.safeAreaInsets, namespace: heroSpace)
+            NowPlayingPhoneLandscapeLayout(size: proxy.size, insets: proxy.safeAreaInsets, namespace: nil)
         case .padLandscape:
-            NowPlayingPadLandscapeLayout(width: proxy.size.width, namespace: heroSpace)
+            NowPlayingPadLandscapeLayout(width: proxy.size.width, namespace: nil)
         }
     }
 }
@@ -631,11 +630,21 @@ struct NowPlayingArtwork: View {
 
     @ViewBuilder
     private var matched: some View {
-        // The matched geometry sits on the container: during a slide two covers exist at once.
+        // The paused cover is drawn scaled; its radius and shadow scale with it.
+        let scale: CGFloat = player.isPlaying ? 1.0 : NowPlayingMetrics.pausedScale
+        let anchored = covers.morphAnchor(
+            MorphID.nowPlaying,
+            role: MorphRole.cover,
+            style: MorphStyle(
+                radius: Theme.Radius.nowPlayingArtwork * scale,
+                shadow: MorphShadow(color: Color.black.opacity(0.3), radius: (player.isPlaying ? 24 : 14) * scale, y: (player.isPlaying ? 12 : 7) * scale)
+            )
+        )
+        // The anchor and the matched geometry sit on the container: during a slide two covers exist at once.
         if let namespace {
-            covers.matchedGeometryEffect(id: "nowPlayingCover", in: namespace)
+            anchored.matchedGeometryEffect(id: "nowPlayingCover", in: namespace)
         } else {
-            covers
+            anchored
         }
     }
 
@@ -720,6 +729,7 @@ struct NowPlayingFullBleedArt: View {
             RemoteImage(url: player.current?.artworkUrl, pixels: NowPlayingMetrics.coverPixels)
                 .frame(width: full.size.width, height: NowPlayingFullBleedArt.height(in: full.size))
                 .clipped()
+                .morphAnchor(MorphID.nowPlaying, role: MorphRole.cover, style: MorphStyle(fade: MorphFade.bottom(from: 0.82)))
                 .mask {
                     LinearGradient(
                         stops: [
@@ -776,6 +786,11 @@ struct NowPlayingCompactHeader: View {
         HStack(spacing: 12) {
             NowPlayingCoverImage(radius: 8, namespace: namespace)
                 .frame(width: Theme.Size.nowPlayingThumbnail, height: Theme.Size.nowPlayingThumbnail)
+                .morphAnchor(
+                    MorphID.nowPlaying,
+                    role: MorphRole.cover,
+                    style: MorphStyle(radius: 8, shadow: MorphShadow(color: Color.black.opacity(0.25), radius: 8, y: 4))
+                )
                 .shadow(color: Color.black.opacity(0.25), radius: 8, x: 0, y: 4)
                 .accessibilityHidden(true)
             NowPlayingTitleRow(dimsArtist: true, showsCircles: showsCircles)

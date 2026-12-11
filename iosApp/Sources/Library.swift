@@ -157,19 +157,21 @@ struct LibraryView: View {
     }
 
     private func pinnedButton(_ item: Item) -> some View {
-        Button {
-            pinnedTapped(item)
-        } label: {
-            LibraryPinnedCell(item: item, editing: editing)
-        }
-        .buttonStyle(.plain)
-        .contextMenu {
+        MorphSource { (slot: MorphSlot) in
             Button {
-                unpin(item)
+                pinnedTapped(item, from: slot.anchor)
             } label: {
-                Label("unpin", systemImage: "pin.slash")
+                LibraryPinnedCell(item: item, editing: editing)
             }
-            ItemMenu(item: item, app: app, player: player)
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button {
+                    unpin(item)
+                } label: {
+                    Label("unpin", systemImage: "pin.slash")
+                }
+                ItemMenu(item: item, app: app, player: player)
+            }
         }
     }
 
@@ -188,11 +190,11 @@ struct LibraryView: View {
         }
     }
 
-    private func pinnedTapped(_ item: Item) {
+    private func pinnedTapped(_ item: Item, from anchor: MorphAnchor?) {
         if editing {
             unpin(item)
         } else if let route: Route = Route(item) {
-            app.open(route)
+            app.open(route, from: anchor)
         } else {
             ItemActions.playSong(item)
         }
@@ -925,17 +927,19 @@ struct LibraryRowButton: View {
     @Environment(AppModel.self) private var app: AppModel
 
     var body: some View {
-        Button {
-            if let route: Route = Route(item) {
-                app.open(route)
-            } else {
-                ItemActions.play(item, among: siblings)
+        MorphSource { (slot: MorphSlot) in
+            Button {
+                if let route: Route = Route(item) {
+                    app.open(route, from: slot.anchor)
+                } else {
+                    ItemActions.play(item, among: siblings)
+                }
+            } label: {
+                ItemRow(item: item, artworkSize: artworkSize)
             }
-        } label: {
-            ItemRow(item: item, artworkSize: artworkSize)
+            .buttonStyle(.plain)
+            .itemContextMenu(item)
         }
-        .buttonStyle(.plain)
-        .itemContextMenu(item)
     }
 }
 

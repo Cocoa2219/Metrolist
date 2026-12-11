@@ -17,7 +17,13 @@ struct MiniPlayer: View {
                         size: Theme.Size.miniPlayerArtwork,
                         radius: Theme.Radius.miniPlayerArtwork
                     )
-                    .miniArtworkAnchor(track)
+                    .morphAnchor(
+                        MorphID.nowPlaying,
+                        role: MorphRole.mini,
+                        style: MorphStyle(radius: Theme.Radius.miniPlayerArtwork),
+                        // The pager's neighbours carry other tracks.
+                        active: track != nil && track?.id == player.currentID
+                    )
                     MiniPlayerLabels(track: track, titleFont: Theme.Fonts.miniPlayerTitle, subtitleFont: Theme.Fonts.miniPlayerSubtitle)
                     Spacer(minLength: 0)
                 }
@@ -104,6 +110,8 @@ struct PlayPauseButton: View {
 /// The wide mini player of the iPad layout: full transport on the leading side, the track in the
 /// middle, and menu / lyrics / queue buttons trailing. A floating glass capsule above the content.
 struct PadMiniPlayer: View {
+    let tab: AppTab
+
     @Environment(PlayerModel.self) private var player: PlayerModel
     @Environment(AppModel.self) private var app: AppModel
 
@@ -150,7 +158,13 @@ struct PadMiniPlayer: View {
         MiniPlayerPager { (track: PlayerTrack?) in
             HStack(spacing: 8) {
                 Artwork(url: track?.artworkUrl, size: Theme.Size.padMiniPlayerArtwork, radius: 5)
-                    .miniArtworkAnchor(track)
+                    .morphAnchor(
+                        MorphID.nowPlaying,
+                        role: MorphRole.mini,
+                        style: MorphStyle(radius: 5),
+                        // Every visited tab keeps its own bar; only the one on screen takes part.
+                        active: track != nil && track?.id == player.currentID && app.selectedTab == tab
+                    )
                 MiniPlayerLabels(track: track, titleFont: Font.subheadline.weight(.semibold), subtitleFont: Font.subheadline)
                 Spacer(minLength: 0)
             }
@@ -220,33 +234,6 @@ extension View {
     }
 }
 
-extension View {
-    /// Reports where the current track's artwork is, for the cover's flight to Now Playing.
-    func miniArtworkAnchor(_ track: PlayerTrack?) -> some View {
-        modifier(MiniArtworkAnchor(track: track))
-    }
-}
-
-private struct MiniArtworkAnchor: ViewModifier {
-    let track: PlayerTrack?
-
-    @Environment(PlayerModel.self) private var player: PlayerModel
-    @Environment(AppModel.self) private var app: AppModel
-
-    func body(content: Content) -> some View {
-        content.onGeometryChange(
-            for: CGRect.self,
-            of: { (proxy: GeometryProxy) -> CGRect in proxy.frame(in: .global) },
-            action: { (frame: CGRect) in
-                // The pager's neighbours carry other tracks.
-                if track?.id == player.currentID {
-                    app.miniArtworkFrame = frame
-                }
-            }
-        )
-    }
-}
-
 private struct MiniPlayerBarDrag: ViewModifier {
     @Environment(PlayerModel.self) private var player: PlayerModel
     @Environment(AppModel.self) private var app: AppModel
@@ -310,10 +297,12 @@ struct MiniPlayerPager<Row: View>: View {
             if offset > 0, let previous: PlayerTrack = player.previousTrack {
                 row(previous)
                     .offset(x: -width)
+                    .environment(\.morphDisabled, true)
             }
             if offset < 0, let next: PlayerTrack = player.nextTrack {
                 row(next)
                     .offset(x: width)
+                    .environment(\.morphDisabled, true)
             }
         }
         .offset(x: offset)
@@ -348,6 +337,10 @@ struct MiniPlayerPager<Row: View>: View {
         }
         .onChange(of: offset != 0 || committing) { (_: Bool, now: Bool) in
             app.miniPlayerSliding = now
+            if now {
+                // A cover in flight is drawn above the bar and would follow the artwork out of its clip.
+                app.morph.finishNow()
+            }
         }
         // The track may not change (repeat one, a failed skip): do not stay on the neighbour.
         .task(id: committing) {

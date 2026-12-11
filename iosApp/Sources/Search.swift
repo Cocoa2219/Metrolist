@@ -250,7 +250,7 @@ struct SearchView: View {
                 SearchRecentCards(
                     items: recents,
                     margin: margin,
-                    onOpen: { item, siblings in open(item, among: siblings) },
+                    onOpen: { item, siblings, anchor in open(item, among: siblings, from: anchor) },
                     onClear: { clearRecents() }
                 )
             }
@@ -258,7 +258,7 @@ struct SearchView: View {
         } else if searchActive && !recents.isEmpty {
             SearchRecentsSection(
                 items: recents,
-                onOpen: { item, siblings in open(item, among: siblings) },
+                onOpen: { item, siblings, anchor in open(item, among: siblings, from: anchor) },
                 onClear: { clearRecents() }
             )
         } else {
@@ -315,7 +315,7 @@ struct SearchView: View {
             SearchRowList(
                 items: libraryHits,
                 siblings: libraryHits,
-                onOpen: { item, siblings in open(item, among: siblings) }
+                onOpen: { item, siblings, anchor in open(item, among: siblings, from: anchor) }
             )
         }
     }
@@ -360,7 +360,7 @@ struct SearchView: View {
                 SearchRowList(
                     items: suggested,
                     siblings: suggested,
-                    onOpen: { item, siblings in open(item, among: siblings) }
+                    onOpen: { item, siblings, anchor in open(item, among: siblings, from: anchor) }
                 )
             }
             if !shelves.isEmpty {
@@ -379,7 +379,7 @@ struct SearchView: View {
                 SearchShelfSection(
                     shelf: shelf,
                     onShowAll: showAll(for: shelf),
-                    onOpen: { item, siblings in open(item, among: siblings) }
+                    onOpen: { item, siblings, anchor in open(item, among: siblings, from: anchor) }
                 )
             }
         }
@@ -394,7 +394,7 @@ struct SearchView: View {
             SearchRowList(
                 items: items,
                 siblings: items,
-                onOpen: { item, siblings in open(item, among: siblings) }
+                onOpen: { item, siblings, anchor in open(item, among: siblings, from: anchor) }
             )
             if results?.hasMore == true {
                 // Scrolled into view it asks for the next page, and again for each page that arrives.
@@ -467,10 +467,10 @@ struct SearchView: View {
         }
     }
 
-    private func open(_ item: Item, among siblings: [Item]) {
+    private func open(_ item: Item, among siblings: [Item], from anchor: MorphAnchor?) {
         SearchKt.rememberSearch(item: item)
         if let route: Route = Route(item) {
-            app.open(route)
+            app.open(route, from: anchor)
         } else {
             let songs: [Item] = siblings.filter { $0.kind == ItemKind.song }
             ItemActions.play(item, among: songs)
@@ -606,22 +606,24 @@ struct SearchChipButton: View {
 
 struct SearchRecentsSection: View {
     let items: [Item]
-    let onOpen: (Item, [Item]) -> Void
+    let onOpen: (Item, [Item], MorphAnchor?) -> Void
     let onClear: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             header
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                Button {
-                    onOpen(item, items)
-                } label: {
-                    ItemRow(item: item)
-                        .padding(.leading, Theme.Spacing.margin)
-                        .padding(.trailing, Theme.Spacing.listMargin)
+                MorphSource { (slot: MorphSlot) in
+                    Button {
+                        onOpen(item, items, slot.anchor)
+                    } label: {
+                        ItemRow(item: item)
+                            .padding(.leading, Theme.Spacing.margin)
+                            .padding(.trailing, Theme.Spacing.listMargin)
+                    }
+                    .buttonStyle(.plain)
+                    .itemContextMenu(item)
                 }
-                .buttonStyle(.plain)
-                .itemContextMenu(item)
                 Divider()
                     .padding(.leading, Theme.Spacing.margin + Theme.Size.rowArtwork + Theme.Spacing.rowTextGap)
             }
@@ -650,7 +652,7 @@ struct SearchRecentsSection: View {
 struct SearchRecentCards: View {
     let items: [Item]
     let margin: CGFloat
-    let onOpen: (Item, [Item]) -> Void
+    let onOpen: (Item, [Item], MorphAnchor?) -> Void
     let onClear: () -> Void
 
     var body: some View {
@@ -659,13 +661,15 @@ struct SearchRecentCards: View {
             ScrollView(.horizontal) {
                 LazyHStack(spacing: Theme.Spacing.gridGap) {
                     ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                        Button {
-                            onOpen(item, items)
-                        } label: {
-                            SearchRecentCard(item: item)
+                        MorphSource { (slot: MorphSlot) in
+                            Button {
+                                onOpen(item, items, slot.anchor)
+                            } label: {
+                                SearchRecentCard(item: item)
+                            }
+                            .buttonStyle(.plain)
+                            .itemContextMenu(item)
                         }
-                        .buttonStyle(.plain)
-                        .itemContextMenu(item)
                     }
                 }
             }
@@ -798,7 +802,7 @@ struct SearchSuggestionRow: View {
 struct SearchShelfSection: View {
     let shelf: Shelf
     let onShowAll: (() -> Void)?
-    let onOpen: (Item, [Item]) -> Void
+    let onOpen: (Item, [Item], MorphAnchor?) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -848,18 +852,20 @@ struct SearchRowList: View {
     let items: [Item]
     /// What a tapped song is queued with.
     let siblings: [Item]
-    let onOpen: (Item, [Item]) -> Void
+    let onOpen: (Item, [Item], MorphAnchor?) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                Button {
-                    onOpen(item, siblings)
-                } label: {
-                    SearchResultRow(item: item)
+                MorphSource { (slot: MorphSlot) in
+                    Button {
+                        onOpen(item, siblings, slot.anchor)
+                    } label: {
+                        SearchResultRow(item: item)
+                    }
+                    .buttonStyle(.plain)
+                    .itemContextMenu(item)
                 }
-                .buttonStyle(.plain)
-                .itemContextMenu(item)
                 Divider()
                     .padding(.leading, Theme.Spacing.margin + Theme.Size.mediumRowArtwork + SearchMetrics.resultTextGap)
             }
@@ -948,7 +954,6 @@ struct SearchCategoriesView: View {
             ForEach(Array(categories.enumerated()), id: \.offset) { _, category in
                 NavigationLink(value: Route.category(id: category.id, title: category.title)) {
                     SearchCategoryTile(category: category)
-                        .zoomSource(id: "category-" + category.id)
                 }
                 .buttonStyle(.plain)
             }

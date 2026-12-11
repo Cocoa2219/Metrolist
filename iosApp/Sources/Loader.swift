@@ -5,6 +5,8 @@ import SwiftUI
 struct Loader<Value, Content: View>: View {
     let load: @MainActor () async throws -> Value
     @ViewBuilder let content: (Value) -> Content
+    /// Shown instead of the spinner while loading.
+    var loading: AnyView? = nil
 
     @State private var value: Value?
     @State private var failure: String?
@@ -21,6 +23,8 @@ struct Loader<Value, Content: View>: View {
                         Task { await run() }
                     }
                 }
+            } else if let loading {
+                loading
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }

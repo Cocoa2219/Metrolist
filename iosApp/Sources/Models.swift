@@ -249,6 +249,7 @@ final class AppModel {
     var selectedTab: AppTab = AppModel.defaultTab()
     /// One navigation path per tab.
     var paths: [AppTab: [Route]] = [:]
+    let morph: MorphCoordinator = MorphCoordinator()
     /// Whether the iPad shell (sidebar or top tab bar) is up rather than the Phone tab bar.
     private(set) var padLayout: Bool = UIDevice.current.userInterfaceIdiom == .pad
     /// The library playlists listed in the sidebar.
@@ -257,10 +258,8 @@ final class AppModel {
     var playlistToSelect: String?
 
     var showNowPlaying: Bool = false
-    /// Where the mini player's artwork is on screen (global), for the cover's flight to Now Playing.
-    var miniArtworkFrame: CGRect = CGRect.zero
-    /// True while the mini player's pager is off its resting place: the cover stand-in, which is
-    /// drawn above the bar and so is not clipped by it, stays out of the way.
+    /// True while the mini player's pager is off its resting place: the bar clips its artwork then,
+    /// so no cover flies from or to it.
     var miniPlayerSliding: Bool = false
     /// The mini player's long-press card is showing.
     var miniPlayerLifted: Bool = false
@@ -287,6 +286,7 @@ final class AppModel {
 
     func setSampleMode(_ enabled: Bool) {
         guard enabled != sampleMode else { return }
+        morph.finishNow()
         // Ids from one source mean nothing in the other.
         paths = [:]
         showNowPlaying = false
@@ -331,24 +331,35 @@ final class AppModel {
     }
 
     /// Pushes a page on the current tab, closing Now Playing if it is up.
-    func open(_ route: Route) {
+    /// `anchor` is the artwork the page shares with what was tapped; it flies to the page's header.
+    func open(_ route: Route, from anchor: MorphAnchor? = nil) {
         showNowPlaying = false
         showAccount = false
         var path: [Route] = paths[selectedTab] ?? []
-        if path.last != route {
-            path.append(route)
-        }
+        guard path.last != route else { return }
+        morph.beginPush(route, from: anchor)
+        path.append(route)
         paths[selectedTab] = path
     }
 
     func openNowPlaying(_ panel: NowPlayingPanel) {
         nowPlayingPanel = panel
+        guard !showNowPlaying else { return }
+        // A drag-to-close leaves its offset behind; the cover must report its resting frame.
+        NowPlayingSession.shared.dragOffset = 0
+        if !miniPlayerSliding && !miniPlayerLifted {
+            morph.beginOpen()
+        }
         withAnimation(.spring(duration: 0.5, bounce: 0.15)) {
             showNowPlaying = true
         }
     }
 
     func closeNowPlaying() {
+        guard showNowPlaying else { return }
+        if !miniPlayerSliding {
+            morph.beginClose()
+        }
         withAnimation(.spring(duration: 0.45, bounce: 0.1)) {
             showNowPlaying = false
         }

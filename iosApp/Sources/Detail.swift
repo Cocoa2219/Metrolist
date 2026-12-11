@@ -7,7 +7,7 @@ struct AlbumView: View {
     let id: String
 
     var body: some View {
-        DetailLoader(make: { AlbumModel(browseId: id) }) { (detail: Detail, state: DetailState, model: DetailModel) in
+        DetailLoader(kind: ItemKind.album, make: { AlbumModel(browseId: id) }) { (detail: Detail, state: DetailState, model: DetailModel) in
             DetailPage(detail: detail, numbered: true, state: state, loadMore: { model.loadMore() }, toggleLibrary: { model.toggleLibrary() })
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -18,7 +18,7 @@ struct PlaylistView: View {
     let id: String
 
     var body: some View {
-        DetailLoader(make: { PlaylistModel(playlistId: id) }) { (detail: Detail, state: DetailState, model: DetailModel) in
+        DetailLoader(kind: ItemKind.playlist, make: { PlaylistModel(playlistId: id) }) { (detail: Detail, state: DetailState, model: DetailModel) in
             DetailPage(detail: detail, numbered: false, state: state, loadMore: { model.loadMore() }, toggleLibrary: { model.toggleLibrary() })
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -29,7 +29,7 @@ struct ArtistView: View {
     let id: String
 
     var body: some View {
-        DetailLoader(make: { ArtistModel(browseId: id) }) { (detail: Detail, state: DetailState, model: DetailModel) in
+        DetailLoader(kind: ItemKind.artist, make: { ArtistModel(browseId: id) }) { (detail: Detail, state: DetailState, model: DetailModel) in
             ArtistDetailPage(detail: detail, state: state, toggleLibrary: { model.toggleLibrary() })
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -39,18 +39,75 @@ struct ArtistView: View {
 /// Makes a page's model, waits for its first load behind `Loader` (progress, retryable error), then
 /// hands the content every later state: library changes, more tracks, a failed refresh.
 struct DetailLoader<Content: View>: View {
+    let kind: ItemKind
     let make: () -> DetailModel
     @ViewBuilder let content: (Detail, DetailState, DetailModel) -> Content
 
+    @Environment(\.morphHeaderID) private var headerID: MorphID?
+
     var body: some View {
-        Loader { () async throws -> ScreenBox<DetailModel> in
-            // A box whose load failed is dropped here, which closes its model; retrying makes a new one.
-            let box: ScreenBox<DetailModel> = ScreenBox<DetailModel>(make)
-            try await box.model.awaitLoaded()
-            return box
-        } content: { (box: ScreenBox<DetailModel>) in
-            DetailObserver(box: box, content: content)
+        Loader(
+            load: { () async throws -> ScreenBox<DetailModel> in
+                // A box whose load failed is dropped here, which closes its model; retrying makes a new one.
+                let box: ScreenBox<DetailModel> = ScreenBox<DetailModel>(make)
+                try await box.model.awaitLoaded()
+                return box
+            },
+            content: { (box: ScreenBox<DetailModel>) in
+                DetailObserver(box: box, content: content)
+            },
+            // A page that is a tab's root is not opened from an artwork and keeps the spinner.
+            loading: headerID == nil ? nil : AnyView(DetailSkeleton(kind: kind))
+        )
+    }
+}
+
+/// The header artwork in its final place while the page loads: where a morph lands before the content exists.
+struct DetailSkeleton: View {
+    let kind: ItemKind
+
+    @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
+    @Environment(\.colorScheme) private var colorScheme: ColorScheme
+    @Environment(\.morphHeaderID) private var headerID: MorphID?
+
+    var body: some View {
+        let wide: Bool = sizeClass == .regular
+        if kind == ItemKind.artist {
+            ScrollView {
+                VStack(spacing: 0) {
+                    DetailHeroImage(url: nil, height: DetailMetrics.heroHeight, horizontal: wide, morphs: true)
+                        .frame(width: wide ? DetailMetrics.heroHeight : nil)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    ProgressView().padding(.top, 40)
+                }
+            }
+            .ignoresSafeArea(.container, edges: .top)
+        } else {
+            let playlist: Bool = kind == ItemKind.playlist
+            ScrollView {
+                VStack(spacing: 0) {
+                    artwork(wide: wide, playlist: playlist)
+                        .padding(.top, DetailHeader.artworkTop(wide: wide, playlist: playlist))
+                        .padding(.leading, wide ? DetailMetrics.padMargin : 0)
+                        .frame(maxWidth: .infinity, alignment: wide ? Alignment.leading : Alignment.center)
+                    ProgressView().padding(.top, 40)
+                }
+            }
         }
+    }
+
+    private func artwork(wide: Bool, playlist: Bool) -> some View {
+        let size: CGFloat = DetailHeader.artworkSize(wide: wide)
+        let radius: CGFloat = DetailHeader.artworkRadius(playlist: playlist)
+        let liked: Bool = headerID == MorphID.item(likedSongsID)
+        return Group {
+            if liked {
+                LikedSongsArtwork(radius: radius).frame(width: size, height: size)
+            } else {
+                Artwork(url: nil, size: size, radius: radius, shadow: true)
+            }
+        }
+        .morphAnchor(headerID, role: MorphRole.header, style: DetailHeader.morphStyle(radius: radius, scheme: colorScheme, liked: liked))
     }
 }
 
@@ -443,6 +500,18 @@ struct DetailHeader: View {
     let wide: Bool
     @Binding var showsAbout: Bool
 
+    @Environment(\.morphHeaderID) private var headerID: MorphID?
+    @Environment(\.colorScheme) private var colorScheme: ColorScheme
+
+    // Shared with `DetailSkeleton`, which must put the artwork exactly where this header does.
+
+    static func artworkSize(wide: Bool) -> CGFloat { wide ? DetailMetrics.padArtwork : Theme.Size.detailArtwork }
+    static func artworkRadius(playlist: Bool) -> CGFloat { playlist ? DetailMetrics.playlistRadius : DetailMetrics.albumRadius }
+    static func artworkTop(wide: Bool, playlist: Bool) -> CGFloat { wide ? 16 : (playlist ? 12 : 18) }
+    static func morphStyle(radius: CGFloat, scheme: ColorScheme, liked: Bool) -> MorphStyle {
+        MorphStyle(radius: radius, shadow: liked ? MorphShadow() : MorphShadow(color: Theme.cardShadow(scheme), radius: 15, y: 8), likedSongs: liked)
+    }
+
     var body: some View {
         if wide {
             wideLayout
@@ -461,7 +530,7 @@ struct DetailHeader: View {
     private var compactLayout: some View {
         VStack(spacing: 0) {
             artwork
-                .padding(.top, isPlaylist ? 12 : 18)
+                .padding(.top, DetailHeader.artworkTop(wide: wide, playlist: isPlaylist))
             titleBlock(centered: true)
                 .padding(.top, isPlaylist ? 16 : 34)
             DetailPlayButtons(detail: detail, tint: tint)
@@ -492,19 +561,24 @@ struct DetailHeader: View {
         }
         .padding(.leading, DetailMetrics.padMargin)
         .padding(.trailing, Theme.Spacing.padMargin)
-        .padding(.top, 16)
+        .padding(.top, DetailHeader.artworkTop(wide: wide, playlist: isPlaylist))
         .padding(.bottom, 16)
     }
 
     private var artwork: some View {
-        let radius: CGFloat = isPlaylist ? DetailMetrics.playlistRadius : DetailMetrics.albumRadius
-        let size: CGFloat = wide ? DetailMetrics.padArtwork : Theme.Size.detailArtwork
-        return ItemArtwork(item: detail.asItem(), size: size, radius: radius, shadow: true, zoomSource: false)
+        let radius: CGFloat = DetailHeader.artworkRadius(playlist: isPlaylist)
+        let size: CGFloat = DetailHeader.artworkSize(wide: wide)
+        return ItemArtwork(item: detail.asItem(), size: size, radius: radius, shadow: true)
             .overlay {
                 // Keeps a white cover apart from a pale page.
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
             }
+            .morphAnchor(
+                headerID,
+                role: MorphRole.header,
+                style: DetailHeader.morphStyle(radius: radius, scheme: colorScheme, liked: detail.id == likedSongsID && detail.thumbnail == nil)
+            )
             .background {
                 RadialGradient(
                     colors: [tint.glow, tint.glow.opacity(0)],
@@ -1027,7 +1101,7 @@ struct ArtistDetailPage: View {
     }
 
     private func compactHero(_ tint: DetailTint) -> some View {
-        DetailHeroImage(url: detail.thumbnail, height: DetailMetrics.heroHeight, horizontal: false)
+        DetailHeroImage(url: detail.thumbnail, height: DetailMetrics.heroHeight, horizontal: false, morphs: true)
             .overlay(alignment: .bottom) {
                 nameBlock(tint)
                     .padding(.horizontal, Theme.Spacing.margin)
@@ -1040,7 +1114,7 @@ struct ArtistDetailPage: View {
     /// bottom of it, leading aligned.
     private func wideHero(_ tint: DetailTint) -> some View {
         HStack(alignment: .bottom, spacing: 0) {
-            DetailHeroImage(url: detail.thumbnail, height: DetailMetrics.heroHeight, horizontal: true)
+            DetailHeroImage(url: detail.thumbnail, height: DetailMetrics.heroHeight, horizontal: true, morphs: true)
                 .frame(width: DetailMetrics.heroHeight)
             VStack(alignment: .leading, spacing: 22) {
                 wideNameBlock(tint)
@@ -1158,6 +1232,10 @@ struct DetailHeroImage: View {
     let height: CGFloat
     /// Fades towards the trailing edge instead of the bottom (iPad, where the name sits beside it).
     let horizontal: Bool
+    /// True for the picture at the top of an artist page, which is where a morph lands.
+    var morphs: Bool = false
+
+    @Environment(\.morphHeaderID) private var headerID: MorphID?
 
     var body: some View {
         Color.clear
@@ -1178,6 +1256,11 @@ struct DetailHeroImage: View {
                     endPoint: horizontal ? UnitPoint.trailing : UnitPoint.bottom
                 )
             }
+            .morphAnchor(
+                morphs ? headerID : nil,
+                role: MorphRole.header,
+                style: MorphStyle(fade: horizontal ? MorphFade.trailing(from: 0.6) : MorphFade.bottom(from: 0.6))
+            )
     }
 }
 
@@ -1186,39 +1269,49 @@ struct DetailLatestReleaseCard: View {
     let item: Item
     let tint: DetailTint
 
+    @Environment(AppModel.self) private var app: AppModel
+
     var body: some View {
-        NavigationLink(value: Route.album(item.id)) {
-            HStack(spacing: 17) {
-                ItemArtwork(item: item, size: DetailMetrics.latestArtwork, radius: 8)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: caption)
-                        .font(Theme.Fonts.footnote)
-                        .foregroundStyle(.secondary)
-                        .textCase(.uppercase)
-                        .lineLimit(1)
-                    HStack(spacing: 6) {
-                        Text(verbatim: item.title)
-                            .font(Font.callout.weight(.semibold))
-                            .lineLimit(2)
-                        if item.isExplicit {
-                            ExplicitBadge()
-                        }
-                    }
-                    if let artist: String = item.subtitle {
-                        Text(verbatim: artist)
-                            .font(Theme.Fonts.footnote)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 0)
+        MorphSource { (slot: MorphSlot) in
+            Button {
+                app.open(Route.album(item.id), from: slot.anchor)
+            } label: {
+                label
             }
-            .padding(12)
-            .background(tint.cardFill, in: RoundedRectangle(cornerRadius: DetailMetrics.latestRadius, style: .continuous))
-            .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .itemContextMenu(item)
+    }
+
+    private var label: some View {
+        HStack(spacing: 17) {
+            ItemArtwork(item: item, size: DetailMetrics.latestArtwork, radius: 8)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: caption)
+                    .font(Theme.Fonts.footnote)
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(verbatim: item.title)
+                        .font(Font.callout.weight(.semibold))
+                        .lineLimit(2)
+                    if item.isExplicit {
+                        ExplicitBadge()
+                    }
+                }
+                if let artist: String = item.subtitle {
+                    Text(verbatim: artist)
+                        .font(Theme.Fonts.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .background(tint.cardFill, in: RoundedRectangle(cornerRadius: DetailMetrics.latestRadius, style: .continuous))
+        .contentShape(.rect)
     }
 
     private var caption: String {
