@@ -5,7 +5,8 @@
 
 package com.metrolist.music.models
 
-import java.io.Serializable
+import com.metrolist.music.core.JvmSerializable
+import com.metrolist.music.core.currentTimeMillis
 
 data class PersistPlayerState(
     val playWhenReady: Boolean,
@@ -15,5 +16,10 @@ data class PersistPlayerState(
     val currentPosition: Long,
     val currentMediaItemIndex: Int,
     val playbackState: Int,
-    val timestamp: Long = System.currentTimeMillis()
-) : Serializable
+    val timestamp: Long = currentTimeMillis()
+) : JvmSerializable {
+    // Pinned to the value computed for the released class; see PersistQueue.
+    companion object {
+        private const val serialVersionUID = 7679990162732123562L
+    }
+}

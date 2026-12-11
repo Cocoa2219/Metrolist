@@ -40,9 +40,9 @@ import com.metrolist.music.extensions.tryOrNull
 import com.metrolist.music.extensions.zipInputStream
 import com.metrolist.music.extensions.zipOutputStream
 import com.metrolist.music.playback.MusicService
-import com.metrolist.music.playback.MusicService.Companion.PERSISTENT_AUTOMIX_FILE
-import com.metrolist.music.playback.MusicService.Companion.PERSISTENT_PLAYER_STATE_FILE
-import com.metrolist.music.playback.MusicService.Companion.PERSISTENT_QUEUE_FILE
+import com.metrolist.music.playback.PERSISTENT_AUTOMIX_FILE
+import com.metrolist.music.playback.PERSISTENT_PLAYER_STATE_FILE
+import com.metrolist.music.playback.PERSISTENT_QUEUE_FILE
 import com.metrolist.music.utils.reportException
 import com.metrolist.music.utils.ArtistNameAliases
 import kotlinx.coroutines.Dispatchers

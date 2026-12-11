@@ -258,8 +258,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import timber.log.Timber
-import java.io.ObjectInputStream
-import java.io.ObjectOutputStream
 import java.time.LocalDateTime
 import kotlin.random.Random
 import java.util.Collections
@@ -399,6 +397,7 @@ class MusicService :
     private var crossfadeJob: Job? = null
     private var taskCleared = false
     private var lastSavedPlayerState: PersistPlayerState? = null
+    private val queueStore: QueueStore by lazy { AndroidQueueStore(filesDir) }
     private var mediaSession: MediaLibrarySession? = null
     private var controllerFuture: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
 
@@ -1184,15 +1183,9 @@ class MusicService :
             dataStore.data.map { it[AutoLoadMoreKey] ?: true }.distinctUntilChanged().collect { cachedAutoLoadMore = it }
         }
         if (startupPrefs!![PersistentQueueKey] ?: true) {
-            val queueFile = filesDir.resolve(PERSISTENT_QUEUE_FILE)
-            if (queueFile.exists()) {
-                runCatching {
-                    queueFile.inputStream().use { fis ->
-                        ObjectInputStream(fis).use { oos ->
-                            oos.readObject() as PersistQueue
-                        }
-                    }
-                }.onSuccess { queue ->
+            runCatching { queueStore.loadQueue() }
+                .onSuccess { queue ->
+                    if (queue == null) return@onSuccess
                     runCatching {
                         val restoredQueue = queue.toQueue()
                         val restoredSections = readPersistedQueueSections()
@@ -1215,17 +1208,10 @@ class MusicService :
                     Timber.tag(TAG).w(error, "Failed to read persisted queue, clearing data")
                     clearPersistedQueueFiles()
                 }
-            }
 
-            val automixFile = filesDir.resolve(PERSISTENT_AUTOMIX_FILE)
-            if (automixFile.exists()) {
-                runCatching {
-                    automixFile.inputStream().use { fis ->
-                        ObjectInputStream(fis).use { oos ->
-                            oos.readObject() as PersistQueue
-                        }
-                    }
-                }.onSuccess { queue ->
+            runCatching { queueStore.loadAutomix() }
+                .onSuccess { queue ->
+                    if (queue == null) return@onSuccess
                     runCatching {
                         automixItems.value = queue.items.map { it.toMediaItem() }
                     }.onFailure { error ->
@@ -1236,17 +1222,10 @@ class MusicService :
                     Timber.tag(TAG).w(error, "Failed to read automix queue, clearing data")
                     clearPersistedQueueFiles()
                 }
-            }
 
-            val playerStateFile = filesDir.resolve(PERSISTENT_PLAYER_STATE_FILE)
-            if (playerStateFile.exists()) {
-                runCatching {
-                    playerStateFile.inputStream().use { fis ->
-                        ObjectInputStream(fis).use { oos ->
-                            oos.readObject() as PersistPlayerState
-                        }
-                    }
-                }.onSuccess { playerState ->
+            runCatching { queueStore.loadPlayerState() }
+                .onSuccess { playerState ->
+                    if (playerState == null) return@onSuccess
                     scope.launch {
                         delay(1000) // Wait for queue to be loaded
                         // Don't restore repeat/shuffle from playerState as they are already set from DataStore (source of truth)
@@ -1262,7 +1241,6 @@ class MusicService :
                     Timber.tag(TAG).w(error, "Failed to read player state, clearing data")
                     clearPersistedQueueFiles()
                 }
-            }
         }
 
         // Save queue periodically to prevent queue loss from crash or force kill
@@ -1496,17 +1474,10 @@ class MusicService :
     }
 
     private fun readPersistedQueueSections(): IntArray? =
-        runCatching {
-            filesDir.resolve(PERSISTENT_QUEUE_SECTIONS_FILE).inputStream().use { fis ->
-                ObjectInputStream(fis).use { it.readObject() as IntArray }
-            }
-        }.getOrNull()
+        runCatching { queueStore.loadQueueSections() }.getOrNull()
 
     private fun clearPersistedQueueFiles() {
-        runCatching { filesDir.resolve(PERSISTENT_QUEUE_FILE).delete() }
-        runCatching { filesDir.resolve(PERSISTENT_AUTOMIX_FILE).delete() }
-        runCatching { filesDir.resolve(PERSISTENT_PLAYER_STATE_FILE).delete() }
-        runCatching { filesDir.resolve(PERSISTENT_QUEUE_SECTIONS_FILE).delete() }
+        queueStore.clear()
         lastSavedPlayerState = null
     }
 
@@ -4059,11 +4030,7 @@ class MusicService :
                 )
 
             runCatching {
-                filesDir.resolve(PERSISTENT_QUEUE_FILE).outputStream().use { fos ->
-                    ObjectOutputStream(fos).use { oos ->
-                        oos.writeObject(persistQueue)
-                    }
-                }
+                queueStore.saveQueue(persistQueue)
                 Timber.tag(TAG).d("Queue saved successfully")
             }.onFailure {
                 Timber.tag(TAG).e(it, "Failed to save queue")
@@ -4071,21 +4038,13 @@ class MusicService :
             }
 
             runCatching {
-                filesDir.resolve(PERSISTENT_QUEUE_SECTIONS_FILE).outputStream().use { fos ->
-                    ObjectOutputStream(fos).use { oos ->
-                        oos.writeObject(IntArray(persistedItems.size) { persistedItems[it].queueSection })
-                    }
-                }
+                queueStore.saveQueueSections(IntArray(persistedItems.size) { persistedItems[it].queueSection })
             }.onFailure {
                 Timber.tag(TAG).e(it, "Failed to save queue sections")
             }
 
             runCatching {
-                filesDir.resolve(PERSISTENT_AUTOMIX_FILE).outputStream().use { fos ->
-                    ObjectOutputStream(fos).use { oos ->
-                        oos.writeObject(persistAutomix)
-                    }
-                }
+                queueStore.saveAutomix(persistAutomix)
                 Timber.tag(TAG).d("Automix saved successfully")
             }.onFailure {
                 Timber.tag(TAG).e(it, "Failed to save automix")
@@ -4112,11 +4071,7 @@ class MusicService :
         // While paused nothing changes, so skip the periodic rewrite.
         if (playerState == lastSavedPlayerState) return
         runCatching {
-            filesDir.resolve(PERSISTENT_PLAYER_STATE_FILE).outputStream().use { fos ->
-                ObjectOutputStream(fos).use { oos ->
-                    oos.writeObject(playerState)
-                }
-            }
+            queueStore.savePlayerState(playerState)
             lastSavedPlayerState = playerState
             Timber.tag(TAG).d("Player state saved successfully")
         }.onFailure {
@@ -4998,10 +4953,6 @@ class MusicService :
         const val NOTIFICATION_ID = 888
         const val ERROR_CODE_NO_STREAM = 1000001
         const val CHUNK_LENGTH = 512 * 1024L
-        const val PERSISTENT_QUEUE_FILE = "persistent_queue.data"
-        const val PERSISTENT_AUTOMIX_FILE = "persistent_automix.data"
-        const val PERSISTENT_QUEUE_SECTIONS_FILE = "persistent_queue_sections.data"
-        const val PERSISTENT_PLAYER_STATE_FILE = "persistent_player_state.data"
         const val MAX_CONSECUTIVE_ERR = 5
         const val MAX_RETRY_COUNT = 10
 
