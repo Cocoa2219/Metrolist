@@ -39,6 +39,8 @@ kotlin {
             api(project(":innertube"))
             api(project(":lyrics"))
             api(project(":extraction"))
+            implementation(libs.ktor.client.core)
+            implementation(libs.ktor.serialization.json)
         }
     }
 }

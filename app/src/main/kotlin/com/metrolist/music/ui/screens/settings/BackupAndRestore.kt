@@ -126,10 +126,11 @@ fun BackupAndRestore(
 
                 // Fetch account info asynchronously if backup has auth data
                 accountCheckFailed = false
-                if (preview.hasAuthData && preview.cookie != null) {
+                val cookie = preview.cookie
+                if (preview.hasAuthData && cookie != null) {
                     isLoadingAccountInfo = true
                     coroutineScope.launch(Dispatchers.IO) {
-                        val accountInfo = viewModel.fetchAccountInfoFromBackup(preview.cookie)
+                        val accountInfo = viewModel.fetchAccountInfoFromBackup(cookie)
                         if (accountInfo != null) {
                             backupPreviewInfo = accountInfo
                         } else {
@@ -408,7 +409,8 @@ fun BackupAndRestore(
 
             // Show account info if backup contains auth data and we have account details
             backupPreviewInfo?.let { preview ->
-                if (!isLoadingAccountInfo && preview.hasAuthData && preview.accountName != null) {
+                val accountName = preview.accountName
+                if (!isLoadingAccountInfo && preview.hasAuthData && accountName != null) {
                     Spacer(modifier = Modifier.height(16.dp))
 
                     HorizontalDivider(
@@ -452,7 +454,7 @@ fun BackupAndRestore(
                         Spacer(modifier = Modifier.size(16.dp))
 
                         Text(
-                            text = preview.accountEmail ?: preview.accountName,
+                            text = preview.accountEmail ?: accountName,
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
