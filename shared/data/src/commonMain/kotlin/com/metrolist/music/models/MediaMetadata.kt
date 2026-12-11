@@ -36,18 +36,32 @@ data class MediaMetadata(
     val isEpisode: Boolean = false,
     val uploadEntityId: String? = null,
 ) : JvmSerializable {
+    // The serialVersionUIDs here are the ones the JVM computed for the released classes, which the
+    // persisted queue files and backups carry. Never change them.
+    companion object {
+        private const val serialVersionUID = -3488332219501634879L
+    }
+
     val isVideoSong: Boolean
         get() = musicVideoType != null && musicVideoType != MUSIC_VIDEO_TYPE_ATV
 
     data class Artist(
         val id: String?,
         val name: String,
-    ) : JvmSerializable
+    ) : JvmSerializable {
+        companion object {
+            private const val serialVersionUID = -5753938581616557140L
+        }
+    }
 
     data class Album(
         val id: String,
         val title: String,
-    ) : JvmSerializable
+    ) : JvmSerializable {
+        companion object {
+            private const val serialVersionUID = -340567020922195858L
+        }
+    }
 
     fun toSongEntity() =
         SongEntity(
