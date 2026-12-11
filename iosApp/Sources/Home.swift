@@ -13,8 +13,7 @@ struct HomeView: View {
                 .padding(.top, HomeMetrics.titleToContent)
                 .padding(.bottom, Theme.Spacing.section)
         }
-        .scrollEdgeEffectStyle(.soft, for: .top)
-        .refreshable {
+        .reloadable {
             await load()
         }
         .task {
@@ -22,8 +21,7 @@ struct HomeView: View {
                 await load()
             }
         }
-        .navigationTitle("home")
-        .rootTitleDisplayMode()
+        .rootTitle(Text("home"))
         .toolbar {
             AccountToolbarItem()
         }

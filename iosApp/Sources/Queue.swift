@@ -95,11 +95,11 @@ struct QueueView: View {
         if !history.isEmpty {
             QueueSectionLabel(title: Text("history"), systemImage: "clock")
                 .modifier(chrome(separator: false, vertical: 8))
-            ForEach(Array(history.enumerated()), id: \.offset) { offset, track in
-                QueueRow(track: track, wide: wide, showsHandle: false)
+            ForEach(QueueEntry.entries(history)) { (entry: QueueEntry) in
+                QueueRow(track: entry.track, wide: wide, showsHandle: false)
                     .opacity(0.6)
                     .onTapGesture {
-                        IosPlayer.shared.jumpTo(index: Int32(offset))
+                        IosPlayer.shared.jumpTo(index: Int32(entry.index))
                     }
                     .modifier(chrome(separator: wide, vertical: rowPadding))
             }
@@ -115,10 +115,10 @@ struct QueueView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .modifier(chrome(separator: false, vertical: 8))
         }
-        ForEach(Array(upcoming.enumerated()), id: \.offset) { offset, track in
-            QueueRow(track: track, wide: wide, showsHandle: true)
+        ForEach(QueueEntry.entries(upcoming)) { (entry: QueueEntry) in
+            QueueRow(track: entry.track, wide: wide, showsHandle: true)
                 .onTapGesture {
-                    player.jump(toUpcoming: offset)
+                    player.jump(toUpcoming: entry.index)
                 }
                 .modifier(chrome(separator: wide, vertical: rowPadding))
         }
@@ -137,16 +137,36 @@ struct QueueView: View {
         if player.autoplay && !autoplayQueue.isEmpty {
             QueueSectionLabel(title: Text("autoplay"), systemImage: "infinity")
                 .modifier(chrome(separator: false, vertical: 10))
-            ForEach(Array(autoplayQueue.enumerated()), id: \.offset) { _, track in
-                QueueRow(track: track, wide: wide, showsHandle: false)
+            ForEach(QueueEntry.entries(autoplayQueue)) { (entry: QueueEntry) in
+                QueueRow(track: entry.track, wide: wide, showsHandle: false)
                     .opacity(0.8)
                     .onTapGesture {
-                        IosPlayer.shared.playNext(tracks: [track])
+                        IosPlayer.shared.playNext(tracks: [entry.track])
                         IosPlayer.shared.next()
                     }
                     .modifier(chrome(separator: wide, vertical: rowPadding))
             }
         }
+    }
+}
+
+/// A queue row with an identity that survives edits: the track id plus which occurrence of that
+/// track it is, since a queue may hold the same track more than once.
+struct QueueEntry: Identifiable {
+    let id: String
+    let index: Int
+    let track: PlayerTrack
+
+    static func entries(_ tracks: [PlayerTrack]) -> [QueueEntry] {
+        var seen: [String: Int] = [:]
+        var result: [QueueEntry] = []
+        result.reserveCapacity(tracks.count)
+        for (index, track) in tracks.enumerated() {
+            let occurrence: Int = seen[track.id, default: 0]
+            seen[track.id] = occurrence + 1
+            result.append(QueueEntry(id: track.id + "#" + String(occurrence), index: index, track: track))
+        }
+        return result
     }
 }
 

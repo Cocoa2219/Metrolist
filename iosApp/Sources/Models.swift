@@ -236,6 +236,9 @@ final class PlayerModel {
     private(set) var autoplay: Bool = true
     private(set) var favouriteIds: Set<String> = []
     private(set) var hasTrack: Bool = false
+    /// Whether a skip forward / back has a track to go to.
+    private(set) var hasNext: Bool = false
+    private(set) var hasPrevious: Bool = false
 
     init() {
         apply(IosPlayer.shared.state.value)
@@ -252,6 +255,18 @@ final class PlayerModel {
         if track != current {
             current = track
             hasTrack = track != nil
+        }
+        let next: Bool = track != nil && (
+            Int(new.index) + 1 < new.queue.count
+                || new.repeatMode != RepeatMode.off
+                || (new.autoplay && !new.autoplayQueue.isEmpty)
+        )
+        if next != hasNext {
+            hasNext = next
+        }
+        let previous: Bool = new.index > 0
+        if previous != hasPrevious {
+            hasPrevious = previous
         }
         if new.isPlaying != isPlaying {
             isPlaying = new.isPlaying
@@ -298,6 +313,18 @@ final class PlayerModel {
 
     func previous() {
         IosPlayer.shared.previous()
+    }
+
+    /// The track before the current one, where `previous()` may only restart the current one.
+    func skipToPrevious() {
+        if hasPrevious {
+            IosPlayer.shared.jumpTo(index: state.index - 1)
+        }
+    }
+
+    /// Stops playback and empties the queue.
+    func stop() {
+        IosPlayer.shared.stop()
     }
 
     func seek(to seconds: Double) {

@@ -153,7 +153,8 @@ struct MainTabs: View {
         TabSection("explore") {
             sidebarTab(AppTab.charts, shown: false)
             sidebarTab(AppTab.newReleases, shown: false)
-            sidebarTab(AppTab.moods, shown: false)
+            // Shown, so that the section is not an empty header until something is ticked on.
+            sidebarTab(AppTab.moods, shown: true)
         }
         .customizationID("section.explore")
         .defaultVisibility(.hidden, for: .tabBar)

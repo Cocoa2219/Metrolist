@@ -3,14 +3,21 @@ import SwiftUI
 import UIKit
 
 // Now Playing: the full-screen cover that zooms out of the mini player. Always white content on an
-// artwork-coloured surface. Four arrangements: stacked (iPhone portrait, iPad portrait), iPhone
-// landscape (artwork left, controls right) and iPad landscape (412 pt player column plus a pane).
+// artwork-coloured surface. Four arrangements: stacked (iPhone portrait; narrow or portrait iPad
+// windows, where the artwork is a full-width header fading into the colour), iPhone landscape
+// (artwork left, controls right) and wide iPad windows (a player column plus a pane).
 
 enum NowPlayingMetrics {
     static let phoneMargin: CGFloat = Theme.Spacing.nowPlayingMargin
     static let padMargin: CGFloat = 50
-    static let padColumn: CGFloat = 412
+    static let padArtwork: CGFloat = 412
+    /// The title / scrubber / transport / volume column of the wide layout, wider than the artwork.
+    static let padColumn: CGFloat = 566
+    /// With a pane open the column takes this share of the window, so the pane starts just right of centre.
+    static let padSplitFraction: CGFloat = 0.42
+    static let padSplitGap: CGFloat = 70
     static let padMinimumSplitWidth: CGFloat = 900
+    static let swipeCommit: CGFloat = 90
     static let artworkMargin: CGFloat = 20
     static let pausedScale: CGFloat = 0.774
     static let phoneGrabber: CGFloat = 54
@@ -196,6 +203,8 @@ struct NowPlayingView: View {
         isPad || app.nowPlayingPanel != NowPlayingPanel.artwork
     }
 
+    /// Regular in both size classes: the split layout from 900 pt when wider than tall, otherwise
+    /// the stacked one with the blended header. Everything else is a phone layout.
     private func kind(for size: CGSize) -> NowPlayingLayoutKind {
         let wide: Bool = size.width > size.height
         if isPad {
@@ -218,7 +227,7 @@ struct NowPlayingView: View {
         case .phoneLandscape:
             NowPlayingPhoneLandscapeLayout(size: proxy.size, insets: proxy.safeAreaInsets)
         case .padLandscape:
-            NowPlayingPadLandscapeLayout()
+            NowPlayingPadLandscapeLayout(width: proxy.size.width)
         }
     }
 }
@@ -232,23 +241,31 @@ struct NowPlayingDismissDrag: ViewModifier {
     func body(content: Content) -> some View {
         content.simultaneousGesture(
             DragGesture(minimumDistance: 12)
-                .onChanged { value in
-                    NowPlayingSession.shared.dragOffset = max(0, value.translation.height)
+                .onChanged { (value: DragGesture.Value) in
+                    NowPlayingDismissDrag.changed(value)
                 }
-                .onEnded { value in
-                    let far: Bool = value.translation.height > 120
-                    let fast: Bool = value.predictedEndTranslation.height > 320
-                    if far || fast {
-                        // The offset stays (it is reset on the next appearance) so the content
-                        // does not spring back up while the cover closes.
-                        app.showNowPlaying = false
-                    } else {
-                        withAnimation(.spring(duration: 0.35)) {
-                            NowPlayingSession.shared.dragOffset = 0
-                        }
-                    }
+                .onEnded { (value: DragGesture.Value) in
+                    NowPlayingDismissDrag.ended(value, app: app)
                 }
         )
+    }
+
+    static func changed(_ value: DragGesture.Value) {
+        NowPlayingSession.shared.dragOffset = max(0, value.translation.height)
+    }
+
+    static func ended(_ value: DragGesture.Value, app: AppModel) {
+        let far: Bool = value.translation.height > 120
+        let fast: Bool = value.predictedEndTranslation.height > 320
+        if far || fast {
+            // The offset stays (it is reset on the next appearance) so the content
+            // does not spring back up while the cover closes.
+            app.showNowPlaying = false
+        } else {
+            withAnimation(.spring(duration: 0.35)) {
+                NowPlayingSession.shared.dragOffset = 0
+            }
+        }
     }
 }
 
@@ -338,7 +355,7 @@ struct NowPlayingStackedLayout: View {
             top
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             if showsArtwork {
-                NowPlayingTitleRow(dimsArtist: false, showsCircles: isPad)
+                NowPlayingTitleRow(dimsArtist: false, showsCircles: isPad, large: true)
                     .padding(.horizontal, margin)
                     .padding(.bottom, 15.5)
                     .transition(.opacity)
@@ -380,9 +397,8 @@ struct NowPlayingStackedLayout: View {
             } else {
                 NowPlayingArtwork(namespace: namespace)
                     .padding(.horizontal, NowPlayingMetrics.artworkMargin)
-                    .padding(.top, 20)
-                    .padding(.bottom, 24)
-                    .modifier(NowPlayingDismissDrag())
+                    .padding(.top, 34)
+                    .padding(.bottom, 12)
             }
         } else {
             panel
@@ -406,7 +422,7 @@ struct NowPlayingStackedLayout: View {
     }
 }
 
-/// iPhone landscape: artwork full height on the left dissolving into the colour, everything else on the right.
+/// iPhone landscape: the artwork on the left, everything else on the right.
 struct NowPlayingPhoneLandscapeLayout: View {
     let size: CGSize
     let insets: EdgeInsets
@@ -414,19 +430,18 @@ struct NowPlayingPhoneLandscapeLayout: View {
     @Environment(AppModel.self) private var app: AppModel
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            NowPlayingSideArt(width: artSide)
-                .ignoresSafeArea()
+        HStack(spacing: 28) {
+            NowPlayingArtwork(namespace: nil, maxSide: artSide)
+                .frame(width: artSide)
+                .frame(maxHeight: .infinity)
             column
-                .padding(.leading, max(0, artSide - insets.leading + 22))
-                .padding(.trailing, max(0, 41 - insets.trailing))
         }
+        .padding(.leading, max(0, 20 - insets.leading))
+        .padding(.trailing, max(0, 41 - insets.trailing))
     }
 
     private var artSide: CGFloat {
-        let fullHeight: CGFloat = size.height + insets.top + insets.bottom
-        let fullWidth: CGFloat = size.width + insets.leading + insets.trailing
-        return min(fullHeight, fullWidth * 0.47)
+        max(120, min(size.height - 16, size.width * 0.42))
     }
 
     private var column: some View {
@@ -467,37 +482,47 @@ struct NowPlayingPhoneLandscapeLayout: View {
     }
 }
 
-/// iPad landscape: a 412 pt player column, centred alone or on the left of the lyrics / queue pane.
+/// Wide iPad windows: the player column, centred alone or on the left of the lyrics / queue pane.
+/// The artwork takes the height the controls leave, so the volume bar ends just above the bottom row.
 struct NowPlayingPadLandscapeLayout: View {
+    let width: CGFloat
+
     @Environment(AppModel.self) private var app: AppModel
 
     var body: some View {
         VStack(spacing: 0) {
             NowPlayingGrabber(width: NowPlayingMetrics.padGrabber)
                 .padding(.top, 6)
-            HStack(alignment: .top, spacing: NowPlayingMetrics.padMargin) {
+            HStack(alignment: .top, spacing: NowPlayingMetrics.padSplitGap) {
                 column
-                    .frame(width: NowPlayingMetrics.padColumn)
+                    .frame(width: columnWidth)
                 pane
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.top, 18)
+            .padding(.top, 8)
             NowPlayingBottomBar(isPad: true, pitch: NowPlayingMetrics.phoneBottomPitch)
-                .padding(.top, 10)
+                .padding(.top, 24)
                 .padding(.bottom, 14)
         }
         .padding(.horizontal, NowPlayingMetrics.padMargin)
     }
 
+    private var columnWidth: CGFloat {
+        let available: CGFloat = max(200, width - 2 * NowPlayingMetrics.padMargin)
+        if app.nowPlayingPanel == NowPlayingPanel.artwork {
+            return min(NowPlayingMetrics.padColumn, available)
+        }
+        return min(NowPlayingMetrics.padColumn, (width * NowPlayingMetrics.padSplitFraction).rounded())
+    }
+
     private var column: some View {
         VStack(spacing: 0) {
-            NowPlayingArtwork(namespace: nil, maxSide: NowPlayingMetrics.padColumn)
-                .modifier(NowPlayingDismissDrag())
-            NowPlayingTitleRow(dimsArtist: false, showsCircles: true)
-                .padding(.top, 26)
+            NowPlayingArtwork(namespace: nil, maxSide: NowPlayingMetrics.padArtwork)
+                .padding(.vertical, 16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            NowPlayingTitleRow(dimsArtist: false, showsCircles: true, large: true)
                 .padding(.bottom, 15.5)
             NowPlayingControlStack(showsModes: false, pitch: NowPlayingMetrics.padTransportPitch)
-            Spacer(minLength: 0)
         }
     }
 
@@ -535,34 +560,143 @@ struct NowPlayingCoverImage: View {
         }
     }
 
-    private var base: some View {
+    private var base: NowPlayingCover {
+        NowPlayingCover(url: player.current?.artworkUrl, radius: radius)
+    }
+}
+
+/// A cover as a rounded square that takes the width it is offered.
+struct NowPlayingCover: View {
+    let url: String?
+    let radius: CGFloat
+
+    var body: some View {
         Color.clear
             .aspectRatio(1, contentMode: .fit)
             .overlay {
-                RemoteImage(url: player.current?.artworkUrl, pixels: NowPlayingMetrics.coverPixels)
+                RemoteImage(url: url, pixels: NowPlayingMetrics.coverPixels)
             }
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
 }
 
-/// The big artwork; it shrinks while paused.
+/// The big artwork; it shrinks while paused. A horizontal drag skips to the next (left) or previous
+/// (right) track, a vertical one drags the cover closed.
 struct NowPlayingArtwork: View {
     var namespace: Namespace.ID? = nil
     var maxSide: CGFloat = Theme.Size.nowPlayingArtwork + 160
 
+    @Environment(AppModel.self) private var app: AppModel
     @Environment(PlayerModel.self) private var player: PlayerModel
+    @State private var dragX: CGFloat = 0
+    /// Decided by the first movement of a drag and kept until the finger lifts.
+    @State private var dragAxis: Axis?
+    /// Where the drag that chose `dragAxis` began; a cancelled drag never reaches `onEnded`.
+    @State private var dragStart: CGPoint?
+    /// The last skip was a swipe to the previous track: the new cover enters from the left.
+    @State private var backwards: Bool = false
 
     var body: some View {
-        NowPlayingCoverImage(radius: Theme.Radius.nowPlayingArtwork, namespace: namespace)
+        matched
             .frame(maxWidth: maxSide, maxHeight: maxSide)
             .shadow(color: Color.black.opacity(0.3), radius: player.isPlaying ? 24 : 14, x: 0, y: player.isPlaying ? 12 : 7)
             .scaleEffect(player.isPlaying ? 1.0 : NowPlayingMetrics.pausedScale)
             .animation(.spring(duration: 0.45, bounce: 0.25), value: player.isPlaying)
+            .offset(x: dragX)
+            .contentShape(.rect)
+            .gesture(drag)
+            .task(id: player.currentID) {
+                // After the slide has finished; a skip from the buttons enters from the right again.
+                try? await Task.sleep(for: .milliseconds(600))
+                if !Task.isCancelled {
+                    backwards = false
+                }
+            }
             .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private var matched: some View {
+        // The matched geometry sits on the container: during a slide two covers exist at once.
+        if let namespace {
+            covers.matchedGeometryEffect(id: "nowPlayingCover", in: namespace)
+        } else {
+            covers
+        }
+    }
+
+    private var covers: some View {
+        ZStack {
+            NowPlayingCover(url: player.current?.artworkUrl, radius: Theme.Radius.nowPlayingArtwork)
+                .id(player.currentID ?? "")
+                .transition(slide)
+        }
+        .animation(.spring(duration: 0.4, bounce: 0.1), value: player.currentID)
+    }
+
+    private var slide: AnyTransition {
+        let enter: Edge = backwards ? Edge.leading : Edge.trailing
+        let leave: Edge = backwards ? Edge.trailing : Edge.leading
+        return AnyTransition.asymmetric(
+            insertion: AnyTransition.move(edge: enter).combined(with: AnyTransition.opacity),
+            removal: AnyTransition.move(edge: leave).combined(with: AnyTransition.opacity)
+        )
+    }
+
+    private var drag: some Gesture {
+        // Global: the artwork (and, while dismissing, the whole cover) moves under the finger.
+        DragGesture(minimumDistance: 12, coordinateSpace: .global)
+            .onChanged { (value: DragGesture.Value) in
+                let x: CGFloat = value.translation.width
+                if dragAxis == nil || dragStart != value.startLocation {
+                    dragStart = value.startLocation
+                    let horizontal: Bool = abs(x) > abs(value.translation.height) * 1.5
+                    dragAxis = horizontal ? Axis.horizontal : Axis.vertical
+                }
+                if dragAxis == Axis.horizontal {
+                    dragX = canSkip(x) ? x : x * 0.25
+                } else {
+                    NowPlayingDismissDrag.changed(value)
+                }
+            }
+            .onEnded { (value: DragGesture.Value) in
+                let axis: Axis? = dragAxis
+                dragAxis = nil
+                if axis == Axis.horizontal {
+                    endSwipe(value)
+                } else {
+                    NowPlayingDismissDrag.ended(value, app: app)
+                }
+            }
+    }
+
+    /// Whether there is a track in the direction of a drag by `x` (left: next, right: previous).
+    private func canSkip(_ x: CGFloat) -> Bool {
+        x < 0 ? player.hasNext : player.hasPrevious
+    }
+
+    private func endSwipe(_ value: DragGesture.Value) {
+        let x: CGFloat = value.translation.width
+        let predicted: CGFloat = value.predictedEndTranslation.width
+        let far: Bool = abs(x) > NowPlayingMetrics.swipeCommit
+        let flick: Bool = abs(predicted) > 300 && predicted * x > 0
+        if (far || flick) && canSkip(x) {
+            backwards = x > 0
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            if x > 0 {
+                // Not `previous()`, which restarts the track once it is a few seconds in.
+                IosPlayer.shared.jumpTo(index: player.state.index - 1)
+            } else {
+                player.next()
+            }
+        }
+        withAnimation(.spring(duration: 0.4, bounce: 0.1)) {
+            dragX = 0
+        }
     }
 }
 
-/// iPad portrait: the cover edge to edge at the top, its lower part dissolving into the background.
+/// Narrow or portrait iPad windows: the cover edge to edge at the top, its lower part dissolving into the background.
 struct NowPlayingFullBleedArt: View {
     @Environment(PlayerModel.self) private var player: PlayerModel
 
@@ -590,37 +724,7 @@ struct NowPlayingFullBleedArt: View {
 
     /// Leaves room for the title, the control stack and the bottom bar below the artwork.
     static func height(in size: CGSize) -> CGFloat {
-        min(size.width, max(200, size.height - 370))
-    }
-}
-
-/// iPhone landscape: the cover over the full height at the leading edge, fading out to the right.
-struct NowPlayingSideArt: View {
-    let width: CGFloat
-
-    @Environment(PlayerModel.self) private var player: PlayerModel
-
-    var body: some View {
-        HStack(spacing: 0) {
-            RemoteImage(url: player.current?.artworkUrl, pixels: NowPlayingMetrics.coverPixels)
-                .frame(width: width)
-                .frame(maxHeight: .infinity)
-                .clipped()
-                .mask {
-                    LinearGradient(
-                        stops: [
-                            Gradient.Stop(color: Color.black, location: 0),
-                            Gradient.Stop(color: Color.black, location: 0.86),
-                            Gradient.Stop(color: Color.clear, location: 1)
-                        ],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                }
-            Spacer(minLength: 0)
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        min(size.width, max(200, size.height - 390))
     }
 }
 
@@ -668,12 +772,14 @@ struct NowPlayingCompactHeader: View {
 struct NowPlayingTitleRow: View {
     var dimsArtist: Bool = false
     var showsCircles: Bool = false
+    /// The bigger title and artist under the full-size artwork.
+    var large: Bool = false
 
     @Environment(PlayerModel.self) private var player: PlayerModel
 
     var body: some View {
         HStack(spacing: 0) {
-            NowPlayingTitleMenu(dimsArtist: dimsArtist)
+            NowPlayingTitleMenu(dimsArtist: dimsArtist, large: large)
             Spacer(minLength: 8)
             if let track: PlayerTrack = player.current {
                 NowPlayingFavouriteButton(trackID: track.id, showsCircle: showsCircles)
@@ -687,6 +793,7 @@ struct NowPlayingTitleRow: View {
 
 struct NowPlayingTitleMenu: View {
     let dimsArtist: Bool
+    var large: Bool = false
 
     @Environment(AppModel.self) private var app: AppModel
     @Environment(PlayerModel.self) private var player: PlayerModel
@@ -707,16 +814,23 @@ struct NowPlayingTitleMenu: View {
     private var labels: some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(verbatim: player.current?.title ?? "")
-                .font(Theme.Fonts.headline)
+                .font(titleFont)
                 .foregroundStyle(Color.white)
                 .lineLimit(1)
             Text(verbatim: player.current?.artist ?? "")
-                .font(Theme.Fonts.rowTitle)
-                .foregroundStyle(Color.white.opacity(dimsArtist ? 0.5 : 1.0))
+                .font(large ? Font.title3 : Theme.Fonts.rowTitle)
+                .foregroundStyle(Color.white.opacity(large ? 0.65 : (dimsArtist ? 0.5 : 1.0)))
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(.rect)
+    }
+
+    private var titleFont: Font {
+        if !large {
+            return Theme.Fonts.headline
+        }
+        return NowPlayingMetrics.isPad ? Theme.Fonts.sectionHeader : Font.title3.bold()
     }
 
     @ViewBuilder

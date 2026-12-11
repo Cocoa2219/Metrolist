@@ -9,8 +9,7 @@ struct ComingSoonView: View {
         ContentUnavailableView {
             Label(tab.titleKey, systemImage: tab.symbol)
         }
-        .navigationTitle(tab.titleKey)
-        .rootTitleDisplayMode()
+        .rootTitle(Text(tab.titleKey))
     }
 }
 
@@ -32,7 +31,6 @@ struct MoodsView: View {
                 }
             }
         }
-        .navigationTitle(AppTab.moods.titleKey)
-        .rootTitleDisplayMode()
+        .rootTitle(Text(AppTab.moods.titleKey))
     }
 }

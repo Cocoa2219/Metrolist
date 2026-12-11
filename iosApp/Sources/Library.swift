@@ -47,13 +47,14 @@ struct LibraryView: View {
             }
             .padding(.bottom, Theme.Spacing.section)
         }
-        .scrollEdgeEffectStyle(.soft, for: .top)
+        .reloadable {
+            await load()
+        }
         // Runs on every appearance, so that changes made on pushed pages show up on return.
         .task {
             await load()
         }
-        .navigationTitle("filter_library")
-        .rootTitleDisplayMode()
+        .rootTitle(Text("filter_library"))
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 toolbarButtons
@@ -547,8 +548,10 @@ struct LibraryListView: View {
 
     var body: some View {
         content
-            .navigationTitle(Text(verbatim: LibraryListView.title(kind)))
-            .modifier(LibraryListTitleMode(isRoot: isRoot))
+            .reloadable {
+                await load()
+            }
+            .modifier(LibraryListTitleMode(isRoot: isRoot, title: Text(verbatim: LibraryListView.title(kind))))
             .searchable(text: $query, prompt: Text("search"))
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -883,12 +886,13 @@ struct LibraryListView: View {
 /// A pushed list keeps its large title everywhere; a tab's root follows the root title rule.
 private struct LibraryListTitleMode: ViewModifier {
     let isRoot: Bool
+    let title: Text
 
     func body(content: Content) -> some View {
         if isRoot {
-            content.rootTitleDisplayMode()
+            content.rootTitle(title)
         } else {
-            content.navigationBarTitleDisplayMode(.large)
+            content.navigationTitle(title).navigationBarTitleDisplayMode(.large)
         }
     }
 }

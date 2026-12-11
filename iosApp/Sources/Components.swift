@@ -885,27 +885,76 @@ struct AccountButton: View {
 // MARK: - Root screen titles
 
 extension View {
-    /// The title rule of a tab's root screen: a large title, except under the iPad top tab bar,
-    /// where the page has no title and its content starts right below the bar.
-    func rootTitleDisplayMode(titled: Bool = true) -> some View {
-        modifier(RootTitleDisplayMode(titled: titled))
+    /// The title of a tab's root screen, as in Apple Music: large, in the bar row at the leading edge
+    /// (beside the account button on Phone), fixed while the content is pulled down and gone once it
+    /// is scrolled. Under the iPad top tab bar the selected tab is the title and the page has none.
+    func rootTitle(_ title: Text, titled: Bool = true) -> some View {
+        modifier(RootTitle(title: title, titled: titled))
+    }
+
+    /// Pull to refresh. The refresh lasts long enough for the refresh control to settle (ending it
+    /// at once left the content pushed down), and the reload runs unstructured so that a cancelled
+    /// refresh task cannot drop its state update.
+    func reloadable(_ reload: @escaping @MainActor () async -> Void) -> some View {
+        refreshable {
+            let work: Task<Void, Never> = Task { @MainActor in
+                await reload()
+            }
+            try? await Task.sleep(for: .milliseconds(600))
+            await work.value
+        }
     }
 }
 
-private struct RootTitleDisplayMode: ViewModifier {
+private struct RootTitle: ViewModifier {
+    let title: Text
     /// False for a screen whose content is its own header (Search): no title beside a sidebar either.
     let titled: Bool
 
     @Environment(\.tabBarPlacement) private var placement: TabBarPlacement?
+    @State private var scrolled: Bool = false
 
     func body(content: Content) -> some View {
-        // Under the top tab bar the selected tab is the title, as in Apple Music.
-        let bare: Bool = placement == TabBarPlacement.topBar || (!titled && placement == TabBarPlacement.sidebar)
-        return content
-            .navigationBarTitleDisplayMode(
-                bare ? NavigationBarItem.TitleDisplayMode.inline : NavigationBarItem.TitleDisplayMode.large
+        // The system title is never shown: it sits a row below the bar when large and turns into a
+        // small centred one when scrolled. The bar itself stays, for the safe area.
+        content
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(NavigationBarItem.TitleDisplayMode.inline)
+            .toolbar(removing: ToolbarDefaultItemKind.title)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if showsTitle {
+                        label
+                    }
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .onScrollGeometryChange(
+                for: Bool.self,
+                of: { (geometry: ScrollGeometry) -> Bool in
+                    geometry.contentOffset.y + geometry.contentInsets.top > 4
+                },
+                action: { (_: Bool, now: Bool) in
+                    scrolled = now
+                }
             )
-            .toolbar(removing: bare ? ToolbarDefaultItemKind.title : nil)
+    }
+
+    private var showsTitle: Bool {
+        placement != TabBarPlacement.topBar && (titled || placement != TabBarPlacement.sidebar)
+    }
+
+    private var label: some View {
+        title
+            .font(Theme.Fonts.largeTitle)
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+            .fixedSize()
+            .opacity(scrolled ? 0 : 1)
+            .animation(.easeOut(duration: 0.15), value: scrolled)
+            .allowsHitTesting(false)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 

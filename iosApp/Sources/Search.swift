@@ -140,8 +140,7 @@ struct SearchView: View {
 
     private var chrome: some View {
         scroller
-            .navigationTitle("search")
-            .rootTitleDisplayMode(titled: false)
+            .rootTitle(Text("search"), titled: false)
             .toolbar {
                 AccountToolbarItem()
             }

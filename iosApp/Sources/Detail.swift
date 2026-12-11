@@ -63,6 +63,7 @@ enum DetailMetrics {
     static let padMargin: CGFloat = 29
     static let padRowInset: CGFloat = 28
     static let padHeaderGap: CGFloat = 21
+    static let padArtwork: CGFloat = 300
     static let heroHeight: CGFloat = 420
     static let heroPlay: CGFloat = 73
     static let heroButtonGap: CGFloat = 24
@@ -273,7 +274,8 @@ struct DetailPage: View {
                     subtitle: rowSubtitle(track),
                     tint: tint,
                     leadingInset: inset,
-                    fullSeparator: index == tracks.count - 1
+                    fullSeparator: index == tracks.count - 1,
+                    showsDuration: isWide
                 ) {
                     ItemActions.play(tracks, at: index)
                 }
@@ -379,12 +381,14 @@ struct DetailHeader: View {
         }
         .padding(.leading, DetailMetrics.padMargin)
         .padding(.trailing, Theme.Spacing.padMargin)
-        .padding(.vertical, 16)
+        .padding(.top, 16)
+        .padding(.bottom, 16)
     }
 
     private var artwork: some View {
         let radius: CGFloat = isPlaylist ? DetailMetrics.playlistRadius : DetailMetrics.albumRadius
-        return ItemArtwork(item: detail.asItem(), size: Theme.Size.detailArtwork, radius: radius, shadow: true)
+        let size: CGFloat = wide ? DetailMetrics.padArtwork : Theme.Size.detailArtwork
+        return ItemArtwork(item: detail.asItem(), size: size, radius: radius, shadow: true)
             .overlay {
                 // Keeps a white cover apart from a pale page.
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
@@ -644,6 +648,7 @@ struct DetailTrackRow: View {
     var fullSeparator: Bool = false
     /// Artist page: 13 pt subtitle and a tinted ellipsis.
     var artistStyle: Bool = false
+    var showsDuration: Bool = false
     let action: @MainActor () -> Void
 
     @Environment(AppModel.self) private var app: AppModel
@@ -665,6 +670,7 @@ struct DetailTrackRow: View {
                 .fill(tint.separator)
                 .frame(height: isNumbered ? 1 : 0.5)
                 .padding(.leading, separatorLeading)
+                .padding(.trailing, blockMargin)
         }
         .itemContextMenu(item)
     }
@@ -687,9 +693,13 @@ struct DetailTrackRow: View {
         return artworkLeading + Theme.Size.rowArtwork + DetailMetrics.artworkGap
     }
 
+    /// The list's margin on both sides: the separators and the ellipsis end here.
+    private var blockMargin: CGFloat {
+        leadingInset + (isNumbered ? Theme.Spacing.margin : artworkLeading)
+    }
+
     private var separatorLeading: CGFloat {
-        let margin: CGFloat = isNumbered ? Theme.Spacing.margin : artworkLeading
-        return leadingInset + (fullSeparator ? margin : textLeading)
+        fullSeparator ? blockMargin : leadingInset + textLeading
     }
 
     private var label: some View {
@@ -697,6 +707,13 @@ struct DetailTrackRow: View {
             leading
             texts
             Spacer(minLength: 8)
+            if showsDuration && item.durationSeconds > 0 {
+                Text(verbatim: Theme.time(Double(item.durationSeconds)))
+                    .font(Theme.Fonts.rowSubtitle)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
         }
         .frame(minHeight: rowHeight)
         .contentShape(.rect)
@@ -778,10 +795,10 @@ struct DetailTrackRow: View {
             Image(systemName: "ellipsis")
                 .font(.system(size: isNumbered ? 13 : 17, weight: .bold))
                 .foregroundStyle(artistStyle ? tint.secondary : Color.primary)
-                .frame(width: DetailMetrics.menuButton, height: DetailMetrics.menuButton)
+                .frame(width: DetailMetrics.menuButton, height: DetailMetrics.menuButton, alignment: .trailing)
                 .contentShape(.rect)
         }
-        .padding(.trailing, isNumbered ? 2.5 : 4)
+        .padding(.trailing, blockMargin)
     }
 }
 
