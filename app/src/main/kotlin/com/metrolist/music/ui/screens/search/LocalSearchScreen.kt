@@ -54,7 +54,7 @@ import com.metrolist.music.db.entities.Album
 import com.metrolist.music.db.entities.Artist
 import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.db.entities.Song
-import com.metrolist.music.extensions.toMediaItem
+import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.AlbumListItem
 import com.metrolist.music.ui.component.ArtistListItem
@@ -222,12 +222,12 @@ fun LocalSearchScreen(
                                                         result.map
                                                             .getOrDefault(LocalFilter.SONG, emptyList())
                                                             .filterIsInstance<Song>()
-                                                            .map { it.toMediaItem() }
+                                                            .map { it.toMediaMetadata() }
                                                     playerConnection.playQueue(
                                                         ListQueue(
                                                             title = queueSearchedSongsStr,
                                                             items = songs,
-                                                            startIndex = songs.indexOfFirst { it.mediaId == item.id },
+                                                            startIndex = songs.indexOfFirst { it.id == item.id },
                                                         ),
                                                     )
                                                 }

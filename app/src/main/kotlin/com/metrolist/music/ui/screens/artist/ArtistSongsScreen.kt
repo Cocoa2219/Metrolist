@@ -45,7 +45,7 @@ import com.metrolist.music.constants.ArtistSongSortType
 import com.metrolist.music.constants.ArtistSongSortTypeKey
 import com.metrolist.music.constants.CONTENT_TYPE_HEADER
 import com.metrolist.music.constants.HideExplicitKey
-import com.metrolist.music.extensions.toMediaItem
+import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.HideOnScrollFAB
 import com.metrolist.music.ui.component.IconButton
@@ -162,7 +162,7 @@ fun ArtistSongsScreen(
                                         playerConnection.playQueue(
                                             ListQueue(
                                                 title = queueAllSongsStr,
-                                                items = songs.map { it.toMediaItem() },
+                                                items = songs.map { it.toMediaMetadata() },
                                                 startIndex = index,
                                             ),
                                         )
@@ -204,7 +204,7 @@ fun ArtistSongsScreen(
                 playerConnection.playQueue(
                     ListQueue(
                         title = artist?.artist?.name,
-                        items = songs.shuffled().map { it.toMediaItem() },
+                        items = songs.shuffled().map { it.toMediaMetadata() },
                     ),
                 )
             },

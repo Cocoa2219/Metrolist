@@ -77,7 +77,6 @@ import com.metrolist.music.db.entities.PodcastEntity
 import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
 import com.metrolist.music.models.toMediaMetadata
-import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.component.LocalMenuState
@@ -200,7 +199,7 @@ fun OnlinePodcastScreen(
                                             playerConnection.togglePlayPause()
                                         } else {
                                             Timber.d("Playing episode: ${episode.title}, index: $index, total episodes: ${filteredEpisodes.size}")
-                                            val mediaItems = filteredEpisodes.map { it.toMediaMetadata().toMediaItem() }
+                                            val mediaItems = filteredEpisodes.map { it.toMediaMetadata() }
                                             Timber.d("Created ${mediaItems.size} media items for queue")
                                             playerConnection.playQueue(
                                                 ListQueue(

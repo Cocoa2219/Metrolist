@@ -82,6 +82,7 @@ import com.metrolist.music.R
 import com.metrolist.music.constants.MyTopFilter
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.extensions.toMediaItem
+import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.ExoDownloadService
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.DefaultDialog
@@ -355,7 +356,7 @@ fun TopPlaylistScreen(
                                             playerConnection.playQueue(
                                                 ListQueue(
                                                     title = name,
-                                                    items = songs!!.map { it.toMediaItem() },
+                                                    items = songs!!.map { it.toMediaMetadata() },
                                                     startIndex = songs!!.indexOfFirst { it.id == song.id }
                                                 ),
                                             )
@@ -605,7 +606,7 @@ private fun TopPlaylistHeader(
                     playerConnection.playQueue(
                         ListQueue(
                             title = name,
-                            items = songs.shuffled().map { it.toMediaItem() },
+                            items = songs.shuffled().map { it.toMediaMetadata() },
                         ),
                     )
                 },
@@ -631,7 +632,7 @@ private fun TopPlaylistHeader(
                     playerConnection.playQueue(
                         ListQueue(
                             title = name,
-                            items = songs.map { it.toMediaItem() },
+                            items = songs.map { it.toMediaMetadata() },
                         ),
                     )
                 },

@@ -77,7 +77,7 @@ import com.metrolist.music.constants.ThumbnailCornerRadius
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.PodcastEntity
 import com.metrolist.music.db.entities.SpeedDialItem
-import com.metrolist.music.extensions.toMediaItem
+import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.ChipsRow
 import com.metrolist.music.ui.component.HideOnScrollFAB
@@ -435,7 +435,7 @@ fun LibraryPodcastsScreen(
                                             playerConnection.playQueue(
                                                 ListQueue(
                                                     title = downloadedEpisodesStr,
-                                                    items = downloadedEpisodes.map { it.toMediaItem() },
+                                                    items = downloadedEpisodes.map { it.toMediaMetadata() },
                                                     startIndex = index,
                                                 ),
                                             )
@@ -471,7 +471,7 @@ fun LibraryPodcastsScreen(
                         playerConnection.playQueue(
                             ListQueue(
                                 title = downloadedEpisodesStr,
-                                items = downloadedEpisodes.shuffled().map { it.toMediaItem() },
+                                items = downloadedEpisodes.shuffled().map { it.toMediaMetadata() },
                             ),
                         )
                     },

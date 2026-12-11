@@ -848,19 +848,20 @@ class MediaLibrarySessionCallback(
                                 service.adoptQueue(radioQueue, radioStatus.title, radioStatus.items.size) //Used to make the radio queue load more songs when near the end
                             }
                             return@future MediaItemsWithStartPosition(
-                                radioStatus.items,
-                                radioStatus.items.indexOfFirst { it.mediaId == selectedSong.id }.coerceAtLeast(0),
+                                radioStatus.items.map { it.toMediaItem() },
+                                radioStatus.items.indexOfFirst { it.id == selectedSong.id }.coerceAtLeast(0),
                                 C.TIME_UNSET,
                             )
                         }
                     }
 
-                    val items = listOf(selectedSong?.toMediaItem() ?: return@future defaultResult)
+                    val metadata = selectedSong?.toMediaMetadata() ?: return@future defaultResult
+                    val items = listOf(metadata.toMediaItem())
                     withContext(Dispatchers.Main) {
                         service.adoptQueue(
                             ListQueue(
                                 title = selectedSong.song.title,
-                                items = items,
+                                items = listOf(metadata),
                             ),
                             title = selectedSong.song.title,
                         )

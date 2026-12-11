@@ -82,7 +82,7 @@ fun PersistQueue.toQueue(): Queue {
     return when (queueType) {
         is QueueType.LIST -> ListQueue(
             title = title,
-            items = items.map { it.toMediaItem() },
+            items = items,
             startIndex = mediaItemIndex,
             position = position
         )
@@ -90,7 +90,7 @@ fun PersistQueue.toQueue(): Queue {
             // For now, fallback to ListQueue since we can't reconstruct YouTubeQueue properly
             ListQueue(
                 title = title,
-                items = items.map { it.toMediaItem() },
+                items = items,
                 startIndex = mediaItemIndex,
                 position = position
             )
@@ -99,7 +99,7 @@ fun PersistQueue.toQueue(): Queue {
             // For now, fallback to ListQueue since we can't reconstruct YouTubeAlbumRadio properly
             ListQueue(
                 title = title,
-                items = items.map { it.toMediaItem() },
+                items = items,
                 startIndex = mediaItemIndex,
                 position = position
             )
@@ -108,7 +108,7 @@ fun PersistQueue.toQueue(): Queue {
             // For now, fallback to ListQueue since we can't reconstruct LocalAlbumRadio properly
             ListQueue(
                 title = title,
-                items = items.map { it.toMediaItem() },
+                items = items,
                 startIndex = mediaItemIndex,
                 position = position
             )

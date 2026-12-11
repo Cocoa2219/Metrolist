@@ -77,7 +77,7 @@ import com.metrolist.music.constants.YtmSyncKey
 import com.metrolist.music.extensions.fileNameAndSize
 import com.metrolist.music.extensions.matchesNormalizedQuery
 import com.metrolist.music.extensions.normalizeForSearch
-import com.metrolist.music.extensions.toMediaItem
+import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.ChipsRow
 import com.metrolist.music.ui.component.DefaultDialog
@@ -468,7 +468,7 @@ fun LibrarySongsScreen(
                                     playerConnection.playQueue(
                                         ListQueue(
                                             title = queueAllSongsStr,
-                                            items = filteredSongs.map { it.toMediaItem() },
+                                            items = filteredSongs.map { it.toMediaMetadata() },
                                             startIndex = index,
                                         ),
                                     )
@@ -499,7 +499,7 @@ fun LibrarySongsScreen(
                     playerConnection.playQueue(
                         ListQueue(
                             title = queueAllSongsStr,
-                            items = filteredSongs.shuffled().map { it.toMediaItem() },
+                            items = filteredSongs.shuffled().map { it.toMediaMetadata() },
                         ),
                     )
                 }

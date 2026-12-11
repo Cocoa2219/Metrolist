@@ -70,7 +70,6 @@ import com.metrolist.music.R
 import com.metrolist.music.constants.CONTENT_TYPE_ARTIST
 import com.metrolist.music.constants.InnerTubeCookieKey
 import com.metrolist.music.constants.StatPeriod
-import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.playback.queues.YouTubeQueue
@@ -439,7 +438,7 @@ fun StatsScreen(
                                     playerConnection.playQueue(
                                         ListQueue(
                                             title = context.getString(R.string.most_played_songs),
-                                            items = orderedMostPlayedSongs.map { it.toMediaMetadata().toMediaItem() },
+                                            items = orderedMostPlayedSongs.map { it.toMediaMetadata() },
                                         ),
                                     )
                                 }
@@ -663,7 +662,7 @@ fun StatsScreen(
                     playerConnection.playQueue(
                         ListQueue(
                             title = context.getString(R.string.most_played_songs),
-                            items = orderedMostPlayedSongs.map { it.toMediaMetadata().toMediaItem() }.shuffled(),
+                            items = orderedMostPlayedSongs.map { it.toMediaMetadata() }.shuffled(),
                         ),
                     )
                 },

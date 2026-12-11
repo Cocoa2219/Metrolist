@@ -82,6 +82,7 @@ import com.metrolist.music.constants.SongSortType
 import com.metrolist.music.constants.SongSortTypeKey
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.extensions.toMediaItem
+import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.DraggableScrollbar
 import com.metrolist.music.ui.component.EmptyPlaceholder
@@ -301,7 +302,7 @@ fun CachePlaylistScreen(
                                         playerConnection.playQueue(
                                             ListQueue(
                                                 title = "Cache Songs",
-                                                items = cachedSongs.map { it.toMediaItem() },
+                                                items = cachedSongs.map { it.toMediaMetadata() },
                                                 startIndex = cachedSongs.indexOfFirst { it.id == song.id }
                                             )
                                         )
@@ -542,7 +543,7 @@ private fun CachePlaylistHeader(
                     playerConnection.playQueue(
                         ListQueue(
                             title = "Cache Songs",
-                            items = songs.shuffled().map { it.toMediaItem() },
+                            items = songs.shuffled().map { it.toMediaMetadata() },
                         )
                     )
                 },
@@ -568,7 +569,7 @@ private fun CachePlaylistHeader(
                     playerConnection.playQueue(
                         ListQueue(
                             title = "Cache Songs",
-                            items = songs.map { it.toMediaItem() },
+                            items = songs.map { it.toMediaMetadata() },
                         )
                     )
                 },

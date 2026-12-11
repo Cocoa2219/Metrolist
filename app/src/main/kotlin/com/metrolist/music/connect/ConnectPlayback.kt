@@ -25,6 +25,7 @@ import com.metrolist.music.extensions.getQueueWindows
 import com.metrolist.music.extensions.metadata
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.MusicService
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.utils.dataStore
@@ -283,7 +284,7 @@ class ConnectPlayback(
             play: Boolean,
         ) {
             if (tracks.isEmpty()) return
-            service?.playQueue(ListQueue(items = tracks.map { it.toMediaItem() }, position = positionMs), playWhenReady = play)
+            service?.playQueue(ListQueue(items = tracks.map { it.toMediaMetadata() }, position = positionMs), playWhenReady = play)
         }
 
         // region Sync groups
@@ -550,7 +551,9 @@ class ConnectPlayback(
                     .setThumbnail(thumbnailUrl.orEmpty())
                     .build()
 
-            private fun Track.toMediaItem() =
+            private fun Track.toMediaItem() = toMediaMetadata().toMediaItem()
+
+            private fun Track.toMediaMetadata() =
                 MediaMetadata(
                     id = id,
                     title = title,
@@ -558,6 +561,6 @@ class ConnectPlayback(
                     duration = (durationMs / 1000).toInt(),
                     thumbnailUrl = thumbnail.takeIf(String::isNotEmpty),
                     album = album.takeIf(String::isNotEmpty)?.let { MediaMetadata.Album(id = "", title = it) },
-                ).toMediaItem()
+                )
         }
     }

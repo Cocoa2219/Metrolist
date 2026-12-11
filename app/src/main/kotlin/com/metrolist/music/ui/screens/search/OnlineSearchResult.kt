@@ -94,7 +94,6 @@ import com.metrolist.music.constants.MiniPlayerHeight
 import com.metrolist.music.constants.NavigationBarHeight
 import com.metrolist.music.constants.PauseSearchHistoryKey
 import com.metrolist.music.db.entities.SearchHistory
-import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.playback.queues.YouTubeQueue
@@ -319,7 +318,7 @@ fun OnlineSearchResult(
                                             } else {
                                                 ListQueue(
                                                     title = item.title,
-                                                    items = listOf(item.toMediaItem())
+                                                    items = listOf(item.toMediaMetadata())
                                                 )
                                             }
                                         )

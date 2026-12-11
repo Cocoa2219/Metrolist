@@ -1194,7 +1194,8 @@ class MusicService :
                     }
                 }.onSuccess { queue ->
                     runCatching {
-                        val restoredQueue = queue.toQueue().withQueueSections(readPersistedQueueSections())
+                        val restoredQueue = queue.toQueue()
+                        val restoredSections = readPersistedQueueSections()
                         scope.launch {
                             playerInitialized.first { it }
                             if (isActive) {
@@ -1202,6 +1203,7 @@ class MusicService :
                                     queue = restoredQueue,
                                     playWhenReady = false,
                                     restoringQueue = true,
+                                    restoredSections = restoredSections,
                                 )
                             }
                         }
@@ -1500,16 +1502,6 @@ class MusicService :
             }
         }.getOrNull()
 
-    private fun Queue.withQueueSections(sections: IntArray?): Queue {
-        if (this !is ListQueue || sections?.size != items.size) return this
-        return ListQueue(
-            title = title,
-            items = items.mapIndexed { index, item -> item.withQueueSection(sections[index]) },
-            startIndex = startIndex,
-            position = position,
-        )
-    }
-
     private fun clearPersistedQueueFiles() {
         runCatching { filesDir.resolve(PERSISTENT_QUEUE_FILE).delete() }
         runCatching { filesDir.resolve(PERSISTENT_AUTOMIX_FILE).delete() }
@@ -1805,6 +1797,7 @@ class MusicService :
         queue: Queue,
         playWhenReady: Boolean = true,
         restoringQueue: Boolean = false,
+        restoredSections: IntArray? = null,
     ) {
         if (taskCleared) return
         if (!playerInitialized.value) {
@@ -1831,12 +1824,22 @@ class MusicService :
             player.playWhenReady = playWhenReady
         }
         scope.launch(SilentHandler) {
-            val initialStatus =
+            val (initialStatus, sections) =
                 withContext(Dispatchers.IO) {
-                    queue
-                        .getInitialStatus()
-                        .filterExplicit(dataStore.get(HideExplicitKey, false))
-                        .filterVideoSongs(dataStore.get(HideVideoSongsKey, false))
+                    val status = queue.getInitialStatus()
+                    val hideExplicit = dataStore.get(HideExplicitKey, false)
+                    val hideVideoSongs = dataStore.get(HideVideoSongsKey, false)
+                    // The persisted sections are indexed like the unfiltered items.
+                    val keptSections =
+                        restoredSections
+                            ?.takeIf { restoringQueue && it.size == status.items.size }
+                            ?.filterIndexed { index, _ ->
+                                listOf(status.items[index])
+                                    .filterExplicit(hideExplicit)
+                                    .filterVideoSongs(hideVideoSongs)
+                                    .isNotEmpty()
+                            }
+                    status.filterExplicit(hideExplicit).filterVideoSongs(hideVideoSongs) to keptSections
                 }
             if (queue.preloadItem != null && player.playbackState == STATE_IDLE) return@launch
             if (initialStatus.title != null) {
@@ -1845,26 +1848,26 @@ class MusicService :
             if (initialStatus.items.isEmpty()) return@launch
             // Track original queue size for shuffle playlist first feature
             originalQueueSize = initialStatus.items.size
+            val mediaItems = initialStatus.items.map { it.toMediaItem() }
             if (queue.preloadItem != null) {
                 player.addMediaItems(
                     0,
-                    initialStatus.items.subList(0, initialStatus.mediaItemIndex),
+                    mediaItems.subList(0, initialStatus.mediaItemIndex),
                 )
                 player.addMediaItems(
-                    initialStatus.items.subList(
+                    mediaItems.subList(
                         initialStatus.mediaItemIndex + 1,
-                        initialStatus.items.size,
+                        mediaItems.size,
                     ),
                 )
             } else {
                 val userQueue = if (restoringQueue) emptyList() else player.upcomingUserQueue()
                 val startIndex = initialStatus.mediaItemIndex.coerceAtLeast(0)
                 player.setMediaItems(
-                    // Items copied from an existing queue may still carry user queue sections.
-                    if (restoringQueue) {
-                        initialStatus.items
+                    if (sections != null) {
+                        mediaItems.mapIndexed { index, item -> item.withQueueSection(sections[index]) }
                     } else {
-                        initialStatus.items.map { it.withQueueSection(QueueSection.NONE) }
+                        mediaItems
                     },
                     startIndex,
                     initialStatus.position,
@@ -1921,9 +1924,9 @@ class MusicService :
                 }
 
                 val radioItems =
-                    initialStatus.items.filter { item ->
-                        item.mediaId != currentMediaId
-                    }
+                    initialStatus.items
+                        .filter { item -> item.id != currentMediaId }
+                        .map { it.toMediaItem() }
 
                 if (radioItems.isNotEmpty()) {
                     replaceUpcomingContext(radioItems, dataStore.get(ShufflePlaylistFirstKey, false))
@@ -1945,9 +1948,10 @@ class MusicService :
                             val radioItems =
                                 songs
                                     .filter { it.id != currentMediaId }
-                                    .map { it.toMediaItem() }
+                                    .map { it.toMediaMetadata() }
                                     .filterExplicit(cachedHideExplicit)
                                     .filterVideoSongs(cachedHideVideoSongs)
+                                    .map { it.toMediaItem() }
 
                             if (radioItems.isNotEmpty()) {
                                 replaceUpcomingContext(radioItems, cachedShufflePlaylistFirst)
@@ -2625,6 +2629,7 @@ class MusicService :
                             .nextPage()
                             .filterExplicit(cachedHideExplicit)
                             .filterVideoSongs(cachedHideVideoSongs)
+                            .map { it.toMediaItem() }
                     }
                 if (player.playbackState != STATE_IDLE && mediaItems.isNotEmpty()) {
                     player.addMediaItems(mediaItems)
@@ -4467,7 +4472,7 @@ class MusicService :
                 val playlistName = database.playlist(targetId).first()?.playlist?.name ?: targetTitle
                 ListQueue(
                     title = playlistName,
-                    items = songs.map { it.song.toMediaItem() },
+                    items = songs.map { it.song.toMediaMetadata() },
                 )
             }
 
@@ -4478,7 +4483,7 @@ class MusicService :
                 if (cachedSongs.isNotEmpty()) {
                     ListQueue(
                         title = cachedPlaylist?.playlist?.name ?: targetTitle,
-                        items = cachedSongs.map { it.song.toMediaItem() },
+                        items = cachedSongs.map { it.song.toMediaMetadata() },
                     )
                 } else {
                     YouTubePlaylistQueue(
@@ -4493,7 +4498,7 @@ class MusicService :
                 if (songs.isEmpty()) return null
                 ListQueue(
                     title = getString(R.string.liked_songs),
-                    items = songs.map { it.toMediaItem() },
+                    items = songs.map { it.toMediaMetadata() },
                 )
             }
 
@@ -4502,7 +4507,7 @@ class MusicService :
                 if (songs.isEmpty()) return null
                 ListQueue(
                     title = getString(R.string.downloaded_songs),
-                    items = songs.map { it.toMediaItem() },
+                    items = songs.map { it.toMediaMetadata() },
                 )
             }
 
@@ -4512,7 +4517,7 @@ class MusicService :
                 if (songs.isEmpty()) return null
                 ListQueue(
                     title = getString(R.string.my_top),
-                    items = songs.map { it.toMediaItem() },
+                    items = songs.map { it.toMediaMetadata() },
                 )
             }
 
@@ -4567,7 +4572,7 @@ class MusicService :
                     }
                     return@launch
                 }
-                val items = playlistSongs.map { it.song.toMediaItem() }
+                val items = playlistSongs.map { it.song.toMediaMetadata() }
                 val playlistName =
                     withContext(Dispatchers.IO) {
                         database

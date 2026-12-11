@@ -83,7 +83,7 @@ import com.metrolist.music.db.entities.Song
 import com.metrolist.music.extensions.matchesNormalizedQuery
 import com.metrolist.music.extensions.normalizeForSearch
 import com.metrolist.music.extensions.reversed
-import com.metrolist.music.extensions.toMediaItem
+import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.AlbumGridItem
 import com.metrolist.music.ui.component.AlbumListItem
@@ -650,7 +650,7 @@ fun LibraryMixScreen(
                                                         playerConnection.playQueue(
                                                             ListQueue(
                                                                 title = queueSearchedSongsStr,
-                                                                items = filteredSongs.map { it.toMediaItem() },
+                                                                items = filteredSongs.map { it.toMediaMetadata() },
                                                                 startIndex = filteredSongs.indexOfFirst { it.id == item.id },
                                                             ),
                                                         )
@@ -958,7 +958,7 @@ fun LibraryMixScreen(
                                                         playerConnection.playQueue(
                                                             ListQueue(
                                                                 title = queueSearchedSongsStr,
-                                                                items = filteredSongs.map { it.toMediaItem() },
+                                                                items = filteredSongs.map { it.toMediaMetadata() },
                                                                 startIndex = filteredSongs.indexOfFirst { it.id == item.id },
                                                             ),
                                                         )

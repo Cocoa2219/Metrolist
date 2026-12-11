@@ -65,7 +65,6 @@ import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
 import com.metrolist.music.constants.AutoRadioQueueKey
 import com.metrolist.music.constants.SuggestionItemHeight
-import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.playback.queues.YouTubeQueue
@@ -252,7 +251,7 @@ fun OnlineSearchScreen(
                                                     } else {
                                                         ListQueue(
                                                             title = item.title,
-                                                            items = listOf(item.toMediaItem())
+                                                            items = listOf(item.toMediaMetadata())
                                                         )
                                                     }
                                                 )
@@ -525,7 +524,7 @@ fun OnlineSearchScreen(
                                                 } else {
                                                     ListQueue(
                                                         title = item.title,
-                                                        items = listOf(item.toMediaItem())
+                                                        items = listOf(item.toMediaMetadata())
                                                     )
                                                 }
                                             )

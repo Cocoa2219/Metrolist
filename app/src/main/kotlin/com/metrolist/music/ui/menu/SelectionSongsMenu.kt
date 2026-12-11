@@ -314,7 +314,7 @@ fun SelectionSongMenu(
                                     playerConnection.playQueue(
                                         ListQueue(
                                             title = "Selection",
-                                            items = songSelection.map { it.toMediaItem() },
+                                            items = songSelection.map { it.toMediaMetadata() },
                                         ),
                                     )
                                     clearAction()
@@ -339,7 +339,7 @@ fun SelectionSongMenu(
                                     playerConnection.playQueue(
                                         ListQueue(
                                             title = "Selection",
-                                            items = songSelection.shuffled().map { it.toMediaItem() },
+                                            items = songSelection.shuffled().map { it.toMediaMetadata() },
                                         ),
                                     )
                                     clearAction()
@@ -403,7 +403,7 @@ fun SelectionSongMenu(
                                         playerConnection.playQueue(
                                             ListQueue(
                                                 title = "Selection",
-                                                items = songSelection.shuffled().map { it.toMediaItem() },
+                                                items = songSelection.shuffled().map { it.toMediaMetadata() },
                                             ),
                                         )
                                         clearAction()
@@ -815,7 +815,7 @@ fun SelectionMediaMetadataMenu(
                                         playerConnection.playQueue(
                                             ListQueue(
                                                 title = "Selection",
-                                                items = songSelection.map { it.toMediaItem() },
+                                                items = songSelection,
                                             ),
                                         )
                                         clearAction()
@@ -836,7 +836,7 @@ fun SelectionMediaMetadataMenu(
                                         playerConnection.playQueue(
                                             ListQueue(
                                                 title = "Selection",
-                                                items = songSelection.shuffled().map { it.toMediaItem() },
+                                                items = songSelection.shuffled(),
                                             ),
                                         )
                                         clearAction()
