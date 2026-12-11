@@ -5,11 +5,7 @@
 
 package com.metrolist.music.connect
 
-import android.content.Context
-import android.os.SystemClock
 import androidx.datastore.preferences.core.edit
-import androidx.media3.common.PlaybackParameters
-import androidx.media3.common.Player
 import com.metrolist.music.connect.proto.Command
 import com.metrolist.music.connect.proto.Command.Action
 import com.metrolist.music.connect.proto.DeviceState
@@ -20,14 +16,13 @@ import com.metrolist.music.connect.proto.GroupSync
 import com.metrolist.music.connect.proto.Message
 import com.metrolist.music.connect.proto.Track
 import com.metrolist.music.constants.ConnectSyncOffsetKey
-import com.metrolist.music.extensions.getCurrentQueueIndex
-import com.metrolist.music.extensions.getQueueWindows
-import com.metrolist.music.extensions.metadata
-import com.metrolist.music.extensions.toMediaItem
+import com.metrolist.music.core.PlatformContext
+import com.metrolist.music.core.currentTimeMillis
+import com.metrolist.music.core.elapsedRealtimeMillis
 import com.metrolist.music.models.MediaMetadata
-import com.metrolist.music.models.toMediaMetadata
-import com.metrolist.music.playback.MusicService
-import com.metrolist.music.playback.queues.ListQueue
+import com.metrolist.music.playback.PlayerController
+import com.metrolist.music.playback.PlayerEvent
+import com.metrolist.music.playback.TransitionReason
 import com.metrolist.music.utils.dataStore
 import com.squareup.wire.ProtoReader
 import kotlinx.coroutines.CoroutineScope
@@ -43,8 +38,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okio.Buffer
-import java.util.UUID
 import kotlin.math.abs
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
 
 /** A set of devices playing the same thing in sync. [memberIds] is in join order, leader first. */
 data class ConnectGroup(
@@ -59,11 +55,11 @@ data class ConnectGroup(
  * touches the player runs on the main thread.
  */
 class ConnectPlayback(
-        private val context: Context,
+        private val context: PlatformContext,
         val manager: ConnectManager,
     ) : ConnectManager.Listener {
         private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        private var service: MusicService? = null
+        private var player: ConnectPlayer? = null
 
         private val _remoteStates = MutableStateFlow<Map<String, DeviceState>>(emptyMap())
 
@@ -76,6 +72,7 @@ class ConnectPlayback(
         private var stateJob: Job? = null
         private var groupJob: Job? = null
         private var volumeJob: Job? = null
+        private var eventsJob: Job? = null
         private var suppressForwardUntil = 0L
         private var speedBeforeGroup: Float? = null
         private var syncOffsetMs = 0
@@ -97,40 +94,62 @@ class ConnectPlayback(
             }
         }
 
-        fun attach(service: MusicService) {
-            this.service = service
+        /** The owner of [player] then calls the hooks below from its player listener. */
+        fun attach(player: ConnectPlayer) {
+            this.player = player
             manager.attach()
             volumeJob?.cancel()
-            volumeJob = main.launch { service.playerVolume.collect { scheduleStateBroadcast() } }
+            volumeJob = main.launch { player.volume.collect { scheduleStateBroadcast() } }
+        }
+
+        /** Attaches to [controller] and takes the hooks from its events. */
+        fun attach(controller: PlayerController) {
+            attach(ControllerConnectPlayer(controller))
+            eventsJob?.cancel()
+            eventsJob =
+                main.launch {
+                    controller.events.collect { event ->
+                        onPlayerStateChanged(playWhenReadyChanged = event is PlayerEvent.PlayWhenReadyChanged)
+                        when (event) {
+                            is PlayerEvent.Seek -> onUserSeek()
+                            is PlayerEvent.MediaItemTransition ->
+                                if (event.reason == TransitionReason.SEEK || event.reason == TransitionReason.PLAYLIST_CHANGED) {
+                                    onQueueChangedByUser()
+                                }
+                            else -> Unit
+                        }
+                    }
+                }
         }
 
         fun detach() {
             leaveGroup()
             volumeJob?.cancel()
-            service = null
+            eventsJob?.cancel()
+            player = null
             manager.detach()
         }
 
-        // region Hooks from MusicService's player listener
+        // region Hooks from the player's listener
 
-        fun onPlayerEvents(events: Player.Events) {
-            if (!events.containsAny(*STATE_EVENTS)) return
+        /** The item, play/pause, readiness, position, queue or speed changed. */
+        fun onPlayerStateChanged(playWhenReadyChanged: Boolean) {
             scheduleStateBroadcast()
             if (isLeader) sendGroupSync()
-            if (events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED)) {
-                val playing = service?.player?.playWhenReady ?: return
+            if (playWhenReadyChanged) {
+                val playing = player?.playWhenReady ?: return
                 forwardToLeader(Command(action = if (playing) Action.PLAY else Action.PAUSE))
             }
         }
 
         fun onUserSeek() {
-            val position = service?.player?.currentPosition ?: return
+            val position = player?.positionMs ?: return
             forwardToLeader(Command(action = Action.SEEK, position_ms = position))
         }
 
-        fun onMediaItemTransition(reason: Int) {
-            if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_SEEK && reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) return
-            val player = service?.player ?: return
+        /** The user skipped to another item or replaced the queue. */
+        fun onQueueChangedByUser() {
+            val player = player ?: return
             forwardToLeader(Command(action = Action.PLAY_QUEUE, tracks = playableQueue(), play = player.playWhenReady))
         }
 
@@ -170,15 +189,15 @@ class ConnectPlayback(
 
         /** Starts [to] on this device's queue and position; this device keeps playing. */
         fun copyTo(to: String) {
-            val player = service?.player ?: return
+            val player = player ?: return
             val queue = playableQueue()
-            val position = if (queue.firstOrNull()?.id == player.currentMediaItem?.mediaId) player.currentPosition else 0L
+            val position = if (queue.firstOrNull()?.id == player.currentMediaId) player.positionMs else 0L
             manager.send(to, Message(command = Command(action = Action.PLAY_QUEUE, tracks = queue, position_ms = position, play = true)))
         }
 
         fun moveTo(to: String) {
             copyTo(to)
-            service?.player?.pause()
+            player?.playWhenReady = false
         }
 
         /** Takes over what [from] is playing and pauses it there. */
@@ -250,24 +269,22 @@ class ConnectPlayback(
                 manager.send(group.leaderId, Message(command = command))
                 return
             }
-            val service = service ?: return
-            val player = service.player
+            val player = player ?: return
             when (command.action) {
-                Action.PLAY -> player.play()
-                Action.PAUSE -> player.pause()
+                Action.PLAY -> player.playWhenReady = true
+                Action.PAUSE -> player.playWhenReady = false
                 Action.SEEK -> player.seekTo(command.position_ms)
                 Action.NEXT -> player.seekToNext()
                 Action.PREVIOUS -> player.seekToPrevious()
-                Action.SET_VOLUME -> service.playerVolume.value = command.volume.coerceIn(0f, 1f)
+                Action.SET_VOLUME -> player.setVolume(command.volume.coerceIn(0f, 1f))
                 Action.PLAY_QUEUE -> playTracks(command.tracks.filter { it.isRemotePlayable() }, command.position_ms, command.play)
                 Action.ADD_TO_QUEUE -> {
-                    val items = command.tracks.filter { it.isRemotePlayable() }.map { it.toMediaItem() }
-                    if (command.play_next) service.playNext(items) else service.addToQueue(items)
+                    val items = command.tracks.filter { it.isRemotePlayable() }.map { it.toMediaMetadata() }
+                    if (command.play_next) player.playNext(items) else player.addToQueue(items)
                 }
                 Action.SKIP_TO -> {
                     val id = command.tracks.firstOrNull()?.id ?: return
-                    val index = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == id } ?: return
-                    player.seekTo(index, 0L)
+                    player.seekToItem(id, 0L)
                 }
                 Action.JOIN_GROUP -> joinGroupWith(command.target_device)
                 Action.LEAVE_GROUP -> leaveGroup()
@@ -285,7 +302,7 @@ class ConnectPlayback(
             play: Boolean,
         ) {
             if (tracks.isEmpty()) return
-            service?.playQueue(ListQueue(items = tracks.map { it.toMediaMetadata() }, position = positionMs), playWhenReady = play)
+            player?.playQueue(tracks.map { it.toMediaMetadata() }, positionMs, play)
         }
 
         // region Sync groups
@@ -305,6 +322,7 @@ class ConnectPlayback(
             manager.send(leader, Message(group_join = GroupJoin()))
         }
 
+        @OptIn(ExperimentalUuidApi::class)
         private fun onGroupJoin(from: String) {
             val current = _group.value
             if (current != null && !isLeader) {
@@ -312,7 +330,7 @@ class ConnectPlayback(
                 syncWith(from, current.leaderId)
                 return
             }
-            val group = current ?: ConnectGroup(UUID.randomUUID().toString(), ownId, listOf(ownId))
+            val group = current ?: ConnectGroup(Uuid.random().toString(), ownId, listOf(ownId))
             setGroup(if (from in group.memberIds) group else group.copy(memberIds = group.memberIds + from))
             broadcastGroupState()
             sendGroupSync()
@@ -350,8 +368,8 @@ class ConnectPlayback(
         }
 
         private fun setGroup(group: ConnectGroup) {
-            val player = service?.player
-            if (_group.value == null && player != null) speedBeforeGroup = player.playbackParameters.speed
+            val player = player
+            if (_group.value == null && player != null) speedBeforeGroup = player.speed
             _group.value = group
             scheduleStateBroadcast()
             if (groupJob?.isActive == true) return
@@ -387,7 +405,7 @@ class ConnectPlayback(
 
         private fun sendGroupSync() {
             val group = _group.value?.takeIf { isLeader } ?: return
-            val player = service?.player ?: return
+            val player = player ?: return
             val sync =
                 Message(
                     group_sync =
@@ -395,9 +413,9 @@ class ConnectPlayback(
                             group_id = group.id,
                             queue = playableQueue(SYNC_QUEUE_SIZE),
                             playing = player.playWhenReady,
-                            position_ms = player.currentPosition,
-                            leader_time = SystemClock.elapsedRealtime(),
-                            speed = player.playbackParameters.speed,
+                            position_ms = player.positionMs,
+                            leader_time = elapsedRealtimeMillis(),
+                            speed = player.speed,
                         ),
                 )
             group.memberIds.filter { it != ownId }.forEach { manager.send(it, sync) }
@@ -409,21 +427,19 @@ class ConnectPlayback(
         ) {
             val group = _group.value ?: return
             if (group.id != sync.group_id || group.leaderId != from) return
-            val service = service ?: return
-            val player = service.player
+            val player = player ?: return
             val first = sync.queue.firstOrNull() ?: return
             val leaderNow = manager.peerClock(from)?.now()
             val elapsed = if (sync.playing && leaderNow != null) (leaderNow - sync.leader_time).coerceAtLeast(0L) else 0L
             // Positive offset plays ahead, to make up for output latency such as Bluetooth.
             val target = (sync.position_ms + (elapsed * sync.speed).toLong() + syncOffsetMs).coerceAtLeast(0L)
-            suppressForwardUntil = SystemClock.elapsedRealtime() + SUPPRESS_FORWARD_MS
+            suppressForwardUntil = elapsedRealtimeMillis() + SUPPRESS_FORWARD_MS
 
-            if (player.currentMediaItem?.mediaId != first.id) {
-                val index = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == first.id }
-                if (index != null) player.seekTo(index, target) else playTracks(sync.queue, target, sync.playing)
+            if (player.currentMediaId != first.id) {
+                if (!player.seekToItem(first.id, target)) playTracks(sync.queue, target, sync.playing)
                 setSpeed(sync.speed)
-            } else if (sync.playing && player.playbackState == Player.STATE_READY && leaderNow != null) {
-                val drift = target - player.currentPosition
+            } else if (sync.playing && player.isReady && leaderNow != null) {
+                val drift = target - player.positionMs
                 when {
                     abs(drift) > HARD_SYNC_MS -> {
                         player.seekTo(target)
@@ -434,22 +450,20 @@ class ConnectPlayback(
                         setSpeed(sync.speed * (1f + (drift.toFloat() / GROUP_TICK_MS).coerceIn(-MAX_SPEED_NUDGE, MAX_SPEED_NUDGE)))
                     else -> setSpeed(sync.speed)
                 }
-            } else if (!sync.playing && abs(target - player.currentPosition) > HARD_SYNC_MS) {
+            } else if (!sync.playing && abs(target - player.positionMs) > HARD_SYNC_MS) {
                 player.seekTo(target)
             }
             if (player.playWhenReady != sync.playing) player.playWhenReady = sync.playing
         }
 
         private fun setSpeed(speed: Float) {
-            val player = service?.player ?: return
-            if (player.playbackParameters.speed != speed) {
-                player.playbackParameters = PlaybackParameters(speed, player.playbackParameters.pitch)
-            }
+            val player = player ?: return
+            if (player.speed != speed) player.setSpeed(speed)
         }
 
         private fun forwardToLeader(command: Command) {
             val group = _group.value ?: return
-            if (isLeader || SystemClock.elapsedRealtime() < suppressForwardUntil) return
+            if (isLeader || elapsedRealtimeMillis() < suppressForwardUntil) return
             manager.send(group.leaderId, Message(command = command))
         }
 
@@ -467,17 +481,16 @@ class ConnectPlayback(
         }
 
         private fun buildState(): Message? {
-            val service = service ?: return null
-            val player = service.player
+            val player = player ?: return null
             val group = _group.value
             return Message(
                 state =
                     DeviceState(
-                        track = player.currentMediaItem?.metadata?.toTrack(),
+                        track = player.currentMetadata?.toTrack(),
                         playing = player.playWhenReady,
-                        position_ms = player.currentPosition,
-                        captured_at = System.currentTimeMillis(),
-                        volume = service.playerVolume.value,
+                        position_ms = player.positionMs,
+                        captured_at = currentTimeMillis(),
+                        volume = player.volume.value,
                         queue = queue(STATE_QUEUE_SIZE),
                         group_id = group?.id.orEmpty(),
                         group_leader = group?.leaderId.orEmpty(),
@@ -487,27 +500,13 @@ class ConnectPlayback(
             )
         }
 
-        private fun queue(limit: Int): List<Track> {
-            val player = service?.player ?: return emptyList()
-            val windows = player.getQueueWindows()
-            val current = player.getCurrentQueueIndex().coerceAtLeast(0)
-            return windows.drop(current).take(limit).mapNotNull { it.mediaItem.metadata?.toTrack() }
-        }
+        private fun queue(limit: Int): List<Track> = player?.queue(limit).orEmpty().map { it.toTrack() }
 
         private fun playableQueue(limit: Int = MOVE_QUEUE_SIZE) = queue(limit).filter { it.isRemotePlayable() }
 
         // endregion
 
         companion object {
-            private val STATE_EVENTS =
-                intArrayOf(
-                    Player.EVENT_MEDIA_ITEM_TRANSITION,
-                    Player.EVENT_PLAY_WHEN_READY_CHANGED,
-                    Player.EVENT_PLAYBACK_STATE_CHANGED,
-                    Player.EVENT_POSITION_DISCONTINUITY,
-                    Player.EVENT_TIMELINE_CHANGED,
-                    Player.EVENT_PLAYBACK_PARAMETERS_CHANGED,
-                )
             private val GROUP_ACTIONS =
                 setOf(
                     Action.PLAY, Action.PAUSE, Action.SEEK, Action.NEXT, Action.PREVIOUS,
@@ -529,7 +528,7 @@ class ConnectPlayback(
             /** Position of [state] now, assuming both devices' wall clocks roughly agree. */
             fun interpolatedPosition(state: DeviceState): Long {
                 if (!state.playing) return state.position_ms
-                val elapsed = (System.currentTimeMillis() - state.captured_at).coerceAtLeast(0L)
+                val elapsed = (currentTimeMillis() - state.captured_at).coerceAtLeast(0L)
                 val duration = state.track?.duration_ms?.takeIf { it > 0 } ?: Long.MAX_VALUE
                 return (state.position_ms + elapsed).coerceAtMost(duration)
             }
@@ -558,8 +557,6 @@ class ConnectPlayback(
                     duration_ms = duration * 1000L,
                     thumbnail = thumbnailUrl.orEmpty(),
                 )
-
-            private fun Track.toMediaItem() = toMediaMetadata().toMediaItem()
 
             private fun Track.toMediaMetadata() =
                 MediaMetadata(

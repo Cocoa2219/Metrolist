@@ -104,6 +104,7 @@ import com.metrolist.innertube.models.WatchEndpoint
 import com.metrolist.lastfm.LastFM
 import com.metrolist.music.MainActivity
 import com.metrolist.music.R
+import com.metrolist.music.connect.MusicServiceConnectPlayer
 import com.metrolist.music.constants.AddToPlaylistPosition
 import com.metrolist.music.constants.AddToPlaylistPositionKey
 import com.metrolist.music.constants.AndroidAutoTargetPlaylistKey
@@ -744,7 +745,7 @@ class MusicService :
             else com.metrolist.music.constants.AudioQuality.entries.find { it.name == value }
         } ?: com.metrolist.music.constants.AudioQuality.AUTO
         playerVolume = MutableStateFlow((startupPrefs!![PlayerVolumeKey] ?: 1f).coerceIn(0f, 1f))
-        connectPlayback.attach(this)
+        connectPlayback.attach(MusicServiceConnectPlayer(this))
 
         initializeCast()
 
@@ -2514,7 +2515,9 @@ class MusicService :
         mediaItem: MediaItem?,
         reason: Int,
     ) {
-        connectPlayback.onMediaItemTransition(reason)
+        if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK || reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
+            connectPlayback.onQueueChangedByUser()
+        }
         // Only natural completion transitions mark the previous track as fully cached,
         // never a manual skip or seek. Read lastTransitionedMediaId before replacing it.
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
@@ -2765,7 +2768,9 @@ class MusicService :
         player: Player,
         events: Player.Events,
     ) {
-        connectPlayback.onPlayerEvents(events)
+        if (events.containsAny(*MusicServiceConnectPlayer.STATE_EVENTS)) {
+            connectPlayback.onPlayerStateChanged(events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED))
+        }
         if (events.containsAny(
                 Player.EVENT_PLAYBACK_STATE_CHANGED,
                 Player.EVENT_PLAY_WHEN_READY_CHANGED,

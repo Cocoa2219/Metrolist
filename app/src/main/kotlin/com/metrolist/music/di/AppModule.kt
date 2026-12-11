@@ -21,8 +21,11 @@ import com.metrolist.music.ui.screens.wrapped.WrappedManager
 import com.metrolist.music.utils.NetworkConnectivityObserver
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
+import com.metrolist.music.R
 import com.metrolist.music.connect.ConnectManager
 import com.metrolist.music.connect.ConnectPlayback
+import com.metrolist.music.connect.NsdLanDiscovery
+import com.metrolist.music.connect.SocketLanTransport
 import com.metrolist.music.eq.EqualizerService
 import com.metrolist.music.eq.data.EQProfileRepository
 import com.metrolist.music.listentogether.ListenTogetherClient
@@ -102,7 +105,12 @@ val appModule =
         single { WrappedManager(get(), androidContext()) }
         single { WrappedAudioService(androidContext()) }
 
-        singleOf(::ConnectManager)
+        single {
+            val context = androidContext()
+            ConnectManager(context, NsdLanDiscovery(context), SocketLanTransport()) {
+                context.getString(R.string.connect_unknown_device, it)
+            }
+        }
         singleOf(::ConnectPlayback)
         single { DownloadUtil(androidContext(), get(), get(), get(DownloadCacheQualifier), get(PlayerCacheQualifier)) }
         singleOf(::EQProfileRepository)

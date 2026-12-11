@@ -5,9 +5,7 @@
 
 package com.metrolist.music.connect
 
-import android.content.Context
-import android.os.Build
-import android.os.SystemClock
+import co.touchlab.kermit.Logger
 import com.metrolist.music.connect.proto.DeviceInfo
 import com.metrolist.music.connect.proto.Frame
 import com.metrolist.music.connect.proto.GroupKeyUpdate
@@ -20,17 +18,21 @@ import com.metrolist.music.connect.proto.Ping
 import com.metrolist.music.connect.proto.Pong
 import com.metrolist.music.connect.proto.Unlinked
 import com.metrolist.music.constants.ConnectDeviceNameKey
-import com.metrolist.music.R
 import com.metrolist.music.constants.ConnectEnabledKey
 import com.metrolist.music.constants.ConnectRelayEnabledKey
 import com.metrolist.music.constants.ConnectRelayUrlKey
 import com.metrolist.music.constants.DataSyncIdKey
+import com.metrolist.music.core.PlatformContext
+import com.metrolist.music.core.currentTimeMillis
+import com.metrolist.music.core.elapsedRealtimeMillis
+import com.metrolist.music.core.ioDispatcher
 import com.metrolist.music.listentogether.ServerClock
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -48,9 +50,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import com.squareup.wire.ProtoAdapter
 import okio.ByteString.Companion.toByteString
-import timber.log.Timber
-import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
+import okio.IOException
+import kotlin.concurrent.Volatile
 
 data class ConnectDevice(
     val id: String,
@@ -78,14 +79,15 @@ data class LinkFailure(
  * Finds other Metrolist devices on the local network (and, if enabled, through a self-hosted relay
  * for devices on the same YouTube account), links them into one device group and keeps an
  * authenticated connection to every linked device that is online. Runs only while Connect is
- * enabled and [MusicService][com.metrolist.music.playback.MusicService] is alive.
+ * enabled and the player is attached. [unknownDeviceName] names a device from the start of its id.
  */
 class ConnectManager(
-        private val context: Context,
+        private val context: PlatformContext,
+        private val discovery: LanDiscovery,
+        private val transport: LanTransport,
+        private val unknownDeviceName: (String) -> String,
     ) {
-        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        private val discovery: LanDiscovery = NsdLanDiscovery(context)
-        private val transport: LanTransport = SocketLanTransport()
+        private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
         private val store by lazy { ConnectSecureStore(context) }
 
         private val _devices = MutableStateFlow<List<ConnectDevice>>(emptyList())
@@ -99,20 +101,20 @@ class ConnectManager(
 
         private class Nearby(val endpoint: LanEndpoint, val name: String)
 
-        private val nearby = ConcurrentHashMap<String, Nearby>()
-        private val sessions = ConcurrentHashMap<String, Session>()
-        private val connecting = ConcurrentHashMap.newKeySet<String>()
-        private val needsRelink = ConcurrentHashMap.newKeySet<String>()
-        private val linkCooldownUntil = ConcurrentHashMap<String, Long>()
-        private val sendDispatcher = Dispatchers.IO.limitedParallelism(1)
+        private val nearby = LockedMap<String, Nearby>()
+        private val sessions = LockedMap<String, Session>()
+        private val connecting = LockedMap<String, Unit>()
+        private val needsRelink = LockedMap<String, Unit>()
+        private val linkCooldownUntil = LockedMap<String, Long>()
+        private val sendDispatcher = ioDispatcher.limitedParallelism(1)
 
         @Volatile private var linkDecision: CompletableDeferred<Boolean>? = null
 
         @Volatile private var outgoingLink: ConnectLink? = null
 
         @Volatile private var relay: RelayClient? = null
-        private val relayPeers = ConcurrentHashMap.newKeySet<String>()
-        private val relayLinks = ConcurrentHashMap<String, RelayLink>()
+        private val relayPeers = LockedMap<String, Unit>()
+        private val relayLinks = LockedMap<String, RelayLink>()
 
         private data class Config(
             val name: String,
@@ -135,7 +137,7 @@ class ConnectManager(
 
         val ownId: String get() = store.deviceId
 
-        val connectedPeers: Set<String> get() = sessions.keys.toSet()
+        val connectedPeers: Set<String> get() = sessions.keys
 
         /** Sends in call order on a background thread, so it is safe from the main thread. */
         fun send(peerId: String, message: Message) {
@@ -148,7 +150,7 @@ class ConnectManager(
         internal fun peerClock(peerId: String): ServerClock? = sessions[peerId]?.clock
 
         fun ping(peerId: String) {
-            send(peerId, Message(ping = Ping(client_time = SystemClock.elapsedRealtime())))
+            send(peerId, Message(ping = Ping(client_time = elapsedRealtimeMillis())))
         }
 
         init {
@@ -167,7 +169,7 @@ class ConnectManager(
             }
         }
 
-        /** Called by MusicService so Connect is only reachable while the app is open or playing. */
+        /** Called while the player lives, so Connect is only reachable while the app is open or playing. */
         fun attach() {
             serviceAlive.value = true
         }
@@ -209,11 +211,13 @@ class ConnectManager(
             }
         }
 
-        private fun ownName(stored: String?): String = stored?.trim()?.takeIf { it.isNotEmpty() } ?: Build.MODEL
+        private fun ownName(stored: String?): String = stored?.trim()?.takeIf { it.isNotEmpty() } ?: defaultDeviceName()
 
         private suspend fun runNetwork(config: Config) {
             val name = config.name
-            val relayJob = if (config.relayUrl != null && config.dataSyncId != null) startRelay(config) else null
+            val relayUrl = config.relayUrl
+            val dataSyncId = config.dataSyncId
+            val relayJob = if (relayUrl != null && dataSyncId != null) startRelay(name, relayUrl, dataSyncId) else null
             val port =
                 transport.listen { link -> scope.launch { handle(link, name, expectedPeer = null, initiateLink = false) } }
             try {
@@ -243,16 +247,16 @@ class ConnectManager(
             }
         }
 
-        private fun startRelay(config: Config) =
+        private fun startRelay(name: String, relayUrl: String, dataSyncId: String) =
             scope.launch {
                 val client =
                     RelayClient(
-                        url = config.relayUrl!!,
-                        roomId = RelayClient.roomId(config.dataSyncId!!),
+                        url = relayUrl,
+                        roomId = RelayClient.roomId(dataSyncId),
                         deviceId = store.deviceId,
                         onJoined = { peerId ->
                             if (peerId != store.deviceId) {
-                                relayPeers.add(peerId)
+                                relayPeers[peerId] = Unit
                                 publish()
                                 connectIfLinked(peerId)
                             }
@@ -274,7 +278,7 @@ class ConnectManager(
                                         raced.deliver(blob)
                                     } else {
                                         link.deliver(blob)
-                                        scope.launch { handle(link, config.name, expectedPeer = null, initiateLink = false) }
+                                        scope.launch { handle(link, name, expectedPeer = null, initiateLink = false) }
                                     }
                                 }
                             }
@@ -318,14 +322,14 @@ class ConnectManager(
         private suspend fun connect(peerId: String, initiateLink: Boolean) {
             val endpoint = nearby[peerId]?.endpoint
             if (endpoint == null && peerId !in relayPeers) return
-            if (!connecting.add(peerId)) return
+            if (connecting.putIfAbsent(peerId, Unit) != null) return
             val link: ConnectLink
             if (endpoint != null) {
                 link =
                     try {
                         transport.dial(endpoint, CONNECT_TIMEOUT_MS)
                     } catch (e: IOException) {
-                        Timber.tag(TAG).d(e, "Connect to $peerId failed")
+                        Logger.d(e, tag = TAG) { "Connect to $peerId failed" }
                         if (initiateLink) _linkFailures.tryEmit(LinkFailure(displayName(peerId), reachable = false))
                         connecting.remove(peerId)
                         return
@@ -350,7 +354,7 @@ class ConnectManager(
         private fun displayName(peerId: String): String =
             nearby[peerId]?.name?.takeIf(String::isNotBlank)
                 ?: store.linkedDevices()[peerId]
-                ?: context.getString(R.string.connect_unknown_device, peerId.take(4))
+                ?: unknownDeviceName(peerId.take(4))
 
         private suspend fun handle(
             link: ConnectLink,
@@ -389,9 +393,9 @@ class ConnectManager(
                     }
                 }
             } catch (e: IOException) {
-                Timber.tag(TAG).d(e, "Connection closed")
-            } catch (e: java.security.GeneralSecurityException) {
-                Timber.tag(TAG).w(e, "Connect authentication failed")
+                Logger.d(e, tag = TAG) { "Connection closed" }
+            } catch (e: ConnectCryptoException) {
+                Logger.w(e, tag = TAG) { "Connect authentication failed" }
             } finally {
                 runCatching { link.close() }
             }
@@ -399,7 +403,7 @@ class ConnectManager(
 
         private fun markNeedsRelink(peerId: String) {
             if (peerId in store.linkedDevices()) {
-                needsRelink.add(peerId)
+                needsRelink[peerId] = Unit
                 publish()
             }
         }
@@ -452,14 +456,14 @@ class ConnectManager(
                     val keyUpdate = message.group_key_update
                     when {
                         ping != null -> {
-                            val received = SystemClock.elapsedRealtime()
+                            val received = elapsedRealtimeMillis()
                             session.send(
                                 Message(
                                     pong =
                                         Pong(
                                             client_time = ping.client_time,
                                             receive_time = received,
-                                            send_time = SystemClock.elapsedRealtime(),
+                                            send_time = elapsedRealtimeMillis(),
                                         ),
                                 ),
                             )
@@ -508,7 +512,7 @@ class ConnectManager(
                 return null
             }
             val rejected = Frame(link_result = LinkResult(accepted = false))
-            if ((linkCooldownUntil[peerId] ?: 0L) > System.currentTimeMillis()) {
+            if ((linkCooldownUntil[peerId] ?: 0L) > currentTimeMillis()) {
                 link.write(rejected)
                 return null
             }
@@ -538,7 +542,7 @@ class ConnectManager(
                     _linkPrompt.compareAndSet(prompt, null)
                 }
             if (!accepted) {
-                linkCooldownUntil[peerId] = System.currentTimeMillis() + LINK_COOLDOWN_MS
+                linkCooldownUntil[peerId] = currentTimeMillis() + LINK_COOLDOWN_MS
                 link.write(rejected)
                 return null
             }
@@ -607,11 +611,11 @@ class ConnectManager(
                         id = id,
                         name = nearby[id]?.name?.takeIf(String::isNotBlank) ?: name,
                         linked = true,
-                        online = sessions.containsKey(id),
+                        online = id in sessions,
                         needsRelink = id in needsRelink,
                     )
                 } +
-                (nearby.keys + relayPeers).filter { it !in linked }.distinct().map { id ->
+                (nearby.keys + relayPeers.keys).filter { it !in linked }.distinct().map { id ->
                     ConnectDevice(id, displayName(id), linked = false, online = true, needsRelink = false)
                 }
         }
@@ -624,7 +628,7 @@ class ConnectManager(
         ) {
             private val sendMutex = Mutex()
             private var counter = 0L
-            val clock = ServerClock(SystemClock::elapsedRealtime)
+            val clock = ServerClock(::elapsedRealtimeMillis)
 
             // The counter has to reach the peer in order, so sealing and writing are one step.
             suspend fun send(message: Message) =
@@ -656,7 +660,35 @@ class ConnectManager(
                 try {
                     decode(bytes)
                 } catch (e: IllegalArgumentException) {
-                    throw IOException(e)
+                    throw IOException(e.message, e)
                 }
         }
     }
+
+/** The few `ConcurrentHashMap` operations Connect needs. [keys] and [values] are copies. */
+private class LockedMap<K, V : Any> {
+    private val lock = SynchronizedObject()
+    private val map = HashMap<K, V>()
+
+    operator fun get(key: K): V? = synchronized(lock) { map[key] }
+
+    operator fun set(key: K, value: V) {
+        synchronized(lock) { map[key] = value }
+    }
+
+    operator fun contains(key: K): Boolean = synchronized(lock) { map.containsKey(key) }
+
+    fun put(key: K, value: V): V? = synchronized(lock) { map.put(key, value) }
+
+    fun putIfAbsent(key: K, value: V): V? = synchronized(lock) { map[key] ?: null.also { map[key] = value } }
+
+    fun remove(key: K): V? = synchronized(lock) { map.remove(key) }
+
+    fun remove(key: K, value: V): Boolean = synchronized(lock) { (map[key] === value).also { if (it) map.remove(key) } }
+
+    fun clear() = synchronized(lock) { map.clear() }
+
+    val keys: Set<K> get() = synchronized(lock) { map.keys.toSet() }
+
+    val values: List<V> get() = synchronized(lock) { map.values.toList() }
+}
