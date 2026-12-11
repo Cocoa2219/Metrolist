@@ -33,6 +33,7 @@ kotlin {
             api(project(":extraction"))
             api(libs.wire.runtime)
             implementation(libs.ktor.serialization.json)
+            implementation(libs.atomicfu)
         }
     }
 }
