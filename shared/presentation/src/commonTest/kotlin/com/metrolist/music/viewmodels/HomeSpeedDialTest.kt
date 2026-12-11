@@ -1,8 +1,8 @@
 package com.metrolist.music.viewmodels
 
 import com.metrolist.innertube.models.SongItem
-import org.junit.Assert.assertEquals
-import org.junit.Test
+import kotlin.test.assertEquals
+import kotlin.test.Test
 
 class HomeSpeedDialTest {
     @Test
