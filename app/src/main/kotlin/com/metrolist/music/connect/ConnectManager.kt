@@ -10,19 +10,17 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.SystemClock
-import com.google.protobuf.ByteString
-import com.google.protobuf.CodedInputStream
-import com.metrolist.music.connect.proto.ConnectProto.DeviceInfo
-import com.metrolist.music.connect.proto.ConnectProto.Frame
-import com.metrolist.music.connect.proto.ConnectProto.GroupKeyUpdate
-import com.metrolist.music.connect.proto.ConnectProto.Hello
-import com.metrolist.music.connect.proto.ConnectProto.LinkChallenge
-import com.metrolist.music.connect.proto.ConnectProto.LinkRequest
-import com.metrolist.music.connect.proto.ConnectProto.LinkResult
-import com.metrolist.music.connect.proto.ConnectProto.Message
-import com.metrolist.music.connect.proto.ConnectProto.Ping
-import com.metrolist.music.connect.proto.ConnectProto.Pong
-import com.metrolist.music.connect.proto.ConnectProto.Unlinked
+import com.metrolist.music.connect.proto.DeviceInfo
+import com.metrolist.music.connect.proto.Frame
+import com.metrolist.music.connect.proto.GroupKeyUpdate
+import com.metrolist.music.connect.proto.Hello
+import com.metrolist.music.connect.proto.LinkChallenge
+import com.metrolist.music.connect.proto.LinkRequest
+import com.metrolist.music.connect.proto.LinkResult
+import com.metrolist.music.connect.proto.Message
+import com.metrolist.music.connect.proto.Ping
+import com.metrolist.music.connect.proto.Pong
+import com.metrolist.music.connect.proto.Unlinked
 import com.metrolist.music.constants.ConnectDeviceNameKey
 import com.metrolist.music.R
 import com.metrolist.music.constants.ConnectEnabledKey
@@ -52,6 +50,9 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import com.squareup.wire.ProtoWriter
+import okio.Buffer
+import okio.ByteString.Companion.toByteString
 import timber.log.Timber
 import java.io.DataInputStream
 import java.io.EOFException
@@ -159,7 +160,7 @@ class ConnectManager(
         internal fun peerClock(peerId: String): ServerClock? = sessions[peerId]?.clock
 
         fun ping(peerId: String) {
-            send(peerId, Message.newBuilder().setPing(Ping.newBuilder().setClientTime(SystemClock.elapsedRealtime())).build())
+            send(peerId, Message(ping = Ping(client_time = SystemClock.elapsedRealtime())))
         }
 
         init {
@@ -207,16 +208,11 @@ class ConnectManager(
             scope.launch {
                 val newKey = ConnectCrypto.randomBytes(32)
                 sessions.remove(deviceId)?.run {
-                    runCatching { send(Message.newBuilder().setUnlinked(Unlinked.getDefaultInstance()).build()) }
+                    runCatching { send(Message(unlinked = Unlinked())) }
                     close()
                 }
                 val update =
-                    Message.newBuilder()
-                        .setGroupKeyUpdate(
-                            GroupKeyUpdate.newBuilder()
-                                .setGroupKey(ByteString.copyFrom(newKey))
-                                .setRemovedDeviceId(deviceId),
-                        ).build()
+                    Message(group_key_update = GroupKeyUpdate(group_key = newKey.toByteString(), removed_device_id = deviceId))
                 sessions.values.forEach { runCatching { it.send(update) } }
                 store.setGroupKey(newKey)
                 store.setLinkedDevices(store.linkedDevices() - deviceId)
@@ -454,19 +450,14 @@ class ConnectManager(
                     val groupKey = store.groupKey
                     val hint = groupKey?.let(ConnectCrypto::groupHint) ?: ByteArray(0)
                     output.writeFrame(
-                        Frame.newBuilder().setHello(
-                            Hello.newBuilder()
-                                .setDeviceId(store.deviceId)
-                                .setNonce(ByteString.copyFrom(nonce))
-                                .setGroupHint(ByteString.copyFrom(hint)),
-                        ).build(),
+                        Frame(hello = Hello(device_id = store.deviceId, nonce = nonce.toByteString(), group_hint = hint.toByteString())),
                     )
-                    val hello = input.readFrame().takeIf(Frame::hasHello)?.hello ?: return
-                    val peerId = hello.deviceId
+                    val hello = input.readFrame().hello ?: return
+                    val peerId = hello.device_id
                     if (peerId == store.deviceId || peerId.isEmpty() || (expectedPeer != null && peerId != expectedPeer)) return
                     val sameGroup =
                         groupKey != null && hint.isNotEmpty() &&
-                            ConnectCrypto.constantTimeEquals(hint, hello.groupHint.toByteArray())
+                            ConnectCrypto.constantTimeEquals(hint, hello.group_hint.toByteArray())
                     when {
                         sameGroup -> {
                             val key = ConnectCrypto.sessionKey(groupKey!!, nonce, hello.nonce.toByteArray())
@@ -512,17 +503,15 @@ class ConnectManager(
             val outbound = if (store.deviceId < peerId) 0 else 1
             // Both ends apply the same rule, so if both dialed they keep the same connection.
             val session = Session(link, output, key, outbound, preferred = weDialed == (store.deviceId < peerId))
-            session.send(Message.newBuilder().setDeviceInfo(DeviceInfo.newBuilder().setName(name)).build())
+            session.send(Message(device_info = DeviceInfo(name = name)))
             var inCounter = 0L
 
             fun readMessage(): Message {
-                val frame = input.readFrame()
-                if (!frame.hasSealed()) throw IOException("Expected sealed frame")
-                return Message.parseFrom(ConnectCrypto.openFrame(key, 1 - outbound, inCounter++, frame.sealed.toByteArray()))
+                val sealed = input.readFrame().sealed_ ?: throw IOException("Expected sealed frame")
+                return Message.ADAPTER.decode(ConnectCrypto.openFrame(key, 1 - outbound, inCounter++, sealed.toByteArray()))
             }
 
-            val first = readMessage()
-            if (!first.hasDeviceInfo()) return
+            val firstInfo = readMessage().device_info ?: return
             // Pings every PING_INTERVAL_MS keep this from firing unless the peer is really gone.
             link.readTimeoutMs = KEEPALIVE_TIMEOUT_MS
             val existing = sessions[peerId]
@@ -531,7 +520,7 @@ class ConnectManager(
             if (existing != null && existing.viaRelay == session.viaRelay && !session.preferred && existing.preferred) return
             sessions.put(peerId, session)?.close()
             needsRelink.remove(peerId)
-            store.setLinkedDevices(store.linkedDevices() + (peerId to first.deviceInfo.name))
+            store.setLinkedDevices(store.linkedDevices() + (peerId to firstInfo.name))
             publish()
             val pinger =
                 scope.launch {
@@ -544,32 +533,38 @@ class ConnectManager(
             try {
                 while (true) {
                     val message = readMessage()
+                    val ping = message.ping
+                    val pong = message.pong
+                    val deviceInfo = message.device_info
+                    val keyUpdate = message.group_key_update
                     when {
-                        message.hasPing() -> {
+                        ping != null -> {
                             val received = SystemClock.elapsedRealtime()
                             session.send(
-                                Message.newBuilder().setPong(
-                                    Pong.newBuilder()
-                                        .setClientTime(message.ping.clientTime)
-                                        .setReceiveTime(received)
-                                        .setSendTime(SystemClock.elapsedRealtime()),
-                                ).build(),
+                                Message(
+                                    pong =
+                                        Pong(
+                                            client_time = ping.client_time,
+                                            receive_time = received,
+                                            send_time = SystemClock.elapsedRealtime(),
+                                        ),
+                                ),
                             )
                             continue
                         }
-                        message.hasPong() -> {
-                            message.pong.run { session.clock.recordPong(clientTime, receiveTime, sendTime) }
+                        pong != null -> {
+                            session.clock.recordPong(pong.client_time, pong.receive_time, pong.send_time)
                             continue
                         }
-                        message.hasDeviceInfo() ->
-                            store.setLinkedDevices(store.linkedDevices() + (peerId to message.deviceInfo.name))
-                        message.hasGroupKeyUpdate() -> {
-                            val removed = message.groupKeyUpdate.removedDeviceId
-                            store.setGroupKey(message.groupKeyUpdate.groupKey.toByteArray())
+                        deviceInfo != null ->
+                            store.setLinkedDevices(store.linkedDevices() + (peerId to deviceInfo.name))
+                        keyUpdate != null -> {
+                            val removed = keyUpdate.removed_device_id
+                            store.setGroupKey(keyUpdate.group_key.toByteArray())
                             store.setLinkedDevices(store.linkedDevices() - removed)
                             sessions.remove(removed)?.close()
                         }
-                        message.hasUnlinked() -> {
+                        message.unlinked != null -> {
                             store.setGroupKey(null)
                             store.setLinkedDevices(emptyMap())
                             sessions.values.forEach(Session::close)
@@ -595,25 +590,24 @@ class ConnectManager(
             peerId: String,
             name: String,
         ): ByteArray? {
-            val frame = runCatching { input.readFrame() }.getOrNull()
-            if (frame == null || !frame.hasLinkRequest()) {
+            val request = runCatching { input.readFrame() }.getOrNull()?.link_request
+            if (request == null) {
                 markNeedsRelink(peerId)
                 return null
             }
-            val request = frame.linkRequest
-            val rejected = Frame.newBuilder().setLinkResult(LinkResult.newBuilder().setAccepted(false)).build()
+            val rejected = Frame(link_result = LinkResult(accepted = false))
             if ((linkCooldownUntil[peerId] ?: 0L) > System.currentTimeMillis()) {
                 output.writeFrame(rejected)
                 return null
             }
             val keyPair = ConnectCrypto.newKeyPair()
             val ownPublic = keyPair.public.encoded
-            val secret = ConnectCrypto.agree(keyPair, request.publicKey.toByteArray())
+            val secret = ConnectCrypto.agree(keyPair, request.public_key.toByteArray())
             val prompt =
                 LinkPrompt(
                     deviceId = peerId,
-                    deviceName = request.deviceName.ifBlank { peerId },
-                    code = ConnectCrypto.linkCode(secret, ownPublic, request.publicKey.toByteArray()),
+                    deviceName = request.device_name.ifBlank { peerId },
+                    code = ConnectCrypto.linkCode(secret, ownPublic, request.public_key.toByteArray()),
                     incoming = true,
                 )
             if (!_linkPrompt.compareAndSet(null, prompt)) {
@@ -624,9 +618,7 @@ class ConnectManager(
             val accepted =
                 try {
                     output.writeFrame(
-                        Frame.newBuilder().setLinkChallenge(
-                            LinkChallenge.newBuilder().setPublicKey(ByteString.copyFrom(ownPublic)).setDeviceName(name),
-                        ).build(),
+                        Frame(link_challenge = LinkChallenge(public_key = ownPublic.toByteString(), device_name = name)),
                     )
                     withTimeoutOrNull(LINK_TIMEOUT_MS.toLong()) { decision.await() } ?: false
                 } finally {
@@ -640,11 +632,13 @@ class ConnectManager(
             }
             val groupKey = store.groupKey ?: ConnectCrypto.randomBytes(32).also(store::setGroupKey)
             output.writeFrame(
-                Frame.newBuilder().setLinkResult(
-                    LinkResult.newBuilder()
-                        .setAccepted(true)
-                        .setSealedGroupKey(ByteString.copyFrom(ConnectCrypto.seal(ConnectCrypto.linkKey(secret), groupKey))),
-                ).build(),
+                Frame(
+                    link_result =
+                        LinkResult(
+                            accepted = true,
+                            sealed_group_key = ConnectCrypto.seal(ConnectCrypto.linkKey(secret), groupKey).toByteString(),
+                        ),
+                ),
             )
             return groupKey
         }
@@ -659,30 +653,27 @@ class ConnectManager(
             val keyPair = ConnectCrypto.newKeyPair()
             val ownPublic = keyPair.public.encoded
             output.writeFrame(
-                Frame.newBuilder().setLinkRequest(
-                    LinkRequest.newBuilder().setPublicKey(ByteString.copyFrom(ownPublic)).setDeviceName(name),
-                ).build(),
+                Frame(link_request = LinkRequest(public_key = ownPublic.toByteString(), device_name = name)),
             )
-            val reply = input.readFrame()
-            if (!reply.hasLinkChallenge()) {
+            val challenge = input.readFrame().link_challenge
+            if (challenge == null) {
                 _linkFailures.tryEmit(LinkFailure(displayName(peerId), reachable = true))
                 return null
             }
-            val challenge = reply.linkChallenge
-            val secret = ConnectCrypto.agree(keyPair, challenge.publicKey.toByteArray())
-            val peerName = challenge.deviceName.ifBlank { peerId }
+            val secret = ConnectCrypto.agree(keyPair, challenge.public_key.toByteArray())
+            val peerName = challenge.device_name.ifBlank { peerId }
             val prompt =
                 LinkPrompt(
                     deviceId = peerId,
                     deviceName = peerName,
-                    code = ConnectCrypto.linkCode(secret, ownPublic, challenge.publicKey.toByteArray()),
+                    code = ConnectCrypto.linkCode(secret, ownPublic, challenge.public_key.toByteArray()),
                     incoming = false,
                 )
             if (!_linkPrompt.compareAndSet(null, prompt)) return null
             val result =
                 try {
                     link.readTimeoutMs = LINK_TIMEOUT_MS + HANDSHAKE_TIMEOUT_MS
-                    input.readFrame().takeIf(Frame::hasLinkResult)?.linkResult
+                    input.readFrame().link_result
                 } finally {
                     _linkPrompt.compareAndSet(prompt, null)
                 }
@@ -690,7 +681,7 @@ class ConnectManager(
                 if (result != null) _linkFailures.tryEmit(LinkFailure(peerName, reachable = true))
                 return null
             }
-            val groupKey = ConnectCrypto.open(ConnectCrypto.linkKey(secret), result.sealedGroupKey.toByteArray())
+            val groupKey = ConnectCrypto.open(ConnectCrypto.linkKey(secret), result.sealed_group_key.toByteArray())
             // Joining a group replaces any previous one; devices from the old group will need relinking.
             sessions.values.forEach(Session::close)
             store.setGroupKey(groupKey)
@@ -728,8 +719,8 @@ class ConnectManager(
 
             fun send(message: Message) =
                 synchronized(output) {
-                    val sealed = ConnectCrypto.sealFrame(key, direction, counter++, message.toByteArray())
-                    output.writeFrame(Frame.newBuilder().setSealed(ByteString.copyFrom(sealed)).build())
+                    val sealed = ConnectCrypto.sealFrame(key, direction, counter++, message.encode())
+                    output.writeFrame(Frame(sealed_ = sealed.toByteString()))
                 }
 
             val viaRelay: Boolean get() = link.viaRelay
@@ -750,16 +741,24 @@ class ConnectManager(
             private const val KEEPALIVE_TIMEOUT_MS = 60_000
 
             private fun DataInputStream.readFrame(): Frame {
-                val first = read()
-                if (first == -1) throw EOFException()
-                val size = CodedInputStream.readRawVarint32(first, this)
+                var size = 0
+                var shift = 0
+                while (true) {
+                    val byte = read()
+                    if (byte == -1) throw EOFException()
+                    size = size or ((byte and 0x7F) shl shift)
+                    if (byte and 0x80 == 0) break
+                    shift += 7
+                    if (shift > 28) throw IOException("Malformed frame length")
+                }
                 if (size !in 0..MAX_FRAME_BYTES) throw IOException("Frame too large: $size")
-                return Frame.parseFrom(ByteArray(size).also(::readFully))
+                return Frame.ADAPTER.decode(ByteArray(size).also(::readFully))
             }
 
             private fun OutputStream.writeFrame(frame: Frame) =
                 synchronized(this) {
-                    frame.writeDelimitedTo(this)
+                    val body = frame.encode()
+                    Buffer().also { ProtoWriter(it).writeVarint32(body.size) }.write(body).writeTo(this)
                     flush()
                 }
         }

@@ -1,7 +1,5 @@
 package com.metrolist.music.listentogether
 
-import com.metrolist.music.listentogether.proto.Listentogether
-
 object MessageTypes {
     const val CREATE_ROOM = "create_room"
     const val JOIN_ROOM = "join_room"
@@ -55,41 +53,41 @@ object PlaybackActions {
     const val SET_VOLUME = "set_volume"
 }
 
-typealias TrackInfo = Listentogether.TrackInfo
-typealias UserInfo = Listentogether.UserInfo
-typealias RoomState = Listentogether.RoomState
-typealias CreateRoomPayload = Listentogether.CreateRoomPayload
-typealias JoinRoomPayload = Listentogether.JoinRoomPayload
-typealias ApproveJoinPayload = Listentogether.ApproveJoinPayload
-typealias RejectJoinPayload = Listentogether.RejectJoinPayload
-typealias PlaybackActionPayload = Listentogether.PlaybackActionPayload
-typealias PingPayload = Listentogether.PingPayload
-typealias BufferReadyPayload = Listentogether.BufferReadyPayload
-typealias KickUserPayload = Listentogether.KickUserPayload
-typealias TransferHostPayload = Listentogether.TransferHostPayload
-typealias SuggestTrackPayload = Listentogether.SuggestTrackPayload
-typealias ApproveSuggestionPayload = Listentogether.ApproveSuggestionPayload
-typealias RejectSuggestionPayload = Listentogether.RejectSuggestionPayload
-typealias RoomCreatedPayload = Listentogether.RoomCreatedPayload
-typealias JoinRequestPayload = Listentogether.JoinRequestPayload
-typealias JoinApprovedPayload = Listentogether.JoinApprovedPayload
-typealias JoinRejectedPayload = Listentogether.JoinRejectedPayload
-typealias UserJoinedPayload = Listentogether.UserJoinedPayload
-typealias UserLeftPayload = Listentogether.UserLeftPayload
-typealias BufferWaitPayload = Listentogether.BufferWaitPayload
-typealias BufferCompletePayload = Listentogether.BufferCompletePayload
-typealias ErrorPayload = Listentogether.ErrorPayload
-typealias HostChangedPayload = Listentogether.HostChangedPayload
-typealias KickedPayload = Listentogether.KickedPayload
-typealias SyncStatePayload = Listentogether.SyncStatePayload
-typealias PongPayload = Listentogether.PongPayload
-typealias ReconnectPayload = Listentogether.ReconnectPayload
-typealias ReconnectedPayload = Listentogether.ReconnectedPayload
-typealias UserReconnectedPayload = Listentogether.UserReconnectedPayload
-typealias UserDisconnectedPayload = Listentogether.UserDisconnectedPayload
-typealias SuggestionReceivedPayload = Listentogether.SuggestionReceivedPayload
-typealias SuggestionApprovedPayload = Listentogether.SuggestionApprovedPayload
-typealias SuggestionRejectedPayload = Listentogether.SuggestionRejectedPayload
+typealias TrackInfo = com.metrolist.music.listentogether.proto.TrackInfo
+typealias UserInfo = com.metrolist.music.listentogether.proto.UserInfo
+typealias RoomState = com.metrolist.music.listentogether.proto.RoomState
+typealias CreateRoomPayload = com.metrolist.music.listentogether.proto.CreateRoomPayload
+typealias JoinRoomPayload = com.metrolist.music.listentogether.proto.JoinRoomPayload
+typealias ApproveJoinPayload = com.metrolist.music.listentogether.proto.ApproveJoinPayload
+typealias RejectJoinPayload = com.metrolist.music.listentogether.proto.RejectJoinPayload
+typealias PlaybackActionPayload = com.metrolist.music.listentogether.proto.PlaybackActionPayload
+typealias PingPayload = com.metrolist.music.listentogether.proto.PingPayload
+typealias BufferReadyPayload = com.metrolist.music.listentogether.proto.BufferReadyPayload
+typealias KickUserPayload = com.metrolist.music.listentogether.proto.KickUserPayload
+typealias TransferHostPayload = com.metrolist.music.listentogether.proto.TransferHostPayload
+typealias SuggestTrackPayload = com.metrolist.music.listentogether.proto.SuggestTrackPayload
+typealias ApproveSuggestionPayload = com.metrolist.music.listentogether.proto.ApproveSuggestionPayload
+typealias RejectSuggestionPayload = com.metrolist.music.listentogether.proto.RejectSuggestionPayload
+typealias RoomCreatedPayload = com.metrolist.music.listentogether.proto.RoomCreatedPayload
+typealias JoinRequestPayload = com.metrolist.music.listentogether.proto.JoinRequestPayload
+typealias JoinApprovedPayload = com.metrolist.music.listentogether.proto.JoinApprovedPayload
+typealias JoinRejectedPayload = com.metrolist.music.listentogether.proto.JoinRejectedPayload
+typealias UserJoinedPayload = com.metrolist.music.listentogether.proto.UserJoinedPayload
+typealias UserLeftPayload = com.metrolist.music.listentogether.proto.UserLeftPayload
+typealias BufferWaitPayload = com.metrolist.music.listentogether.proto.BufferWaitPayload
+typealias BufferCompletePayload = com.metrolist.music.listentogether.proto.BufferCompletePayload
+typealias ErrorPayload = com.metrolist.music.listentogether.proto.ErrorPayload
+typealias HostChangedPayload = com.metrolist.music.listentogether.proto.HostChangedPayload
+typealias KickedPayload = com.metrolist.music.listentogether.proto.KickedPayload
+typealias SyncStatePayload = com.metrolist.music.listentogether.proto.SyncStatePayload
+typealias PongPayload = com.metrolist.music.listentogether.proto.PongPayload
+typealias ReconnectPayload = com.metrolist.music.listentogether.proto.ReconnectPayload
+typealias ReconnectedPayload = com.metrolist.music.listentogether.proto.ReconnectedPayload
+typealias UserReconnectedPayload = com.metrolist.music.listentogether.proto.UserReconnectedPayload
+typealias UserDisconnectedPayload = com.metrolist.music.listentogether.proto.UserDisconnectedPayload
+typealias SuggestionReceivedPayload = com.metrolist.music.listentogether.proto.SuggestionReceivedPayload
+typealias SuggestionApprovedPayload = com.metrolist.music.listentogether.proto.SuggestionApprovedPayload
+typealias SuggestionRejectedPayload = com.metrolist.music.listentogether.proto.SuggestionRejectedPayload
 
 fun TrackInfo(
     id: String,
@@ -100,30 +98,22 @@ fun TrackInfo(
     thumbnail: String? = null,
     suggestedBy: String? = null,
 ): TrackInfo =
-    TrackInfo
-        .newBuilder()
-        .setId(id)
-        .setTitle(title)
-        .setArtist(artist)
-        .setAlbum(album.orEmpty())
-        .setDuration(duration)
-        .setThumbnail(thumbnail.orEmpty())
-        .setSuggestedBy(suggestedBy.orEmpty())
-        .build()
+    TrackInfo(
+        id = id,
+        title = title,
+        artist = artist,
+        album = album.orEmpty(),
+        duration = duration,
+        thumbnail = thumbnail.orEmpty(),
+        suggested_by = suggestedBy.orEmpty(),
+    )
 
 fun UserInfo(
     userId: String,
     username: String,
     isHost: Boolean,
     isConnected: Boolean = true,
-): UserInfo =
-    UserInfo
-        .newBuilder()
-        .setUserId(userId)
-        .setUsername(username)
-        .setIsHost(isHost)
-        .setIsConnected(isConnected)
-        .build()
+): UserInfo = UserInfo(user_id = userId, username = username, is_host = isHost, is_connected = isConnected)
 
 fun RoomState(
     roomCode: String,
@@ -137,43 +127,33 @@ fun RoomState(
     queue: List<TrackInfo> = emptyList(),
     revision: Long = 0L,
 ): RoomState =
-    RoomState
-        .newBuilder()
-        .setRoomCode(roomCode)
-        .setHostId(hostId)
-        .addAllUsers(users)
-        .setIsPlaying(isPlaying)
-        .setPosition(position)
-        .setLastUpdate(lastUpdate)
-        .setVolume(volume)
-        .addAllQueue(queue)
-        .setRevision(revision)
-        .apply { currentTrack?.let(::setCurrentTrack) }
-        .build()
+    RoomState(
+        room_code = roomCode,
+        host_id = hostId,
+        users = users,
+        current_track = currentTrack,
+        is_playing = isPlaying,
+        position = position,
+        last_update = lastUpdate,
+        volume = volume,
+        queue = queue,
+        revision = revision,
+    )
 
-fun CreateRoomPayload(username: String): CreateRoomPayload = CreateRoomPayload.newBuilder().setUsername(username).build()
+fun CreateRoomPayload(username: String): CreateRoomPayload =
+    com.metrolist.music.listentogether.proto.CreateRoomPayload(username = username)
 
 fun JoinRoomPayload(
     roomCode: String,
     username: String,
-): JoinRoomPayload =
-    JoinRoomPayload
-        .newBuilder()
-        .setRoomCode(roomCode)
-        .setUsername(username)
-        .build()
+): JoinRoomPayload = JoinRoomPayload(room_code = roomCode, username = username)
 
-fun ApproveJoinPayload(userId: String): ApproveJoinPayload = ApproveJoinPayload.newBuilder().setUserId(userId).build()
+fun ApproveJoinPayload(userId: String): ApproveJoinPayload = ApproveJoinPayload(user_id = userId)
 
 fun RejectJoinPayload(
     userId: String,
     reason: String? = null,
-): RejectJoinPayload =
-    RejectJoinPayload
-        .newBuilder()
-        .setUserId(userId)
-        .setReason(reason.orEmpty())
-        .build()
+): RejectJoinPayload = RejectJoinPayload(user_id = userId, reason = reason.orEmpty())
 
 fun PlaybackActionPayload(
     action: String,
@@ -188,62 +168,44 @@ fun PlaybackActionPayload(
     revision: Long = 0L,
     capturedAtServerTime: Long? = null,
 ): PlaybackActionPayload =
-    PlaybackActionPayload
-        .newBuilder()
-        .setAction(action)
-        .setPosition(position ?: 0L)
-        .setInsertNext(insertNext ?: false)
-        .setVolume(volume ?: 1f)
-        .setServerTime(serverTime ?: 0L)
-        .setRevision(revision)
-        .setCapturedAtServerTime(capturedAtServerTime ?: 0L)
-        .apply {
-            trackId?.let(::setTrackId)
-            trackInfo?.let(::setTrackInfo)
-            queue?.let(::addAllQueue)
-            queueTitle?.let(::setQueueTitle)
-        }.build()
+    PlaybackActionPayload(
+        action = action,
+        track_id = trackId.orEmpty(),
+        position = position ?: 0L,
+        track_info = trackInfo,
+        insert_next = insertNext ?: false,
+        queue = queue.orEmpty(),
+        queue_title = queueTitle.orEmpty(),
+        volume = volume ?: 1f,
+        server_time = serverTime ?: 0L,
+        revision = revision,
+        captured_at_server_time = capturedAtServerTime ?: 0L,
+    )
 
 fun PingPayload(
     clientTime: Long,
     sequence: Long,
-): PingPayload =
-    PingPayload
-        .newBuilder()
-        .setClientTime(clientTime)
-        .setSequence(sequence)
-        .build()
+): PingPayload = PingPayload(client_time = clientTime, sequence = sequence)
 
-fun BufferReadyPayload(trackId: String): BufferReadyPayload = BufferReadyPayload.newBuilder().setTrackId(trackId).build()
+fun BufferReadyPayload(trackId: String): BufferReadyPayload = BufferReadyPayload(track_id = trackId)
 
 fun KickUserPayload(
     userId: String,
     reason: String? = null,
-): KickUserPayload =
-    KickUserPayload
-        .newBuilder()
-        .setUserId(userId)
-        .setReason(reason.orEmpty())
-        .build()
+): KickUserPayload = KickUserPayload(user_id = userId, reason = reason.orEmpty())
 
-fun TransferHostPayload(newHostId: String): TransferHostPayload = TransferHostPayload.newBuilder().setNewHostId(newHostId).build()
+fun TransferHostPayload(newHostId: String): TransferHostPayload = TransferHostPayload(new_host_id = newHostId)
 
-fun SuggestTrackPayload(trackInfo: TrackInfo): SuggestTrackPayload = SuggestTrackPayload.newBuilder().setTrackInfo(trackInfo).build()
+fun SuggestTrackPayload(trackInfo: TrackInfo): SuggestTrackPayload = SuggestTrackPayload(track_info = trackInfo)
 
-fun ApproveSuggestionPayload(suggestionId: String): ApproveSuggestionPayload =
-    ApproveSuggestionPayload.newBuilder().setSuggestionId(suggestionId).build()
+fun ApproveSuggestionPayload(suggestionId: String): ApproveSuggestionPayload = ApproveSuggestionPayload(suggestion_id = suggestionId)
 
 fun RejectSuggestionPayload(
     suggestionId: String,
     reason: String? = null,
-): RejectSuggestionPayload =
-    RejectSuggestionPayload
-        .newBuilder()
-        .setSuggestionId(suggestionId)
-        .setReason(reason.orEmpty())
-        .build()
+): RejectSuggestionPayload = RejectSuggestionPayload(suggestion_id = suggestionId, reason = reason.orEmpty())
 
-fun ReconnectPayload(sessionToken: String): ReconnectPayload = ReconnectPayload.newBuilder().setSessionToken(sessionToken).build()
+fun ReconnectPayload(sessionToken: String): ReconnectPayload = ReconnectPayload(session_token = sessionToken)
 
 fun SyncStatePayload(
     currentTrack: TrackInfo?,
@@ -254,35 +216,67 @@ fun SyncStatePayload(
     volume: Float? = null,
     revision: Long = 0L,
 ): SyncStatePayload =
-    SyncStatePayload
-        .newBuilder()
-        .setIsPlaying(isPlaying)
-        .setPosition(position)
-        .setLastUpdate(lastUpdate)
-        .setVolume(volume ?: 0f)
-        .setRevision(revision)
-        .apply {
-            currentTrack?.let(::setCurrentTrack)
-            queue?.let(::addAllQueue)
-        }.build()
+    SyncStatePayload(
+        current_track = currentTrack,
+        is_playing = isPlaying,
+        position = position,
+        last_update = lastUpdate,
+        queue = queue.orEmpty(),
+        volume = volume ?: 0f,
+        revision = revision,
+    )
 
-val RoomState.users: List<UserInfo> get() = usersList
-val RoomState.queue: List<TrackInfo> get() = queueList
-val RoomState.currentTrackOrNull: TrackInfo? get() = takeIf { hasCurrentTrack() }?.currentTrack
-val SyncStatePayload.currentTrackOrNull: TrackInfo? get() = takeIf { hasCurrentTrack() }?.currentTrack
-val SyncStatePayload.queue: List<TrackInfo>? get() = queueList
-val PlaybackActionPayload.trackIdOrNull: String? get() = trackId.takeIf(String::isNotEmpty)
+val TrackInfo.suggestedBy get() = suggested_by
+val UserInfo.userId get() = user_id
+val UserInfo.isHost get() = is_host
+val UserInfo.isConnected get() = is_connected
+val RoomState.roomCode get() = room_code
+val RoomState.hostId get() = host_id
+val RoomState.isPlaying get() = is_playing
+val RoomState.lastUpdate get() = last_update
+val PlaybackActionPayload.insertNext get() = insert_next
+val RoomCreatedPayload.roomCode get() = room_code
+val RoomCreatedPayload.userId get() = user_id
+val RoomCreatedPayload.sessionToken get() = session_token
+val JoinRequestPayload.userId get() = user_id
+val JoinApprovedPayload.roomCode get() = room_code
+val JoinApprovedPayload.userId get() = user_id
+val JoinApprovedPayload.sessionToken get() = session_token
+val UserJoinedPayload.userId get() = user_id
+val UserLeftPayload.userId get() = user_id
+val BufferWaitPayload.trackId get() = track_id
+val BufferWaitPayload.waitingFor get() = waiting_for
+val BufferCompletePayload.trackId get() = track_id
+val HostChangedPayload.newHostId get() = new_host_id
+val HostChangedPayload.newHostName get() = new_host_name
+val SyncStatePayload.isPlaying get() = is_playing
+val SyncStatePayload.lastUpdate get() = last_update
+val PongPayload.clientTime get() = client_time
+val PongPayload.serverReceiveTime get() = server_receive_time
+val PongPayload.serverSendTime get() = server_send_time
+val ReconnectedPayload.roomCode get() = room_code
+val ReconnectedPayload.userId get() = user_id
+val ReconnectedPayload.isHost get() = is_host
+val UserReconnectedPayload.userId get() = user_id
+val UserDisconnectedPayload.userId get() = user_id
+val SuggestionReceivedPayload.suggestionId get() = suggestion_id
+val SuggestionReceivedPayload.fromUsername get() = from_username
+val SuggestionReceivedPayload.trackInfo: TrackInfo get() = track_info ?: TrackInfo()
+val SuggestionApprovedPayload.suggestionId get() = suggestion_id
+val SuggestionApprovedPayload.trackInfo: TrackInfo get() = track_info ?: TrackInfo()
+val SuggestionRejectedPayload.suggestionId get() = suggestion_id
+val RoomState.currentTrackOrNull: TrackInfo? get() = current_track
+val SyncStatePayload.currentTrackOrNull: TrackInfo? get() = current_track
+val PlaybackActionPayload.trackIdOrNull: String? get() = track_id.takeIf(String::isNotEmpty)
 val PlaybackActionPayload.positionOrNull: Long?
     get() = position.takeIf { it != 0L || action in listOf(PlaybackActions.PLAY, PlaybackActions.PAUSE, PlaybackActions.SEEK) }
-val PlaybackActionPayload.trackInfoOrNull: TrackInfo? get() = takeIf { hasTrackInfo() }?.trackInfo
-val PlaybackActionPayload.queue: List<TrackInfo>? get() = queueList
-val PlaybackActionPayload.queueTitleOrNull: String? get() = queueTitle.takeIf(String::isNotEmpty)
+val PlaybackActionPayload.trackInfoOrNull: TrackInfo? get() = track_info
+val PlaybackActionPayload.queueTitleOrNull: String? get() = queue_title.takeIf(String::isNotEmpty)
 val PlaybackActionPayload.volumeOrNull: Float? get() = volume.takeIf { action == PlaybackActions.SET_VOLUME }
-val PlaybackActionPayload.serverTimeOrNull: Long? get() = serverTime.takeIf { it > 0L }
-val PlaybackActionPayload.capturedAtServerTimeOrNull: Long? get() = capturedAtServerTime.takeIf { it > 0L }
-val PlaybackActionPayload.insertNextOrNull: Boolean? get() = insertNext.takeIf { it }
+val PlaybackActionPayload.serverTimeOrNull: Long? get() = server_time.takeIf { it > 0L }
+val PlaybackActionPayload.capturedAtServerTimeOrNull: Long? get() = captured_at_server_time.takeIf { it > 0L }
+val PlaybackActionPayload.insertNextOrNull: Boolean? get() = insert_next.takeIf { it }
 val SuggestionRejectedPayload.reasonOrNull: String? get() = reason.takeIf(String::isNotEmpty)
-val BufferWaitPayload.waitingFor: List<String> get() = waitingForList
 
 fun UserInfo.copy(
     userId: String = this.userId,

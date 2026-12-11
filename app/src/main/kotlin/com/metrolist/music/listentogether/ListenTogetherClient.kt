@@ -23,7 +23,7 @@ import androidx.core.content.getSystemService
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
-import com.google.protobuf.MessageLite
+import com.squareup.wire.Message
 import com.metrolist.music.R
 import com.metrolist.music.constants.ListenTogetherAutoApprovalKey
 import com.metrolist.music.constants.ListenTogetherAutoApproveSuggestionsKey
@@ -1183,8 +1183,9 @@ class ListenTogetherClient(
                         wasHost = false
                         sessionStartTime = System.currentTimeMillis()
 
-                        _roomState.value = payload.state
-                        lastPlaybackRevision.set(payload.state.revision)
+                        val state = payload.state ?: RoomState()
+                        _roomState.value = state
+                        lastPlaybackRevision.set(state.revision)
 
                         // Save session to persistent storage
                         savePersistedSession()
@@ -1192,7 +1193,7 @@ class ListenTogetherClient(
 
                         acquireWakeLock() // Keep connection alive while in room
                         log(LogLevel.INFO, "Joined room", "Code: ${payload.roomCode}")
-                        emitEvent(ListenTogetherEvent.JoinApproved(payload.roomCode, payload.userId, payload.state))
+                        emitEvent(ListenTogetherEvent.JoinApproved(payload.roomCode, payload.userId, state))
                     }
 
                     MessageTypes.JOIN_REJECTED -> {
@@ -1521,8 +1522,9 @@ class ListenTogetherClient(
                         val payload = codec.decodePayload(msgType, payloadBytes) as? ReconnectedPayload ?: return
                         _userId.value = payload.userId
                         _role.value = if (payload.isHost) RoomRole.HOST else RoomRole.GUEST
-                        _roomState.value = payload.state
-                        lastPlaybackRevision.set(payload.state.revision)
+                        val state = payload.state ?: RoomState()
+                        _roomState.value = state
+                        lastPlaybackRevision.set(state.revision)
 
                         // Update persisted session info
                         wasHost = payload.isHost
@@ -1539,7 +1541,7 @@ class ListenTogetherClient(
                             "Successfully reconnected to room",
                             "Code: ${payload.roomCode}, isHost: ${payload.isHost}, attempt was $reconnectAttempts",
                         )
-                        emitEvent(ListenTogetherEvent.Reconnected(payload.roomCode, payload.userId, payload.state, payload.isHost))
+                        emitEvent(ListenTogetherEvent.Reconnected(payload.roomCode, payload.userId, state, payload.isHost))
                     }
 
                     MessageTypes.USER_RECONNECTED -> {
@@ -1581,7 +1583,7 @@ class ListenTogetherClient(
 
         private fun sendMessage(
             type: String,
-            payload: MessageLite?,
+            payload: Message<*, *>?,
         ) {
             try {
                 val data = codec.encode(type, payload)

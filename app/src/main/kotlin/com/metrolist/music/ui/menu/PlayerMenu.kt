@@ -86,6 +86,14 @@ import com.metrolist.music.constants.ListItemHeight
 import com.metrolist.music.constants.VarispeedKey
 import com.metrolist.music.listentogether.ConnectionState
 import com.metrolist.music.listentogether.ListenTogetherEvent
+import com.metrolist.music.listentogether.fromUsername
+import com.metrolist.music.listentogether.hostId
+import com.metrolist.music.listentogether.isConnected
+import com.metrolist.music.listentogether.isHost
+import com.metrolist.music.listentogether.roomCode
+import com.metrolist.music.listentogether.suggestionId
+import com.metrolist.music.listentogether.trackInfo
+import com.metrolist.music.listentogether.userId
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.playback.ExoDownloadService
 import com.metrolist.music.db.entities.Song
@@ -1504,7 +1512,7 @@ fun ListenTogetherDialog(
                 item { Spacer(modifier = Modifier.height(16.dp)) }
 
                 // Connected users - horizontal layout
-                val connectedUsers = room.usersList.filter { it.isConnected }
+                val connectedUsers = room.users.filter { it.isConnected }
 
                 item {
                     Column(

@@ -2,6 +2,12 @@ plugins {
     id("org.jetbrains.kotlin.multiplatform")
     id("com.android.kotlin.multiplatform.library")
     alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.wire)
+}
+
+wire {
+    sourcePath { srcDir("src/commonMain/proto") }
+    kotlin {}
 }
 
 kotlin {
@@ -25,6 +31,7 @@ kotlin {
         commonMain.dependencies {
             api(project(":shared:data"))
             api(project(":extraction"))
+            api(libs.wire.runtime)
             implementation(libs.ktor.serialization.json)
         }
     }

@@ -10,15 +10,15 @@ import android.os.SystemClock
 import androidx.datastore.preferences.core.edit
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
-import com.metrolist.music.connect.proto.ConnectProto.Command
-import com.metrolist.music.connect.proto.ConnectProto.Command.Action
-import com.metrolist.music.connect.proto.ConnectProto.DeviceState
-import com.metrolist.music.connect.proto.ConnectProto.GroupJoin
-import com.metrolist.music.connect.proto.ConnectProto.GroupLeave
-import com.metrolist.music.connect.proto.ConnectProto.GroupState
-import com.metrolist.music.connect.proto.ConnectProto.GroupSync
-import com.metrolist.music.connect.proto.ConnectProto.Message
-import com.metrolist.music.connect.proto.ConnectProto.Track
+import com.metrolist.music.connect.proto.Command
+import com.metrolist.music.connect.proto.Command.Action
+import com.metrolist.music.connect.proto.DeviceState
+import com.metrolist.music.connect.proto.GroupJoin
+import com.metrolist.music.connect.proto.GroupLeave
+import com.metrolist.music.connect.proto.GroupState
+import com.metrolist.music.connect.proto.GroupSync
+import com.metrolist.music.connect.proto.Message
+import com.metrolist.music.connect.proto.Track
 import com.metrolist.music.constants.ConnectSyncOffsetKey
 import com.metrolist.music.extensions.getCurrentQueueIndex
 import com.metrolist.music.extensions.getQueueWindows
@@ -29,6 +29,7 @@ import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.MusicService
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.utils.dataStore
+import com.squareup.wire.ProtoReader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -41,6 +42,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okio.Buffer
 import java.util.UUID
 import kotlin.math.abs
 
@@ -117,19 +119,19 @@ class ConnectPlayback(
             if (isLeader) sendGroupSync()
             if (events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED)) {
                 val playing = service?.player?.playWhenReady ?: return
-                forwardToLeader(command(if (playing) Action.PLAY else Action.PAUSE))
+                forwardToLeader(Command(action = if (playing) Action.PLAY else Action.PAUSE))
             }
         }
 
         fun onUserSeek() {
             val position = service?.player?.currentPosition ?: return
-            forwardToLeader(command(Action.SEEK).setPositionMs(position))
+            forwardToLeader(Command(action = Action.SEEK, position_ms = position))
         }
 
         fun onMediaItemTransition(reason: Int) {
             if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_SEEK && reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) return
             val player = service?.player ?: return
-            forwardToLeader(command(Action.PLAY_QUEUE).addAllTracks(playableQueue()).setPlay(player.playWhenReady))
+            forwardToLeader(Command(action = Action.PLAY_QUEUE, tracks = playableQueue(), play = player.playWhenReady))
         }
 
         // endregion
@@ -140,38 +142,38 @@ class ConnectPlayback(
             target: String,
             command: Command,
         ) {
-            if (target == ownId) main.launch { handleCommand(command) } else manager.send(target, message(command))
+            if (target == ownId) main.launch { handleCommand(command) } else manager.send(target, Message(command = command))
         }
 
-        fun play(target: String) = command(target, command(Action.PLAY).build())
+        fun play(target: String) = command(target, Command(action = Action.PLAY))
 
-        fun pause(target: String) = command(target, command(Action.PAUSE).build())
+        fun pause(target: String) = command(target, Command(action = Action.PAUSE))
 
-        fun next(target: String) = command(target, command(Action.NEXT).build())
+        fun next(target: String) = command(target, Command(action = Action.NEXT))
 
-        fun previous(target: String) = command(target, command(Action.PREVIOUS).build())
+        fun previous(target: String) = command(target, Command(action = Action.PREVIOUS))
 
-        fun seek(target: String, positionMs: Long) = command(target, command(Action.SEEK).setPositionMs(positionMs).build())
+        fun seek(target: String, positionMs: Long) = command(target, Command(action = Action.SEEK, position_ms = positionMs))
 
-        fun setVolume(target: String, volume: Float) = command(target, command(Action.SET_VOLUME).setVolume(volume).build())
+        fun setVolume(target: String, volume: Float) = command(target, Command(action = Action.SET_VOLUME, volume = volume))
 
-        fun skipTo(target: String, track: Track) = command(target, command(Action.SKIP_TO).addTracks(track).build())
+        fun skipTo(target: String, track: Track) = command(target, Command(action = Action.SKIP_TO, tracks = listOf(track)))
 
         fun setSyncOffset(target: String, offsetMs: Int) =
-            command(target, command(Action.SET_SYNC_OFFSET).setOffsetMs(offsetMs).build())
+            command(target, Command(action = Action.SET_SYNC_OFFSET, offset_ms = offsetMs))
 
         /** Makes [device] play in sync with [target]'s group (or start one with [target]). */
         fun syncWith(device: String, target: String) =
-            command(device, command(Action.JOIN_GROUP).setTargetDevice(target).build())
+            command(device, Command(action = Action.JOIN_GROUP, target_device = target))
 
-        fun leaveGroup(device: String) = command(device, command(Action.LEAVE_GROUP).build())
+        fun leaveGroup(device: String) = command(device, Command(action = Action.LEAVE_GROUP))
 
         /** Starts [to] on this device's queue and position; this device keeps playing. */
         fun copyTo(to: String) {
             val player = service?.player ?: return
             val queue = playableQueue()
             val position = if (queue.firstOrNull()?.id == player.currentMediaItem?.mediaId) player.currentPosition else 0L
-            manager.send(to, message(command(Action.PLAY_QUEUE).addAllTracks(queue).setPositionMs(position).setPlay(true).build()))
+            manager.send(to, Message(command = Command(action = Action.PLAY_QUEUE, tracks = queue, position_ms = position, play = true)))
         }
 
         fun moveTo(to: String) {
@@ -182,9 +184,9 @@ class ConnectPlayback(
         /** Takes over what [from] is playing and pauses it there. */
         fun moveHere(from: String) {
             val state = _remoteStates.value[from] ?: return
-            val queue = state.queueList.filter { it.isRemotePlayable() }
+            val queue = state.queue.filter { it.isRemotePlayable() }
             if (queue.isEmpty()) return
-            val position = if (queue.first().id == state.track.id) interpolatedPosition(state) else 0L
+            val position = if (queue.first().id == state.track?.id) interpolatedPosition(state) else 0L
             main.launch { playTracks(queue, position, play = true) }
             pause(from)
         }
@@ -230,23 +232,22 @@ class ConnectPlayback(
             message: Message,
         ) {
             main.launch {
-                when {
-                    message.hasState() -> _remoteStates.value += (peerId to message.state)
-                    message.hasCommand() -> handleCommand(message.command)
-                    message.hasGroupJoin() -> onGroupJoin(peerId)
-                    message.hasGroupLeave() -> onGroupLeave(peerId)
-                    message.hasGroupState() -> onGroupState(message.groupState)
-                    message.hasGroupSync() -> applyGroupSync(peerId, message.groupSync)
-                }
+                message.state?.let { _remoteStates.value += (peerId to it) }
+                message.command?.let(::handleCommand)
+                message.group_join?.let { onGroupJoin(peerId) }
+                message.group_leave?.let { onGroupLeave(peerId) }
+                message.group_state?.let(::onGroupState)
+                message.group_sync?.let { applyGroupSync(peerId, it) }
             }
         }
 
         // endregion
 
         private fun handleCommand(command: Command) {
+            if (command.hasUnknownAction()) return
             val group = _group.value
             if (group != null && !isLeader && command.action in GROUP_ACTIONS) {
-                manager.send(group.leaderId, message(command))
+                manager.send(group.leaderId, Message(command = command))
                 return
             }
             val service = service ?: return
@@ -254,25 +255,25 @@ class ConnectPlayback(
             when (command.action) {
                 Action.PLAY -> player.play()
                 Action.PAUSE -> player.pause()
-                Action.SEEK -> player.seekTo(command.positionMs)
+                Action.SEEK -> player.seekTo(command.position_ms)
                 Action.NEXT -> player.seekToNext()
                 Action.PREVIOUS -> player.seekToPrevious()
                 Action.SET_VOLUME -> service.playerVolume.value = command.volume.coerceIn(0f, 1f)
-                Action.PLAY_QUEUE -> playTracks(command.tracksList.filter { it.isRemotePlayable() }, command.positionMs, command.play)
+                Action.PLAY_QUEUE -> playTracks(command.tracks.filter { it.isRemotePlayable() }, command.position_ms, command.play)
                 Action.ADD_TO_QUEUE -> {
-                    val items = command.tracksList.filter { it.isRemotePlayable() }.map { it.toMediaItem() }
-                    if (command.playNext) service.playNext(items) else service.addToQueue(items)
+                    val items = command.tracks.filter { it.isRemotePlayable() }.map { it.toMediaItem() }
+                    if (command.play_next) service.playNext(items) else service.addToQueue(items)
                 }
                 Action.SKIP_TO -> {
-                    val id = command.tracksList.firstOrNull()?.id ?: return
+                    val id = command.tracks.firstOrNull()?.id ?: return
                     val index = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == id } ?: return
                     player.seekTo(index, 0L)
                 }
-                Action.JOIN_GROUP -> joinGroupWith(command.targetDevice)
+                Action.JOIN_GROUP -> joinGroupWith(command.target_device)
                 Action.LEAVE_GROUP -> leaveGroup()
                 Action.SET_SYNC_OFFSET ->
                     main.launch {
-                        context.dataStore.edit { it[ConnectSyncOffsetKey] = command.offsetMs.coerceIn(-MAX_OFFSET_MS, MAX_OFFSET_MS) }
+                        context.dataStore.edit { it[ConnectSyncOffsetKey] = command.offset_ms.coerceIn(-MAX_OFFSET_MS, MAX_OFFSET_MS) }
                     }
                 else -> Unit
             }
@@ -292,16 +293,16 @@ class ConnectPlayback(
         private fun joinGroupWith(target: String) {
             if (target.isEmpty() || target == ownId) return
             val targetState = _remoteStates.value[target]
-            val leader = targetState?.groupLeader?.takeIf { it.isNotEmpty() } ?: target
+            val leader = targetState?.group_leader?.takeIf { it.isNotEmpty() } ?: target
             val current = _group.value
-            if (current != null && current.id == targetState?.groupId) return
+            if (current != null && current.id == targetState?.group_id) return
             if (current != null) {
                 // Merging: a leader brings its whole group along.
                 if (isLeader) current.memberIds.filter { it != ownId }.forEach { syncWith(it, leader) }
-                else manager.send(current.leaderId, message { setGroupLeave(GroupLeave.getDefaultInstance()) })
+                else manager.send(current.leaderId, Message(group_leave = GroupLeave()))
                 clearGroup()
             }
-            manager.send(leader, message { setGroupJoin(GroupJoin.getDefaultInstance()) })
+            manager.send(leader, Message(group_join = GroupJoin()))
         }
 
         private fun onGroupJoin(from: String) {
@@ -324,11 +325,11 @@ class ConnectPlayback(
         }
 
         private fun onGroupState(state: GroupState) {
-            if (ownId !in state.memberIdsList || state.memberIdsCount < 2) {
-                if (_group.value?.id == state.groupId) clearGroup()
+            if (ownId !in state.member_ids || state.member_ids.size < 2) {
+                if (_group.value?.id == state.group_id) clearGroup()
                 return
             }
-            setGroup(ConnectGroup(state.groupId, state.leaderId, state.memberIdsList))
+            setGroup(ConnectGroup(state.group_id, state.leader_id, state.member_ids))
             if (isLeader) {
                 // Leadership was handed to us.
                 broadcastGroupState()
@@ -343,7 +344,7 @@ class ConnectPlayback(
                 val handover = groupStateMessage(ConnectGroup(group.id, rest.firstOrNull().orEmpty(), if (rest.size >= 2) rest else emptyList()))
                 rest.forEach { manager.send(it, handover) }
             } else {
-                manager.send(group.leaderId, message { setGroupLeave(GroupLeave.getDefaultInstance()) })
+                manager.send(group.leaderId, Message(group_leave = GroupLeave()))
             }
             clearGroup()
         }
@@ -382,27 +383,23 @@ class ConnectPlayback(
         }
 
         private fun groupStateMessage(group: ConnectGroup) =
-            message {
-                setGroupState(
-                    GroupState.newBuilder().setGroupId(group.id).setLeaderId(group.leaderId).addAllMemberIds(group.memberIds),
-                )
-            }
+            Message(group_state = GroupState(group_id = group.id, leader_id = group.leaderId, member_ids = group.memberIds))
 
         private fun sendGroupSync() {
             val group = _group.value?.takeIf { isLeader } ?: return
             val player = service?.player ?: return
             val sync =
-                message {
-                    setGroupSync(
-                        GroupSync.newBuilder()
-                            .setGroupId(group.id)
-                            .addAllQueue(playableQueue(SYNC_QUEUE_SIZE))
-                            .setPlaying(player.playWhenReady)
-                            .setPositionMs(player.currentPosition)
-                            .setLeaderTime(SystemClock.elapsedRealtime())
-                            .setSpeed(player.playbackParameters.speed),
-                    )
-                }
+                Message(
+                    group_sync =
+                        GroupSync(
+                            group_id = group.id,
+                            queue = playableQueue(SYNC_QUEUE_SIZE),
+                            playing = player.playWhenReady,
+                            position_ms = player.currentPosition,
+                            leader_time = SystemClock.elapsedRealtime(),
+                            speed = player.playbackParameters.speed,
+                        ),
+                )
             group.memberIds.filter { it != ownId }.forEach { manager.send(it, sync) }
         }
 
@@ -411,19 +408,19 @@ class ConnectPlayback(
             sync: GroupSync,
         ) {
             val group = _group.value ?: return
-            if (group.id != sync.groupId || group.leaderId != from) return
+            if (group.id != sync.group_id || group.leaderId != from) return
             val service = service ?: return
             val player = service.player
-            val first = sync.queueList.firstOrNull() ?: return
+            val first = sync.queue.firstOrNull() ?: return
             val leaderNow = manager.peerClock(from)?.now()
-            val elapsed = if (sync.playing && leaderNow != null) (leaderNow - sync.leaderTime).coerceAtLeast(0L) else 0L
+            val elapsed = if (sync.playing && leaderNow != null) (leaderNow - sync.leader_time).coerceAtLeast(0L) else 0L
             // Positive offset plays ahead, to make up for output latency such as Bluetooth.
-            val target = (sync.positionMs + (elapsed * sync.speed).toLong() + syncOffsetMs).coerceAtLeast(0L)
+            val target = (sync.position_ms + (elapsed * sync.speed).toLong() + syncOffsetMs).coerceAtLeast(0L)
             suppressForwardUntil = SystemClock.elapsedRealtime() + SUPPRESS_FORWARD_MS
 
             if (player.currentMediaItem?.mediaId != first.id) {
                 val index = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == first.id }
-                if (index != null) player.seekTo(index, target) else playTracks(sync.queueList, target, sync.playing)
+                if (index != null) player.seekTo(index, target) else playTracks(sync.queue, target, sync.playing)
                 setSpeed(sync.speed)
             } else if (sync.playing && player.playbackState == Player.STATE_READY && leaderNow != null) {
                 val drift = target - player.currentPosition
@@ -450,10 +447,10 @@ class ConnectPlayback(
             }
         }
 
-        private fun forwardToLeader(command: Command.Builder) {
+        private fun forwardToLeader(command: Command) {
             val group = _group.value ?: return
             if (isLeader || SystemClock.elapsedRealtime() < suppressForwardUntil) return
-            manager.send(group.leaderId, message(command.build()))
+            manager.send(group.leaderId, Message(command = command))
         }
 
         // endregion
@@ -472,17 +469,22 @@ class ConnectPlayback(
         private fun buildState(): Message? {
             val service = service ?: return null
             val player = service.player
-            val state =
-                DeviceState.newBuilder()
-                    .setPlaying(player.playWhenReady)
-                    .setPositionMs(player.currentPosition)
-                    .setCapturedAt(System.currentTimeMillis())
-                    .setVolume(service.playerVolume.value)
-                    .addAllQueue(queue(STATE_QUEUE_SIZE))
-                    .setSyncOffsetMs(syncOffsetMs)
-            player.currentMediaItem?.metadata?.let { state.setTrack(it.toTrack()) }
-            _group.value?.let { state.setGroupId(it.id).setGroupLeader(it.leaderId).addAllGroupMembers(it.memberIds) }
-            return message { setState(state) }
+            val group = _group.value
+            return Message(
+                state =
+                    DeviceState(
+                        track = player.currentMediaItem?.metadata?.toTrack(),
+                        playing = player.playWhenReady,
+                        position_ms = player.currentPosition,
+                        captured_at = System.currentTimeMillis(),
+                        volume = service.playerVolume.value,
+                        queue = queue(STATE_QUEUE_SIZE),
+                        group_id = group?.id.orEmpty(),
+                        group_leader = group?.leaderId.orEmpty(),
+                        group_members = group?.memberIds.orEmpty(),
+                        sync_offset_ms = syncOffsetMs,
+                    ),
+            )
         }
 
         private fun queue(limit: Int): List<Track> {
@@ -526,30 +528,36 @@ class ConnectPlayback(
 
             /** Position of [state] now, assuming both devices' wall clocks roughly agree. */
             fun interpolatedPosition(state: DeviceState): Long {
-                if (!state.playing) return state.positionMs
-                val elapsed = (System.currentTimeMillis() - state.capturedAt).coerceAtLeast(0L)
-                val duration = state.track.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE
-                return (state.positionMs + elapsed).coerceAtMost(duration)
+                if (!state.playing) return state.position_ms
+                val elapsed = (System.currentTimeMillis() - state.captured_at).coerceAtLeast(0L)
+                val duration = state.track?.duration_ms?.takeIf { it > 0 } ?: Long.MAX_VALUE
+                return (state.position_ms + elapsed).coerceAtMost(duration)
             }
 
             // Local files have no YouTube id, so other devices can't play them.
             private fun Track.isRemotePlayable() = YOUTUBE_ID.matches(id)
 
-            private fun command(action: Action) = Command.newBuilder().setAction(action)
-
-            private fun message(command: Command) = Message.newBuilder().setCommand(command).build()
-
-            private inline fun message(block: Message.Builder.() -> Unit) = Message.newBuilder().apply(block).build()
+            // Wire decodes an action this build does not know as PLAY and keeps the raw value as an unknown field.
+            private fun Command.hasUnknownAction(): Boolean {
+                var unknown = false
+                ProtoReader(Buffer().write(unknownFields)).run {
+                    forEachTag { tag ->
+                        if (tag == 1) unknown = true
+                        readUnknownField(tag)
+                    }
+                }
+                return unknown
+            }
 
             private fun MediaMetadata.toTrack() =
-                Track.newBuilder()
-                    .setId(id)
-                    .setTitle(title)
-                    .setArtist(artists.joinToString { it.name })
-                    .setAlbum(album?.title.orEmpty())
-                    .setDurationMs(duration * 1000L)
-                    .setThumbnail(thumbnailUrl.orEmpty())
-                    .build()
+                Track(
+                    id = id,
+                    title = title,
+                    artist = artists.joinToString { it.name },
+                    album = album?.title.orEmpty(),
+                    duration_ms = duration * 1000L,
+                    thumbnail = thumbnailUrl.orEmpty(),
+                )
 
             private fun Track.toMediaItem() = toMediaMetadata().toMediaItem()
 
@@ -558,7 +566,7 @@ class ConnectPlayback(
                     id = id,
                     title = title,
                     artists = listOf(MediaMetadata.Artist(id = null, name = artist)),
-                    duration = (durationMs / 1000).toInt(),
+                    duration = (duration_ms / 1000).toInt(),
                     thumbnailUrl = thumbnail.takeIf(String::isNotEmpty),
                     album = album.takeIf(String::isNotEmpty)?.let { MediaMetadata.Album(id = "", title = it) },
                 )

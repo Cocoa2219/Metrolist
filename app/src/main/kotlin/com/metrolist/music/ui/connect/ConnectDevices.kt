@@ -65,8 +65,8 @@ import com.metrolist.music.LocalConnectPlayback
 import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
 import com.metrolist.music.connect.ConnectPlayback
-import com.metrolist.music.connect.proto.ConnectProto.DeviceState
-import com.metrolist.music.connect.proto.ConnectProto.Track
+import com.metrolist.music.connect.proto.DeviceState
+import com.metrolist.music.connect.proto.Track
 import com.metrolist.music.constants.ConnectEnabledKey
 import com.metrolist.music.utils.makeTimeString
 import com.metrolist.music.utils.rememberPreference
@@ -112,7 +112,7 @@ fun ConnectDevicesSheet(
     // Every group any device reports, keyed by id. Our own view of our group wins.
     val groups = LinkedHashMap<String, List<String>>()
     ownGroup?.let { groups[it.id] = it.memberIds }
-    states.values.filter { it.groupId.isNotEmpty() }.forEach { groups.putIfAbsent(it.groupId, it.groupMembersList) }
+    states.values.filter { it.group_id.isNotEmpty() }.forEach { groups.putIfAbsent(it.group_id, it.group_members) }
     val grouped = groups.values.flatten().toSet()
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -127,7 +127,7 @@ fun ConnectDevicesSheet(
 
             groups.forEach { (id, members) ->
                 val leader = ownGroup?.takeIf { it.id == id }?.leaderId
-                    ?: states.values.firstOrNull { it.groupId == id }?.groupLeader
+                    ?: states.values.firstOrNull { it.group_id == id }?.group_leader
                     ?: members.first()
                 GroupCard(playback, members, leader, states, names)
             }
@@ -241,9 +241,9 @@ private fun RemoteDeviceCard(
     DeviceCard {
         DeviceName(name)
         NowPlayingRow(
-            title = state.track.title.takeIf { state.hasTrack() },
-            artist = state.track.artist,
-            thumbnail = state.track.thumbnail,
+            title = state.track?.title,
+            artist = state.track?.artist,
+            thumbnail = state.track?.thumbnail,
             playing = state.playing,
             onPlayPause = { if (state.playing) playback.pause(id) else playback.play(id) },
             onNext = { playback.next(id) },
@@ -254,7 +254,7 @@ private fun RemoteDeviceCard(
                     val items =
                         listOfNotNull(
                             stringResource(R.string.connect_open_remote) to onOpenRemote,
-                            (stringResource(R.string.connect_play_here) to { playback.moveHere(id) }).takeIf { state.hasTrack() },
+                            (stringResource(R.string.connect_play_here) to { playback.moveHere(id) }).takeIf { state.track != null },
                             stringResource(R.string.connect_move_to, name) to { playback.moveTo(id) },
                             stringResource(R.string.connect_copy_to, name) to { playback.copyTo(id) },
                             stringResource(R.string.connect_sync_with) to { playback.syncWith(playback.ownId, id) },
@@ -303,7 +303,7 @@ private fun GroupCard(
             )
         } else {
             NowPlayingRow(
-                title = leaderState?.track?.title?.takeIf { leaderState.hasTrack() },
+                title = leaderState?.track?.title,
                 artist = leaderState?.track?.artist,
                 thumbnail = leaderState?.track?.thumbnail,
                 playing = playing,
@@ -318,7 +318,7 @@ private fun GroupCard(
                     Text(stringResource(if (member == own) R.string.connect_leave_group else R.string.connect_remove_from_group))
                 }
             }
-            SyncOffsetSlider(states[member]?.syncOffsetMs ?: 0, ownDevice = member == own) {
+            SyncOffsetSlider(states[member]?.sync_offset_ms ?: 0, ownDevice = member == own) {
                 playback.setSyncOffset(member, it)
             }
         }
@@ -406,7 +406,8 @@ private fun RemotePlayerContent(
             now = System.currentTimeMillis()
         }
     }
-    val duration = state.track.durationMs.coerceAtLeast(1L)
+    val track = state.track
+    val duration = (track?.duration_ms ?: 0L).coerceAtLeast(1L)
     val position = remember(state, now) { ConnectPlayback.interpolatedPosition(state) }
     var dragging by remember { mutableStateOf<Float?>(null) }
 
@@ -417,7 +418,7 @@ private fun RemotePlayerContent(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         AsyncImage(
-            model = state.track.thumbnail.takeIf { state.hasTrack() },
+            model = track?.thumbnail,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
@@ -428,13 +429,13 @@ private fun RemotePlayerContent(
         )
         Spacer(Modifier.height(24.dp))
         Text(
-            if (state.hasTrack()) state.track.title else stringResource(R.string.connect_nothing_playing),
+            track?.title ?: stringResource(R.string.connect_nothing_playing),
             style = MaterialTheme.typography.headlineSmall,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (state.hasTrack()) {
-            Text(state.track.artist, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (track != null) {
+            Text(track.artist, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.height(16.dp))
         Slider(
@@ -444,12 +445,12 @@ private fun RemotePlayerContent(
                 dragging?.let { playback.seek(deviceId, (it * duration).toLong()) }
                 dragging = null
             },
-            enabled = state.hasTrack(),
+            enabled = track != null,
         )
         Row(Modifier.fillMaxWidth()) {
             Text(makeTimeString(dragging?.let { (it * duration).toLong() } ?: position), style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.weight(1f))
-            Text(makeTimeString(state.track.durationMs), style = MaterialTheme.typography.bodySmall)
+            Text(makeTimeString(track?.duration_ms ?: 0L), style = MaterialTheme.typography.bodySmall)
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             IconButton(onClick = { playback.previous(deviceId) }) {
@@ -468,17 +469,17 @@ private fun RemotePlayerContent(
         Spacer(Modifier.height(8.dp))
         VolumeSlider(state.volume) { playback.setVolume(deviceId, it) }
 
-        if (state.groupId.isNotEmpty()) {
+        if (state.group_id.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
             Text(
                 stringResource(R.string.connect_sync_offset_desc),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            SyncOffsetSlider(state.syncOffsetMs, ownDevice = false) { playback.setSyncOffset(deviceId, it) }
+            SyncOffsetSlider(state.sync_offset_ms, ownDevice = false) { playback.setSyncOffset(deviceId, it) }
         }
 
-        val upNext = state.queueList.drop(1)
+        val upNext = state.queue.drop(1)
         if (upNext.isNotEmpty()) {
             Spacer(Modifier.height(16.dp))
             Text(
