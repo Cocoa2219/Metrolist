@@ -25,7 +25,6 @@ import coil3.toBitmap
 import com.metrolist.music.MainActivity
 import com.metrolist.music.R
 import com.metrolist.music.db.DatabaseDao
-import com.metrolist.music.db.entities.RecognitionHistory
 import com.metrolist.music.widget.MusicRecognizerWidgetReceiver
 import com.metrolist.shazamkit.models.RecognitionResult
 import com.metrolist.shazamkit.models.RecognitionStatus
@@ -43,7 +42,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.io.File
 import java.io.FileOutputStream
-import java.time.LocalDateTime
 
 class RecognitionForegroundService : Service() {
     private val serviceScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
@@ -333,25 +331,7 @@ class RecognitionForegroundService : Service() {
 
         runCatching {
             GlobalContext.get().get<DatabaseDao>()
-                .insert(
-                    RecognitionHistory(
-                        trackId = result.trackId,
-                        title = result.title,
-                        artist = result.artist,
-                        album = result.album,
-                        coverArtUrl = result.coverArtUrl,
-                        coverArtHqUrl = result.coverArtHqUrl,
-                        genre = result.genre,
-                        releaseDate = result.releaseDate,
-                        label = result.label,
-                        shazamUrl = result.shazamUrl,
-                        appleMusicUrl = result.appleMusicUrl,
-                        spotifyUrl = result.spotifyUrl,
-                        isrc = result.isrc,
-                        youtubeVideoId = result.youtubeVideoId,
-                        recognizedAt = LocalDateTime.now(),
-                    ),
-                )
+                .insertRecognition(result)
             MusicRecognitionService.resultSavedExternally = true
         }.onFailure { Timber.e(it, "Failed to save recognition result") }
     }
