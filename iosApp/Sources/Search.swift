@@ -135,6 +135,14 @@ struct SearchView: View {
         scroller
             .rootTitle(Text("search"), titled: false)
             .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        app.open(Route.recognition)
+                    } label: {
+                        Image(systemName: "mic")
+                    }
+                    .accessibilityLabel(Text("recognize_music"))
+                }
                 AccountToolbarItem()
             }
     }

@@ -966,6 +966,8 @@ struct RouteView: View {
             LibraryListView(kind: kind)
         case .category(let id, let title):
             CategoryView(id: id, title: title)
+        case .recognition:
+            RecognitionView()
         }
     }
 }

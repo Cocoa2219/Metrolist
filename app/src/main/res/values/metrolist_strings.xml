@@ -1140,4 +1140,5 @@
     <string name="sample_data_desc">Shows a built-in catalogue and plays 30-second previews. Turn off to use YouTube Music.</string>
     <string name="login_prompt">Log in to see your library and recommendations.</string>
     <string name="logout_confirm_message">Your library and recommendations will no longer be shown on this device.</string>
+    <string name="recognition_microphone_denied">Allow microphone access in Settings to recognize music</string>
 </resources>

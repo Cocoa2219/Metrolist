@@ -116,6 +116,7 @@ enum Route: Hashable {
     case items(title: String, items: [Item], more: String? = nil)
     case library(LibraryKind)
     case category(id: String, title: String)
+    case recognition
 
     /// The page an item opens; nil for songs, which play instead.
     init?(_ item: Item) {
