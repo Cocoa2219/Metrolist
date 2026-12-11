@@ -912,6 +912,7 @@ private struct RootTitle: ViewModifier {
     let titled: Bool
 
     @Environment(\.tabBarPlacement) private var placement: TabBarPlacement?
+    @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
     @State private var scrolled: Bool = false
 
     func body(content: Content) -> some View {
@@ -951,6 +952,8 @@ private struct RootTitle: ViewModifier {
             .foregroundStyle(.primary)
             .lineLimit(1)
             .fixedSize()
+            // The bar insets its items less than the pages inset their content.
+            .padding(.leading, sizeClass == .regular ? 12 : 4)
             .opacity(scrolled ? 0 : 1)
             .animation(.easeOut(duration: 0.15), value: scrolled)
             .allowsHitTesting(false)
