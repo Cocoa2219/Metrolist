@@ -90,7 +90,6 @@ final class NowPlayingSession {
     private(set) var sleepDeadline: Date?
     private(set) var sleepMinutes: Int?
     private(set) var sleepsAtEndOfSong: Bool = false
-    @ObservationIgnored private var sleepTask: Task<Void, Never>?
 
     var route: NowPlayingRoute {
         let routes: [NowPlayingRoute] = NowPlayingSession.routes
@@ -111,44 +110,31 @@ final class NowPlayingSession {
         sleepDeadline != nil || sleepsAtEndOfSong
     }
 
-    func startSleepTimer(minutes: Int) {
-        cancelSleepTimer()
-        let seconds: Double = Double(minutes) * 60.0
-        sleepMinutes = minutes
-        sleepDeadline = Date().addingTimeInterval(seconds)
-        sleepTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(seconds))
-            if Task.isCancelled { return }
-            IosPlayer.shared.pause()
-            self?.clearSleepState()
+    /// Mirrors the shared sleep timer; returns only when cancelled.
+    func observeSleepTimer() async {
+        for await state in SleepTimerKt.sleepTimerState() {
+            let millis: Int64 = state.triggerTimeMillis
+            sleepDeadline = millis == -1 ? nil : Date(timeIntervalSince1970: Double(millis) / 1000.0)
+            sleepMinutes = state.minutes == 0 ? nil : Int(state.minutes)
+            sleepsAtEndOfSong = state.pauseWhenSongEnd
         }
+    }
+
+    func startSleepTimer(minutes: Int) {
+        let settings: AppSettings = AppSettings.shared
+        SleepTimerKt.startSleepTimer(
+            minutes: Int32(minutes),
+            stopAfterCurrentSong: settings.isOn(BoolSetting.sleepTimerStopAfterCurrentSong),
+            fadeOut: settings.isOn(BoolSetting.sleepTimerFadeOut)
+        )
     }
 
     func sleepAtEndOfSong() {
-        cancelSleepTimer()
-        sleepsAtEndOfSong = true
-        let startID: String? = IosPlayer.shared.state.value.current?.id
-        sleepTask = Task { [weak self] in
-            for await state in IosPlayer.shared.state {
-                if Task.isCancelled { return }
-                if state.current?.id != startID { break }
-            }
-            if Task.isCancelled { return }
-            IosPlayer.shared.pause()
-            self?.clearSleepState()
-        }
+        startSleepTimer(minutes: -1)
     }
 
     func cancelSleepTimer() {
-        sleepTask?.cancel()
-        sleepTask = nil
-        clearSleepState()
-    }
-
-    private func clearSleepState() {
-        sleepDeadline = nil
-        sleepMinutes = nil
-        sleepsAtEndOfSong = false
+        SleepTimerKt.clearSleepTimer()
     }
 }
 
@@ -1461,6 +1447,7 @@ struct NowPlayingSleepSheet: View {
 
     var body: some View {
         let session: NowPlayingSession = NowPlayingSession.shared
+        let settings: AppSettings = AppSettings.shared
         NavigationStack {
             List {
                 Section {
@@ -1478,6 +1465,14 @@ struct NowPlayingSleepSheet: View {
                     if let deadline: Date = session.sleepDeadline {
                         Text(deadline, style: .timer)
                             .monospacedDigit()
+                    }
+                }
+                Section {
+                    Toggle(isOn: settings.binding(BoolSetting.sleepTimerStopAfterCurrentSong)) {
+                        Text("sleep_timer_stop_after_current_song_title")
+                    }
+                    Toggle(isOn: settings.binding(BoolSetting.sleepTimerFadeOut)) {
+                        Text("sleep_timer_fade_out_title")
                     }
                 }
                 if session.isSleepTimerActive {

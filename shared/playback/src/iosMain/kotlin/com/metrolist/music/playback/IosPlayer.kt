@@ -24,6 +24,13 @@ import com.metrolist.music.constants.RememberShuffleAndRepeatKey
 import com.metrolist.music.constants.RepeatModeKey
 import com.metrolist.music.constants.ShuffleModeKey
 import com.metrolist.music.constants.SimilarContent
+import com.metrolist.music.constants.SleepTimerCustomDaysKey
+import com.metrolist.music.constants.SleepTimerDayTimesKey
+import com.metrolist.music.constants.SleepTimerDefaultKey
+import com.metrolist.music.constants.SleepTimerEnabledKey
+import com.metrolist.music.constants.SleepTimerEndTimeKey
+import com.metrolist.music.constants.SleepTimerRepeatKey
+import com.metrolist.music.constants.SleepTimerStartTimeKey
 import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.ioDispatcher
 import com.metrolist.music.core.nowLocalDateTime
@@ -67,6 +74,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.roundToInt
 import kotlin.time.TimeSource
 import platform.AVFAudio.AVAudioSession
 import platform.AVFAudio.AVAudioSessionCategoryPlayback
@@ -96,7 +104,13 @@ import platform.AVFoundation.volume
 import platform.CoreMedia.CMTime
 import platform.CoreMedia.CMTimeGetSeconds
 import platform.CoreMedia.CMTimeMakeWithSeconds
+import platform.Foundation.NSCalendar
+import platform.Foundation.NSCalendarUnitHour
+import platform.Foundation.NSCalendarUnitMinute
+import platform.Foundation.NSCalendarUnitSecond
+import platform.Foundation.NSCalendarUnitWeekday
 import platform.Foundation.NSData
+import platform.Foundation.NSDate
 import platform.Foundation.NSJSONSerialization
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSNumber
@@ -224,7 +238,24 @@ object IosPlayer {
 
     /** What audio normalization leaves of the current track's level; AVPlayer has no gain stage, so it is part of the volume. */
     private var normalization = 1f
-    private val outputVolume get() = volume.value * normalization
+
+    /** What the sleep timer's fade-out leaves of the level. */
+    private var sleepMultiplier = 1f
+    private val outputVolume get() = volume.value * normalization * sleepMultiplier
+
+    val sleepTimer =
+        SleepTimerCore(
+            scope = scope,
+            durationMs = { state.value.durationSeconds.takeIf { it > 0 }?.let { (it * 1000).toLong() } },
+            positionMs = { (state.value.positionSeconds * 1000).toLong() },
+            pause = { pause() },
+            onVolumeMultiplierChanged = { multiplier ->
+                sleepMultiplier = multiplier
+                // Not at once: a timer that runs out puts the level back up before it pauses, and that
+                // must only be heard by the next resume. By then the pause is fading the output out.
+                scope.launch { if (fadeJob?.isActive != true) player.volume = outputVolume }
+            },
+        )
     internal val isMuted = MutableStateFlow(false)
     internal var speed = 1f
         private set
@@ -586,6 +617,8 @@ object IosPlayer {
             PlayerState(shuffle = it.shuffle, repeatMode = it.repeatMode, autoplay = it.autoplay, favouriteIds = it.favouriteIds)
         }
         publishNowPlaying()
+        // The song an end-of-song timer waited for is gone.
+        sleepTimer.notifySongTransition()
     }
 
     private fun advance(userInitiated: Boolean) {
@@ -596,12 +629,15 @@ object IosPlayer {
             target = before.index + 1
         }
         when {
-            target == null -> pause()
+            target == null -> {
+                sleepTimer.notifySongTransition()
+                pause()
+            }
             // Repeat-one: the item is already loaded.
             target == before.index && player.currentItem != null -> {
                 playTime.finish(nowMs)
                 seek(0.0)
-                resume()
+                if (sleepTimer.pauseWhenSongEnd.value) sleepTimer.notifySongTransition() else resume()
                 mutableEvents.tryEmit(PlayerEvent.MediaItemTransition(before.current?.toMediaMetadata(), TransitionReason.REPEAT))
             }
             else -> load(target, if (userInitiated) TransitionReason.SEEK else TransitionReason.AUTO)
@@ -627,6 +663,14 @@ object IosPlayer {
         unload()
         // Kept until the item is in the player, so that a seek made while it loads moves the start.
         pendingStartSeconds = startSeconds
+        if (sleepTimer.pauseWhenSongEnd.value) {
+            // The timer ends with the song that was playing: the new track waits for the next resume.
+            mutate(reason) {
+                it.copy(index = index, isPlaying = false, positionSeconds = startSeconds, durationSeconds = track.durationSeconds, error = null)
+            }
+            sleepTimer.notifySongTransition()
+            return
+        }
         mutate(reason) {
             it.copy(index = index, isLoading = true, isPlaying = false, positionSeconds = startSeconds, durationSeconds = 0.0, error = null)
         }
@@ -739,6 +783,7 @@ object IosPlayer {
             new = change(old)
         } while (!mutableState.compareAndSet(old, new))
         if (old.playWhenReady != new.playWhenReady) mutableEvents.tryEmit(PlayerEvent.PlayWhenReadyChanged(new.playWhenReady))
+        if (new.playWhenReady && !old.playWhenReady) startAutomaticSleepTimer()
         if (old.playbackState != new.playbackState) mutableEvents.tryEmit(PlayerEvent.PlaybackStateChanged(new.playbackState))
         val queueChanged = old.queue != new.queue
         if (queueChanged) mutableEvents.tryEmit(PlayerEvent.TimelineChanged)
@@ -749,6 +794,32 @@ object IosPlayer {
         if (old.repeatMode != new.repeatMode) storeSetting(RepeatModeKey, new.repeatMode.persisted)
         if (old.shuffle != new.shuffle && setting(RememberShuffleAndRepeatKey, true)) storeSetting(ShuffleModeKey, new.shuffle)
         playTime.update(new.current?.id.takeUnless { SampleMode.isEnabled }, new.isPlaying, nowMs)
+    }
+
+    /** Starts the sleep timer when playback begins inside the hours the automatic timer is set for, as on Android. */
+    private fun startAutomaticSleepTimer() {
+        if (!setting(SleepTimerEnabledKey, false) || sleepTimer.isActive) return
+        val calendar = NSCalendar.currentCalendar
+        val now =
+            calendar.components(
+                NSCalendarUnitWeekday or NSCalendarUnitHour or NSCalendarUnitMinute or NSCalendarUnitSecond,
+                fromDate = NSDate(),
+            )
+        val minutes =
+            shouldAutoStartSleepTimer(
+                AutoSleepTimerSettings(
+                    repeat = setting(SleepTimerRepeatKey, "daily"),
+                    startTime = setting(SleepTimerStartTimeKey, "09:00"),
+                    endTime = setting(SleepTimerEndTimeKey, "23:00"),
+                    defaultMinutes = setting(SleepTimerDefaultKey, 30f).roundToInt(),
+                    customDays = setting(SleepTimerCustomDaysKey, "0,1,2,3,4"),
+                    dayTimes = setting(SleepTimerDayTimesKey, ""),
+                ),
+                nowNanoOfDay = ((now.hour * 60 + now.minute) * 60 + now.second) * 1_000_000_000L,
+                // NSCalendar counts from Sunday = 1, the timer from Monday = 0.
+                dayIndex = ((now.weekday + 5) % 7).toInt(),
+            ) ?: return
+        sleepTimer.start(minutes, stopAfterCurrentSong = false, fadeOut = false)
     }
 
     /** What Android does when the playback statistics of a track are ready. */

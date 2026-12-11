@@ -39,6 +39,9 @@ struct RootView: View {
         .task {
             await AppSettings.shared.observe()
         }
+        .task {
+            await NowPlayingSession.shared.observeSleepTimer()
+        }
         .onChange(of: AppSettings.shared.int(IntSetting.maxImageCacheSize), initial: true) { (_: Int, megabytes: Int) in
             // Artwork is loaded through the shared URL cache.
             URLCache.shared.diskCapacity = megabytes * 1024 * 1024

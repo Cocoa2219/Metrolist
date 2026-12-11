@@ -63,6 +63,8 @@ import com.metrolist.music.constants.ShowDownloadedPlaylistKey
 import com.metrolist.music.constants.ShowLikedPlaylistKey
 import com.metrolist.music.constants.ShowMonthlyListenersKey
 import com.metrolist.music.constants.SimilarContent
+import com.metrolist.music.constants.SleepTimerFadeOutKey
+import com.metrolist.music.constants.SleepTimerStopAfterCurrentSongKey
 import com.metrolist.music.constants.SwipeThumbnailKey
 import com.metrolist.music.constants.SwipeToRemoveSongKey
 import com.metrolist.music.constants.SwipeToSongKey
@@ -120,6 +122,8 @@ enum class BoolSetting(internal val key: Preferences.Key<Boolean>, internal val 
     LISTEN_TOGETHER_AUTO_APPROVE_JOINS(ListenTogetherAutoApprovalKey, false),
     LISTEN_TOGETHER_AUTO_APPROVE_SUGGESTIONS(ListenTogetherAutoApproveSuggestionsKey, false),
     LISTEN_TOGETHER_SYNC_VOLUME(ListenTogetherSyncVolumeKey, true),
+    SLEEP_TIMER_STOP_AFTER_CURRENT_SONG(SleepTimerStopAfterCurrentSongKey, false),
+    SLEEP_TIMER_FADE_OUT(SleepTimerFadeOutKey, false),
 }
 
 /**
