@@ -803,12 +803,16 @@ struct NowPlayingTitleMenu: View {
 
     var body: some View {
         if let track: PlayerTrack = player.current, track.albumId != nil || track.artistId != nil {
-            Menu {
-                destinations(track)
-            } label: {
-                labels
+            // The menu's label is an empty area over the text: a menu hides the label it opens from.
+            labels.overlay {
+                Menu {
+                    destinations(track)
+                } label: {
+                    Color.clear.contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: [track.title, track.artist].compactMap { $0 }.joined(separator: ", ")))
             }
-            .buttonStyle(.plain)
         } else {
             labels
         }
