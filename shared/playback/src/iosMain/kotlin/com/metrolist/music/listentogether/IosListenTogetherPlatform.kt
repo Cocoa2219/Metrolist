@@ -13,7 +13,6 @@ import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSOperationQueue
 import platform.UIKit.UIApplication
 import platform.UIKit.UIApplicationDidEnterBackgroundNotification
-import platform.UIKit.UIApplicationState
 import platform.UIKit.UIApplicationWillEnterForegroundNotification
 import platform.UIKit.UIBackgroundTaskInvalid
 import platform.UserNotifications.UNAuthorizationOptionAlert
@@ -23,7 +22,7 @@ import platform.UserNotifications.UNNotificationRequest
 import platform.UserNotifications.UNUserNotificationCenter
 
 /**
- * Local notifications, a background task and the app state for [ListenTogetherClient]. Create it on the main thread.
+ * Local notifications, a background task and the app state for [ListenTogetherClient].
  *
  * ponytail: the notifications carry no approve/reject actions and iOS has no toast, so [roomCreated]
  * and [suggestionSent] do nothing; add a notification category and a banner with the Listen Together screen.
@@ -32,12 +31,13 @@ class IosListenTogetherPlatform :
     ListenTogetherNotifier,
     BackgroundKeepAlive,
     AppLifecycle {
-    private val app = UIApplication.sharedApplication
+    // Not a field: this is created from the SwiftUI App's init, before UIApplication exists.
+    private val app get() = UIApplication.sharedApplication
     private val center get() = UNUserNotificationCenter.currentNotificationCenter()
     private val lock = SynchronizedObject()
     private var task = UIBackgroundTaskInvalid
 
-    override val isForeground = MutableStateFlow(app.applicationState != UIApplicationState.UIApplicationStateBackground)
+    override val isForeground = MutableStateFlow(true)
 
     init {
         val notifications = NSNotificationCenter.defaultCenter

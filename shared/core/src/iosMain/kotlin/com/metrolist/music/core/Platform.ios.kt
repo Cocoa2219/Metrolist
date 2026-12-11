@@ -32,7 +32,13 @@ fun appSupportDirectory(): String =
  * The app's string for [key], a name from the Android string resources, with [args] in place of
  * its `%@` and `%1$@` placeholders.
  */
-fun localizedString(key: String, vararg args: String): String =
-    args.foldIndexed(NSBundle.mainBundle.localizedStringForKey(key, value = null, table = null)) { index, text, arg ->
-        text.replace("%${index + 1}\$@", arg).replaceFirst("%@", arg)
+fun localizedString(key: String, vararg args: String): String {
+    var next = 0
+    // One pass, so a placeholder inside an argument stays as it is.
+    return placeholder.replace(NSBundle.mainBundle.localizedStringForKey(key, value = null, table = null)) { match ->
+        val index = match.groupValues[1].toIntOrNull()?.minus(1) ?: next++
+        args.getOrNull(index) ?: match.value
     }
+}
+
+private val placeholder = Regex("""%(?:(\d+)\$)?@""")

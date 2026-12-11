@@ -75,6 +75,7 @@ class IosAudioRecorder : AudioRecorder {
             val id = bytes.decodeToString(offset, offset + 4)
             val size = (0..3).fold(0) { acc, i -> acc or ((bytes[offset + 4 + i].toInt() and 0xFF) shl (8 * i)) }
             val start = offset + 8
+            if (size < 0) break
             if (id == "data") return bytes.copyOfRange(start, minOf(start + size, bytes.size).coerceAtLeast(start))
             offset = start + size + (size and 1)
         }

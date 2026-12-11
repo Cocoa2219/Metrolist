@@ -194,6 +194,8 @@ class NetworkLan :
                             nw_connection_state_failed, nw_connection_state_cancelled -> cont.resumeIfActive(false)
                         }
                     }
+                    // Also when the caller gives up, which the timeout below does not see.
+                    cont.invokeOnCancellation { nw_connection_cancel(connection) }
                     nw_connection_start(connection)
                 }
             }
