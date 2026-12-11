@@ -10,7 +10,6 @@ import UIKit
 enum NowPlayingMetrics {
     static let phoneMargin: CGFloat = Theme.Spacing.nowPlayingMargin
     static let padMargin: CGFloat = 50
-    static let padArtwork: CGFloat = 412
     /// The title / scrubber / transport / volume column of the wide layout, wider than the artwork.
     static let padColumn: CGFloat = 566
     /// With a pane open the column takes this share of the window, so the pane starts just right of centre.
@@ -517,7 +516,7 @@ struct NowPlayingPadLandscapeLayout: View {
 
     private var column: some View {
         VStack(spacing: 0) {
-            NowPlayingArtwork(namespace: nil, maxSide: NowPlayingMetrics.padArtwork)
+            NowPlayingArtwork(namespace: nil, maxSide: columnWidth)
                 .padding(.vertical, 16)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             NowPlayingTitleRow(dimsArtist: false, showsCircles: true, large: true)
