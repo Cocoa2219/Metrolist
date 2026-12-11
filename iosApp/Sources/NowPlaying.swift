@@ -804,6 +804,7 @@ struct NowPlayingTitleMenu: View {
     var body: some View {
         if let track: PlayerTrack = player.current, track.albumId != nil || track.artistId != nil {
             // The menu's label is an empty area over the text: a menu hides the label it opens from.
+            // Over the visible text only, so the menu opens beside the words and not mid-row.
             labels.overlay {
                 Menu {
                     destinations(track)
@@ -813,8 +814,10 @@ struct NowPlayingTitleMenu: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text(verbatim: [track.title, track.artist].compactMap { $0 }.joined(separator: ", ")))
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             labels
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -829,8 +832,6 @@ struct NowPlayingTitleMenu: View {
                 .foregroundStyle(Color.white.opacity(large ? 0.65 : (dimsArtist ? 0.5 : 1.0)))
                 .lineLimit(1)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(.rect)
     }
 
     private var titleFont: Font {
