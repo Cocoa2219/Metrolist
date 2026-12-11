@@ -1,13 +1,14 @@
 package com.metrolist.music.listentogether
 
 import com.metrolist.music.listentogether.proto.Envelope
+import co.touchlab.kermit.Logger
 import com.squareup.wire.Message
+import okio.Buffer
 import okio.ByteString.Companion.toByteString
-import timber.log.Timber
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.util.zip.GZIPInputStream
-import java.util.zip.GZIPOutputStream
+import okio.GzipSink
+import okio.GzipSource
+import okio.buffer
+import okio.use
 
 class MessageCodec(
     var compressionEnabled: Boolean = false,
@@ -69,17 +70,17 @@ class MessageCodec(
         }
     }
 
-    private fun compress(data: ByteArray): ByteArray =
-        ByteArrayOutputStream().use { output ->
-            GZIPOutputStream(output).use { it.write(data) }
-            output.toByteArray()
-        }
+    private fun compress(data: ByteArray): ByteArray {
+        val output = Buffer()
+        GzipSink(output).buffer().use { it.write(data) }
+        return output.readByteArray()
+    }
 
     private fun decompress(data: ByteArray): ByteArray? =
         try {
-            GZIPInputStream(ByteArrayInputStream(data)).use { it.readBytes() }
+            GzipSource(Buffer().write(data)).buffer().use { it.readByteArray() }
         } catch (error: Exception) {
-            Timber.e(error, "Failed to decompress Listen Together payload")
+            Logger.e(error) { "Failed to decompress Listen Together payload" }
             null
         }
 }

@@ -1,10 +1,11 @@
 package com.metrolist.music.listentogether
 
 import com.metrolist.music.listentogether.proto.Envelope
+import okio.ByteString.Companion.decodeHex
 import okio.ByteString.Companion.toByteString
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
-import org.junit.Test
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class MessageCodecTest {
     private val codec = MessageCodec(compressionEnabled = true)
@@ -54,5 +55,27 @@ class MessageCodecTest {
 
         assertEquals(pong, decoded)
         assertTrue(decoded.server_send_time >= decoded.server_receive_time)
+    }
+
+    @Test
+    fun `large payloads are gzipped and survive a round trip`() {
+        val track = TrackInfo(id = "track", title = "title", artist = "artist", duration = 1_000L)
+        val action = PlaybackActionPayload(action = PlaybackActions.SYNC_QUEUE, queue = List(50) { track })
+
+        val encoded = codec.encode(MessageTypes.PLAYBACK_ACTION, action)
+        val (_, payload) = codec.decode(encoded)
+
+        assertTrue(Envelope.ADAPTER.decode(encoded).compressed)
+        assertEquals(action, codec.decodePayload(MessageTypes.SYNC_PLAYBACK, payload))
+    }
+
+    @Test
+    fun `payload gzipped by another implementation is inflated`() {
+        val gzipped = "1f8b08000000000002ffcbc92c2e49cd5328c94f4f2dc9482d02004aff62ab0f000000".decodeHex()
+        val envelope = Envelope(type = MessageTypes.ERROR, payload = gzipped, compressed = true)
+
+        val (_, payload) = codec.decode(envelope.encode())
+
+        assertEquals("listen together", payload.decodeToString())
     }
 }
