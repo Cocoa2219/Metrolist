@@ -6,6 +6,7 @@
 package com.metrolist.music.utils
 
 import com.metrolist.lastfm.LastFM
+import com.metrolist.music.core.currentTimeMillis
 import com.metrolist.music.models.MediaMetadata
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -36,7 +37,7 @@ class ScrobbleManager(
 
     fun onSongStart(metadata: MediaMetadata?, duration: Long? = null) {
         if (metadata == null) return
-        songStartedAt = System.currentTimeMillis() / 1000
+        songStartedAt = currentTimeMillis() / 1000
         songStarted = true
         startScrobbleTimer(metadata, duration)
         if (useNowPlaying) {
@@ -70,7 +71,7 @@ class ScrobbleManager(
             scrobbleSong(metadata)
             return
         }
-        scrobbleTimerStartedAt = System.currentTimeMillis()
+        scrobbleTimerStartedAt = currentTimeMillis()
         scrobbleJob = scope.launch {
             delay(scrobbleRemainingMillis)
             scrobbleSong(metadata)
@@ -81,7 +82,7 @@ class ScrobbleManager(
     private fun pauseScrobbleTimer() {
         scrobbleJob?.cancel()
         if (scrobbleTimerStartedAt != 0L) {
-            val elapsed = System.currentTimeMillis() - scrobbleTimerStartedAt
+            val elapsed = currentTimeMillis() - scrobbleTimerStartedAt
             scrobbleRemainingMillis -= elapsed
             if (scrobbleRemainingMillis < 0) scrobbleRemainingMillis = 0
             scrobbleTimerStartedAt = 0L
@@ -92,7 +93,7 @@ class ScrobbleManager(
     private fun resumeScrobbleTimer(metadata: MediaMetadata) {
         if (scrobbleRemainingMillis <= 0) return
         scrobbleJob?.cancel()
-        scrobbleTimerStartedAt = System.currentTimeMillis()
+        scrobbleTimerStartedAt = currentTimeMillis()
         scrobbleJob = scope.launch {
             delay(scrobbleRemainingMillis)
             scrobbleSong(metadata)

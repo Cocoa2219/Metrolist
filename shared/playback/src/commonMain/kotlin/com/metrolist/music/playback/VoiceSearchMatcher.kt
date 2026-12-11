@@ -53,7 +53,7 @@ object VoiceSearchMatcher {
         val remaining = queryTokens.toMutableSet()
         song.artists.forEach { artist ->
             val artistTokens = tokenize(artist.name.lowercase())
-            remaining.removeIf { queryToken ->
+            remaining.removeAll { queryToken ->
                 if (queryToken.length < 4) artistTokens.contains(queryToken)
                 else artistTokens.any { artistToken -> jaroWinkler(queryToken, artistToken) >= 0.85 }
             }

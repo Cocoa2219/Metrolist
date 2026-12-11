@@ -1,8 +1,8 @@
 package com.metrolist.music.playback
 
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
-import org.junit.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.Test
 
 class DownloadContentLengthTest {
     @Test
@@ -33,5 +33,18 @@ class DownloadContentLengthTest {
         assertNull(downloadContentLength(206, "bytes 1-1/4096", "1"))
         assertNull(downloadContentLength(416, "bytes 0-0/4096", "0"))
         assertNull(downloadContentLength(200, null, "0"))
+    }
+
+    @Test
+    fun `downloadArtworkUrls keeps distinct song and album covers`() {
+        assertEquals(
+            listOf("song-cover", "album-cover"),
+            downloadArtworkUrls("song-cover", "album-cover"),
+        )
+        assertEquals(
+            listOf("song-cover"),
+            downloadArtworkUrls("song-cover", "song-cover"),
+        )
+        assertEquals(emptyList<String>(), downloadArtworkUrls("", null))
     }
 }
