@@ -33,6 +33,8 @@ struct AccountView: View {
             }
         }
         .tint(Theme.accent)
+        // The window override alone does not restyle a sheet that is already up.
+        .preferredColorScheme(darkTheme == "on" ? ColorScheme.dark : (darkTheme == "off" ? ColorScheme.light : nil))
         .sheet(isPresented: $showLogin) {
             LoginView { name in
                 app.account = name
