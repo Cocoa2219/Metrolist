@@ -309,7 +309,7 @@ class PlaylistSyncTest {
     }
 
     @Test
-    fun `confirmed occurrence claimed by setVideoId, not by songId`() {
+    fun `confirmed occurrence claimed by setVideoId not by songId`() {
         assertEquals(
             emptyList<PlaylistSongMap>(),
             preservedLocalSongs(

@@ -16,7 +16,7 @@ class SettingsSyncTest {
     }
 
     @Test
-    fun `system default follows the app language, then the system country`() {
+    fun `system default follows the app language then the system country`() {
         assertEquals(YouTubeLocale(gl = "TW", hl = "zh-TW"), youTubeLocale(SYSTEM_DEFAULT, SYSTEM_DEFAULT, taiwan, german))
         assertEquals(YouTubeLocale(gl = "DE", hl = "de"), youTubeLocale(null, null, LocaleInfo("de", "", "de"), german))
     }
