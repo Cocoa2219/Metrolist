@@ -42,5 +42,8 @@ kotlin {
             implementation(libs.ktor.client.core)
             implementation(libs.ktor.serialization.json)
         }
+        iosMain.dependencies {
+            implementation(libs.koin.core)
+        }
     }
 }

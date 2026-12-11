@@ -22,6 +22,14 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_metrolist._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Metrolist finds your other devices on this network so that they can control each other's playback.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Metrolist listens through the microphone to recognize the song that is playing around you.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

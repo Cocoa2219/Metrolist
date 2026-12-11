@@ -6,6 +6,7 @@ import UIKit
 struct MetrolistApp: App {
     init() {
         ConnectCryptoPrimitives.shared.bridge = CryptoKitConnectBridge()
+        DependenciesKt.doInitKoin()
     }
 
     var body: some Scene {
