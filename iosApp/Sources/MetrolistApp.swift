@@ -345,8 +345,9 @@ struct SidebarAccountRow: View {
                 Spacer(minLength: 0)
             }
             .font(Theme.Fonts.miniPlayerTitle)
-            .padding(.horizontal, 13)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 24)
+            .padding(.top, 10)
+            .padding(.bottom, 18)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
