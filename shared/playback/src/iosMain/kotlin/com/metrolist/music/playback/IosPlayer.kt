@@ -664,9 +664,17 @@ object IosPlayer {
         // Kept until the item is in the player, so that a seek made while it loads moves the start.
         pendingStartSeconds = startSeconds
         if (sleepTimer.pauseWhenSongEnd.value) {
-            // The timer ends with the song that was playing: the new track waits for the next resume.
+            // The timer ends with the song that was playing: the new track waits for the next resume,
+            // which only loads it when nothing is marked as loading (the left track may have been).
             mutate(reason) {
-                it.copy(index = index, isPlaying = false, positionSeconds = startSeconds, durationSeconds = track.durationSeconds, error = null)
+                it.copy(
+                    index = index,
+                    isLoading = false,
+                    isPlaying = false,
+                    positionSeconds = startSeconds,
+                    durationSeconds = track.durationSeconds,
+                    error = null,
+                )
             }
             sleepTimer.notifySongTransition()
             return
