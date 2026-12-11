@@ -10,44 +10,19 @@ import androidx.lifecycle.viewModelScope
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.LyricsEntity
 import com.metrolist.music.lyrics.LyricsHelper
-import com.metrolist.music.lyrics.LrcRedLyricsProvider
-import com.metrolist.music.lyrics.LyricsResult
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.utils.NetworkConnectivityObserver
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 
 class LyricsMenuViewModel(
-    private val lyricsHelper: LyricsHelper,
+    lyricsHelper: LyricsHelper,
     val database: MusicDatabase,
-    private val networkConnectivity: NetworkConnectivityObserver,
+    networkConnectivity: NetworkConnectivityObserver,
 ) : ViewModel() {
-    private var job: Job? = null
-    val results = MutableStateFlow(emptyList<LyricsResult>())
-    val isLoading = MutableStateFlow(false)
+    private val holder = LyricsMenuStateHolder(viewModelScope, lyricsHelper, database, networkConnectivity)
 
-    private val _isNetworkAvailable = MutableStateFlow(false)
-    val isNetworkAvailable: StateFlow<Boolean> = _isNetworkAvailable.asStateFlow()
-
-    init {
-        viewModelScope.launch {
-            networkConnectivity.networkStatus.collect { isConnected ->
-                _isNetworkAvailable.value = isConnected
-            }
-        }
-
-        _isNetworkAvailable.value = try {
-            networkConnectivity.isCurrentlyConnected()
-        } catch (e: Exception) {
-            true // Assume connected as fallback
-        }
-    }
+    val results = holder.results
+    val isLoading = holder.isLoading
+    val isNetworkAvailable = holder.isNetworkAvailable
 
     fun search(
         mediaId: String,
@@ -56,43 +31,12 @@ class LyricsMenuViewModel(
         duration: Int,
         album: String? = null,
         isrc: String? = null,
-    ) {
-        isLoading.value = true
-        results.value = emptyList()
-        job?.cancel()
-        job =
-            viewModelScope.launch(Dispatchers.IO) {
-                // An ISRC the user typed names the exact recording, so its lyrics come first.
-                if (isrc != null) {
-                    LrcRedLyricsProvider.getLyricsByIsrc(isrc).onSuccess { lyrics ->
-                        results.update { it + LyricsResult(LrcRedLyricsProvider.name, lyrics) }
-                    }
-                }
-                lyricsHelper.getAllLyrics(mediaId, title, artist, duration, album) { result ->
-                    results.update {
-                        it + result
-                    }
-                }
-                isLoading.value = false
-            }
-    }
+    ) = holder.search(mediaId, title, artist, duration, album, isrc)
 
-    fun cancelSearch() {
-        job?.cancel()
-        job = null
-    }
+    fun cancelSearch() = holder.cancelSearch()
 
     fun refetchLyrics(
         mediaMetadata: MediaMetadata,
         lyricsEntity: LyricsEntity?,
-    ) {
-        database.query {
-            lyricsEntity?.let { delete(it) }
-            val lyricsWithProvider =
-                runBlocking {
-                    lyricsHelper.getLyrics(mediaMetadata)
-                }
-            upsert(LyricsEntity(mediaMetadata.id, lyricsWithProvider.lyrics, lyricsWithProvider.provider))
-        }
-    }
+    ) = holder.refetchLyrics(mediaMetadata, lyricsEntity)
 }
