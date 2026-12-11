@@ -13,19 +13,7 @@ import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.safeDataStoreEdit
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import org.json.JSONArray
-import org.json.JSONObject
 import java.util.UUID
-
-data class MusicAlarmEntry(
-    val id: String,
-    val enabled: Boolean,
-    val hour: Int,
-    val minute: Int,
-    val playlistId: String,
-    val randomSong: Boolean,
-    val nextTriggerAt: Long = -1L
-)
 
 object MusicAlarmStore {
     private const val ALARM_PREFS = "alarm_store"
@@ -36,14 +24,14 @@ object MusicAlarmStore {
             .getString(ALARM_PREFS_ENTRIES, null)
             .orEmpty()
         if (protectedRaw.isNotBlank()) {
-            parse(protectedRaw)?.let { return it }
+            parseAlarms(protectedRaw)?.let { return it }
         }
 
         return runCatching {
             val prefs = context.dataStore.data.first()
             val raw = prefs[AlarmEntriesKey].orEmpty()
             if (raw.isNotBlank()) {
-                parse(raw)
+                parseAlarms(raw)
                     ?: migrateLegacy(
                         prefs[AlarmEnabledKey] ?: false,
                         prefs[AlarmHourKey] ?: 7,
@@ -73,7 +61,7 @@ object MusicAlarmStore {
     suspend fun save(context: Context, entries: List<MusicAlarmEntry>) {
         saveProtected(context, entries)
         context.safeDataStoreEdit { prefs ->
-            prefs[AlarmEntriesKey] = serialize(entries)
+            prefs[AlarmEntriesKey] = serializeAlarms(entries)
             prefs[AlarmNextTriggerAtKey] = entries.filter { it.enabled }.minOfOrNull { it.nextTriggerAt.takeIf { time -> time > 0L } ?: Long.MAX_VALUE }
                 ?.takeIf { it != Long.MAX_VALUE } ?: -1L
         }
@@ -119,48 +107,11 @@ object MusicAlarmStore {
         )
     }
 
-    private fun serialize(entries: List<MusicAlarmEntry>): String {
-        val array = JSONArray()
-        entries.forEach { entry ->
-            array.put(
-                JSONObject()
-                    .put("id", entry.id)
-                    .put("enabled", entry.enabled)
-                    .put("hour", entry.hour)
-                    .put("minute", entry.minute)
-                    .put("playlistId", entry.playlistId)
-                    .put("randomSong", entry.randomSong)
-                    .put("nextTriggerAt", entry.nextTriggerAt)
-            )
-        }
-        return array.toString()
-    }
-
-    private fun parse(raw: String): List<MusicAlarmEntry>? {
-        val array = runCatching { JSONArray(raw) }.getOrElse { return null }
-        return buildList {
-            for (index in 0 until array.length()) {
-                val item = array.optJSONObject(index) ?: continue
-                runCatching {
-                    MusicAlarmEntry(
-                        id = item.optString("id").ifBlank { UUID.randomUUID().toString() },
-                        enabled = item.optBoolean("enabled", true),
-                        hour = item.optInt("hour", 7).coerceIn(0, 23),
-                        minute = item.optInt("minute", 0).coerceIn(0, 59),
-                        playlistId = item.optString("playlistId"),
-                        randomSong = item.optBoolean("randomSong", false),
-                        nextTriggerAt = item.optLong("nextTriggerAt", -1L)
-                    )
-                }.getOrNull()?.let(::add)
-            }
-        }
-    }
-
     private fun saveProtected(context: Context, entries: List<MusicAlarmEntry>) {
         alarmPrefsContext(context)
             .getSharedPreferences(ALARM_PREFS, Context.MODE_PRIVATE)
             .edit()
-            .putString(ALARM_PREFS_ENTRIES, serialize(entries))
+            .putString(ALARM_PREFS_ENTRIES, serializeAlarms(entries))
             .apply()
     }
 

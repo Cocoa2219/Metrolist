@@ -25,6 +25,7 @@ kotlin {
         commonMain.dependencies {
             api(project(":shared:data"))
             api(project(":extraction"))
+            implementation(libs.ktor.serialization.json)
         }
     }
 }
