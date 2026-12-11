@@ -901,17 +901,48 @@ struct ArtistDetailPage: View {
             }
     }
 
+    /// The picture stays square on the leading side (artist pictures are often square, and a wide
+    /// crop would cut the face); a blurred copy fills the rest, with the name and buttons at the
+    /// bottom of it, leading aligned.
     private func wideHero(_ tint: DetailTint) -> some View {
-        HStack(spacing: 0) {
+        HStack(alignment: .bottom, spacing: 0) {
             DetailHeroImage(url: detail.thumbnail, height: DetailMetrics.heroHeight, horizontal: true)
                 .frame(width: DetailMetrics.heroHeight)
-            VStack(spacing: 20) {
-                nameBlock(tint)
-                buttons(tint)
+            VStack(alignment: .leading, spacing: 22) {
+                wideNameBlock(tint)
+                HStack(spacing: 14) {
+                    playButton(tint)
+                    sideButtons(tint)
+                }
             }
-            .padding(.horizontal, Theme.Spacing.padMargin)
-            .frame(maxWidth: .infinity)
+            .padding(.leading, 8)
+            .padding(.trailing, Theme.Spacing.padMargin)
+            .padding(.bottom, 28)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .background {
+            DetailHeroImage(url: detail.thumbnail, height: DetailMetrics.heroHeight, horizontal: false)
+                .blur(radius: 70)
+                .opacity(0.55)
+                .clipped()
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func wideNameBlock(_ tint: DetailTint) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: detail.title)
+                .font(.system(size: 56, weight: .bold))
+                .lineLimit(2)
+                .minimumScaleFactor(0.5)
+            if let subtitle: String = detail.subtitle {
+                Text(verbatim: subtitle)
+                    .font(Font.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .shadow(color: tint.background.opacity(0.7), radius: 8, x: 0, y: 0)
     }
 
     private func nameBlock(_ tint: DetailTint) -> some View {
@@ -942,6 +973,18 @@ struct ArtistDetailPage: View {
             DetailRoundButton(systemImage: liked ? "star.fill" : "star", label: likeLabel, tint: tint) {
                 player.toggleFavourite(detail.id)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func sideButtons(_ tint: DetailTint) -> some View {
+        let liked: Bool = player.isFavourite(detail.id)
+        let likeLabel: LocalizedStringKey = liked ? "action_remove_like" : "action_like"
+        DetailRoundButton(systemImage: "shuffle", label: "shuffle", tint: tint) {
+            ItemActions.play(detail.tracks, shuffled: true)
+        }
+        DetailRoundButton(systemImage: liked ? "star.fill" : "star", label: likeLabel, tint: tint) {
+            player.toggleFavourite(detail.id)
         }
     }
 
