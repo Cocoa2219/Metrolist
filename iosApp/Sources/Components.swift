@@ -1036,6 +1036,8 @@ private struct RootTitle: ViewModifier {
     @Environment(\.tabBarPlacement) private var placement: TabBarPlacement?
     @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
     @State private var scrolled: Bool = false
+    /// True while the sidebar lies over the page (Mid) instead of beside it, covering the title.
+    @State private var atEdge: Bool = false
 
     func body(content: Content) -> some View {
         // The system title is never shown: it sits a row below the bar when large and turns into a
@@ -1064,6 +1066,8 @@ private struct RootTitle: ViewModifier {
             )
     }
 
+    private var covered: Bool { atEdge && placement == TabBarPlacement.sidebar }
+
     private var showsTitle: Bool {
         placement != TabBarPlacement.topBar && (titled || placement != TabBarPlacement.sidebar)
     }
@@ -1076,8 +1080,19 @@ private struct RootTitle: ViewModifier {
             .fixedSize()
             // The bar insets its items less than the pages inset their content.
             .padding(.leading, sizeClass == .regular ? 12 : 4)
-            .opacity(scrolled ? 0 : 1)
+            .opacity(scrolled || covered ? 0 : 1)
             .animation(.easeOut(duration: 0.15), value: scrolled)
+            .onGeometryChange(
+                for: Bool.self,
+                of: { (geometry: GeometryProxy) -> Bool in
+                    // Beside the sidebar the title starts past it; under an overlaid one it starts
+                    // at the window's edge.
+                    geometry.frame(in: .global).minX < 200
+                },
+                action: { (now: Bool) in
+                    atEdge = now
+                }
+            )
             .allowsHitTesting(false)
             .accessibilityAddTraits(.isHeader)
     }
