@@ -626,7 +626,8 @@ class ListenTogetherClient(
             evaluateBackgroundDisconnectPolicy("connect")
             log(LogLevel.INFO, "Connecting to server", getServerUrl())
 
-            val url = getServerUrl()
+            // A custom server may be saved as http(s)://, which OkHttp took for a WebSocket; Ktor only upgrades ws(s)://.
+            val url = getServerUrl().let { if (it.startsWith("http", ignoreCase = true)) "ws" + it.substring(4) else it }
             val queue = Channel<ByteArray>(Channel.UNLIMITED)
             outbound = queue
             scope.launch {
