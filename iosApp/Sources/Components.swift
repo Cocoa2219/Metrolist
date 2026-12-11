@@ -625,14 +625,22 @@ struct ItemMenu: View {
                 Button {
                     app.open(Route.album(albumId))
                 } label: {
-                    Label("view_album", systemImage: "square.stack")
+                    Text("view_album")
+                    if let album: String = item.album {
+                        Text(verbatim: album)
+                    }
+                    Image(systemName: "square.stack")
                 }
             }
             if let artistId: String = item.artistId, item.kind != ItemKind.artist {
                 Button {
                     app.open(Route.artist(artistId))
                 } label: {
-                    Label("view_artist", systemImage: "music.microphone")
+                    Text("view_artist")
+                    if let artist: String = item.artist {
+                        Text(verbatim: artist)
+                    }
+                    Image(systemName: "music.microphone")
                 }
             }
         }
