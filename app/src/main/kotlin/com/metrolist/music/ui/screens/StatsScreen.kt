@@ -93,6 +93,7 @@ import com.metrolist.music.utils.joinByBullet
 import com.metrolist.music.utils.makeTimeString
 import com.metrolist.music.utils.rememberPreference
 import com.metrolist.music.viewmodels.StatsViewModel
+import kotlinx.coroutines.flow.update
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -102,19 +103,21 @@ fun StatsScreen(
     navController: NavController,
     viewModel: StatsViewModel = koinViewModel(),
 ) {
-    val sArtists = viewModel.selectedArtists // SnapshotStateList<Artist>
+    val sArtists by viewModel.selectedArtists.collectAsStateWithLifecycle()
 
 // Helper actions:
     val toggleArtistSelection: (Artist) -> Unit = { artist ->
-        if (sArtists.any { it.id == artist.id }) {
-            sArtists.removeAll { it.id == artist.id }
-        } else {
-            sArtists.add(artist)
+        viewModel.selectedArtists.update { selected ->
+            if (selected.any { it.id == artist.id }) {
+                selected.filterNot { it.id == artist.id }
+            } else {
+                selected + artist
+            }
         }
     }
 
     val clearArtistSelection: () -> Unit = {
-        sArtists.clear()
+        viewModel.selectedArtists.value = emptyList()
     }
     val menuState = LocalMenuState.current
     val haptic = LocalHapticFeedback.current

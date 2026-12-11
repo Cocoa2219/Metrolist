@@ -13,6 +13,9 @@ expect fun LocalDateTime.toEpochMillisUtc(): Long
 
 expect fun localDateTimeOfEpochMillisUtc(millis: Long): LocalDateTime
 
+/** The wall-clock date and time the device's time zone shows at this instant. */
+expect fun localDateTimeOfEpochMillis(millis: Long): LocalDateTime
+
 /** The calendar year and month (1-12). */
 expect val LocalDateTime.yearValue: Int
 expect val LocalDateTime.monthNumber: Int

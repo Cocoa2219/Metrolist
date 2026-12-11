@@ -33,6 +33,11 @@ actual fun LocalDateTime.toEpochMillisUtc(): Long = epochMillisUtc
 
 actual fun localDateTimeOfEpochMillisUtc(millis: Long): LocalDateTime = LocalDateTime(millis)
 
+actual fun localDateTimeOfEpochMillis(millis: Long): LocalDateTime {
+    val offsetSeconds = NSTimeZone.localTimeZone.secondsFromGMTForDate(NSDate.dateWithTimeIntervalSince1970(millis / 1000.0))
+    return LocalDateTime(millis + offsetSeconds * 1000)
+}
+
 private fun LocalDateTime.component(unit: ULong): Int {
     val calendar = NSCalendar(calendarIdentifier = NSCalendarIdentifierGregorian)
     calendar.timeZone = NSTimeZone.timeZoneForSecondsFromGMT(0)
