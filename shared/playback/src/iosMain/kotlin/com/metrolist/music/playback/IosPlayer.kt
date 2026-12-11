@@ -88,6 +88,9 @@ import platform.darwin.dispatch_get_main_queue
  * ponytail: with [SampleMode] on every track is its 30-second Deezer preview, so no track plays longer
  * than that whatever the catalogue duration says; full-length audio needs live mode.
  */
+private const val FADE_STEPS = 10
+private const val FADE_STEP_MILLIS = 25L
+
 object IosPlayer {
     private const val TAG = "IosPlayer"
 
@@ -247,9 +250,29 @@ object IosPlayer {
             if (!state.value.isLoading) load(state.value.index, startSeconds = pendingStartSeconds)
             return
         }
+        fadeJob?.cancel()
+        // Mid fade-out the player is still running: fade back up from where it is.
+        if (player.rate == 0f) player.volume = 0f
         startPlayer()
+        fade(to = 1f)
         mutate { it.copy(isPlaying = true) }
         publishNowPlaying()
+    }
+
+    private var fadeJob: Job? = null
+
+    /** Ramps the output to [to] (a share of the user's volume) in a quarter of a second, then runs [then]. */
+    private fun fade(to: Float, then: () -> Unit = {}) {
+        fadeJob?.cancel()
+        fadeJob = scope.launch {
+            val from = player.volume
+            val goal = volume.value * to
+            for (step in 1..FADE_STEPS) {
+                player.volume = from + (goal - from) * step / FADE_STEPS
+                delay(FADE_STEP_MILLIS)
+            }
+            then()
+        }
     }
 
     private fun startPlayer() {
@@ -259,9 +282,13 @@ object IosPlayer {
     }
 
     fun pause() {
-        player.pause()
         mutate { it.copy(isPlaying = false) }
         publishNowPlaying()
+        fade(to = 0f) {
+            // A skip during the fade has started the next track: leave it playing.
+            if (!state.value.isPlaying) player.pause()
+            player.volume = volume.value
+        }
     }
 
     fun next() = advance(userInitiated = true)
