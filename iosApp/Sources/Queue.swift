@@ -60,16 +60,13 @@ struct QueueView: View {
             .scrollContentBackground(.hidden)
             .scrollIndicators(.hidden)
             .environment(\.defaultMinListRowHeight, 1)
+            // A short fixed fade: a share of the height hid a whole row on a tall list.
             .mask {
-                LinearGradient(
-                    stops: [
-                        Gradient.Stop(color: Color.black, location: 0),
-                        Gradient.Stop(color: Color.black, location: 0.86),
-                        Gradient.Stop(color: Color.clear, location: 1)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
+                VStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(colors: [Color.black, Color.clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 24)
+                }
             }
             .task {
                 // The list opens on "Next up"; history is above it.
