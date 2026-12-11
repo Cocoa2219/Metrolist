@@ -863,19 +863,49 @@ struct AccountToolbarItem: ToolbarContent {
     }
 }
 
+/// Phone only: on iPad the Account row at the foot of the sidebar is the entry, and this draws nothing.
 struct AccountButton: View {
     var size: CGFloat = Theme.Size.avatar
 
     @Environment(AppModel.self) private var app: AppModel
 
     var body: some View {
-        Button {
-            app.showAccount = true
-        } label: {
-            AccountAvatar(size: size)
+        if !app.padLayout {
+            Button {
+                app.showAccount = true
+            } label: {
+                AccountAvatar(size: size)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("account"))
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text("account"))
+    }
+}
+
+// MARK: - Root screen titles
+
+extension View {
+    /// The title rule of a tab's root screen: a large title, except under the iPad top tab bar,
+    /// where the page has no title and its content starts right below the bar.
+    func rootTitleDisplayMode(titled: Bool = true) -> some View {
+        modifier(RootTitleDisplayMode(titled: titled))
+    }
+}
+
+private struct RootTitleDisplayMode: ViewModifier {
+    /// False for a screen whose content is its own header (Search): no title beside a sidebar either.
+    let titled: Bool
+
+    @Environment(\.tabBarPlacement) private var placement: TabBarPlacement?
+
+    func body(content: Content) -> some View {
+        // Under the top tab bar the selected tab is the title, as in Apple Music.
+        let bare: Bool = placement == TabBarPlacement.topBar || (!titled && placement == TabBarPlacement.sidebar)
+        return content
+            .navigationBarTitleDisplayMode(
+                bare ? NavigationBarItem.TitleDisplayMode.inline : NavigationBarItem.TitleDisplayMode.large
+            )
+            .toolbar(removing: bare ? ToolbarDefaultItemKind.title : nil)
     }
 }
 
@@ -921,6 +951,7 @@ struct PlaylistPickerView: View {
     let item: Item
 
     @Environment(\.dismiss) private var dismiss: DismissAction
+    @Environment(AppModel.self) private var app: AppModel
     @State private var showCreate: Bool = false
     @State private var newName: String = ""
     @State private var reload: Int = 0
@@ -985,6 +1016,7 @@ struct PlaylistPickerView: View {
         newName = ""
         Task {
             if let created: Item = try? await BrowseKt.createPlaylist(name: name) {
+                await app.reloadPlaylists()
                 add(to: created.id)
             } else {
                 reload += 1

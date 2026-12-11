@@ -1,7 +1,7 @@
 import Shared
 import SwiftUI
 
-/// The Home tab: a title row with the account button, then the home shelves.
+/// The Home tab: the home shelves under the system title.
 struct HomeView: View {
     @State private var shelves: [Shelf]?
     @State private var failure: String?
@@ -9,11 +9,9 @@ struct HomeView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                HomeTitleRow(leading: metrics.titleMargin, trailing: metrics.titleTrailing)
-                content
-            }
-            .padding(.bottom, Theme.Spacing.section)
+            content
+                .padding(.top, HomeMetrics.titleToContent)
+                .padding(.bottom, Theme.Spacing.section)
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .refreshable {
@@ -25,8 +23,10 @@ struct HomeView: View {
             }
         }
         .navigationTitle("home")
-        // The title is drawn in the content so that the avatar shares its line.
-        .toolbar(.hidden, for: .navigationBar)
+        .rootTitleDisplayMode()
+        .toolbar {
+            AccountToolbarItem()
+        }
     }
 
     @ViewBuilder
@@ -45,7 +45,6 @@ struct HomeView: View {
                         HomeShelfSection(shelf: shelf, metrics: metrics)
                     }
                 }
-                .padding(.top, metrics.titleToContent)
             }
         } else if let failure {
             HomeStatusView(
@@ -56,7 +55,6 @@ struct HomeView: View {
             )
         } else {
             HomeSkeleton(metrics: metrics)
-                .padding(.top, metrics.titleToContent)
         }
     }
 
@@ -90,37 +88,11 @@ struct HomeMetrics {
     let regular: Bool
 
     static let rankWidth: CGFloat = 24
+    static let titleToContent: CGFloat = 9
 
-    var titleMargin: CGFloat { regular ? Theme.Spacing.padMargin : Theme.Spacing.listMargin }
-    var titleTrailing: CGFloat { regular ? 10 : Theme.Spacing.listMargin }
-    var titleToContent: CGFloat { regular ? 32 : 9 }
     var margin: CGFloat { regular ? Theme.Spacing.padMargin : Theme.Spacing.margin }
     var card: CGFloat { regular ? 170 : Theme.Size.card }
     var topPickGap: CGFloat { regular ? 12 : Theme.Spacing.topPickGap }
-}
-
-/// "Home" in the large-title style with the account button on the same line.
-struct HomeTitleRow: View {
-    let leading: CGFloat
-    let trailing: CGFloat
-
-    @Environment(\.colorScheme) private var colorScheme: ColorScheme
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Text("home")
-                .font(Theme.Fonts.largeTitle)
-                .foregroundStyle(colorScheme == .dark ? Color.white : Color(white: 0.2))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
-            AccountButton()
-        }
-        .frame(minHeight: Theme.Size.avatar)
-        .padding(.leading, leading)
-        .padding(.trailing, trailing)
-    }
 }
 
 /// One home shelf: its header (a "see all" link except on top picks) and its carousel.
@@ -270,7 +242,7 @@ struct HomeSongRow: View {
     }
 }
 
-/// Error and empty states; the title row above stays, so the account sheet remains reachable.
+/// Error and empty states.
 struct HomeStatusView: View {
     let title: String
     let message: String

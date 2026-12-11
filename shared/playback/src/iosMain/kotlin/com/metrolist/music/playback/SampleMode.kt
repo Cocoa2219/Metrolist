@@ -2,7 +2,7 @@ package com.metrolist.music.playback
 
 import platform.Foundation.NSUserDefaults
 
-/** Whether the app shows the built-in sample catalogue and simulates playback instead of using the network. */
+/** Whether the app shows the built-in sample catalogue, playing 30-second previews, instead of the live service. */
 object SampleMode {
     private const val KEY = "useSampleData"
     private var cached: Boolean? = null

@@ -1,5 +1,6 @@
 import Shared
 import SwiftUI
+import UIKit
 
 /// The playlist id of the liked songs (mirrors LIKED_SONGS_ID in Browse.kt); it has no artwork of its own.
 let likedSongsID: String = "liked"
@@ -8,24 +9,99 @@ enum AppTab: Hashable {
     case home
     case library
     case search
-    // Sidebar-only destinations on iPad.
+    // Sidebar destinations on iPad.
     case playlists
     case artists
     case albums
     case songs
     case downloaded
     case history
+    case liked
+    case podcasts
+    case stats
+    case charts
+    case newReleases
+    case moods
+    case allPlaylists
+    case playlist(String)
+
+    /// The tabs of the Phone tab bar; they cannot be hidden or moved on iPad either.
+    var isFixed: Bool {
+        self == AppTab.home || self == AppTab.library || self == AppTab.search
+    }
 
     var libraryKind: LibraryKind? {
         switch self {
-        case .playlists: return LibraryKind.playlists
+        case .playlists, .allPlaylists: return LibraryKind.playlists
         case .artists: return LibraryKind.artists
         case .albums: return LibraryKind.albums
         case .songs: return LibraryKind.songs
         case .downloaded: return LibraryKind.downloaded
         case .history: return LibraryKind.history
-        case .home, .library, .search: return nil
+        default: return nil
         }
+    }
+
+    /// The page that stands for this tab when it is pushed on the Library tab instead.
+    var route: Route? {
+        if let kind: LibraryKind = libraryKind {
+            return Route.library(kind)
+        }
+        switch self {
+        case .liked: return Route.playlist(likedSongsID)
+        case .playlist(let id): return Route.playlist(id)
+        default: return nil
+        }
+    }
+
+    var titleKey: LocalizedStringKey {
+        switch self {
+        case .home: return "home"
+        case .library: return "filter_library"
+        case .search: return "search"
+        case .playlists, .playlist: return "playlists"
+        case .artists: return "artists"
+        case .albums: return "albums"
+        case .songs: return "songs"
+        case .downloaded: return "filter_downloaded"
+        case .history: return "history"
+        case .liked: return "liked_songs"
+        case .podcasts: return "filter_podcasts"
+        case .stats: return "stats"
+        case .charts: return "charts"
+        case .newReleases: return "new_release_albums"
+        case .moods: return "mood_and_genres"
+        case .allPlaylists: return "all_playlists"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .home: return "house.fill"
+        case .library: return "square.stack.fill"
+        case .search: return "magnifyingglass"
+        case .playlists, .playlist: return "music.note.list"
+        case .artists: return "music.microphone"
+        case .albums: return "square.stack"
+        case .songs: return "music.note"
+        case .downloaded: return "arrow.down.circle"
+        case .history: return "clock"
+        case .liked: return "heart"
+        case .podcasts: return "mic"
+        case .stats: return "chart.bar"
+        case .charts: return "chart.line.uptrend.xyaxis"
+        case .newReleases: return "sparkles"
+        case .moods: return "theatermasks"
+        case .allPlaylists: return "square.grid.2x2"
+        }
+    }
+
+    /// Persisted with the sidebar customization: renaming a case resets what the user arranged.
+    var customizationID: String {
+        if case .playlist(let id) = self {
+            return "playlist." + id
+        }
+        return "tab." + String(describing: self)
     }
 }
 
@@ -52,6 +128,12 @@ enum Route: Hashable {
     }
 }
 
+/// A library playlist as a sidebar tab.
+struct SidebarPlaylist: Identifiable, Equatable {
+    let id: String
+    let title: String
+}
+
 enum NowPlayingPanel: Hashable {
     case artwork
     case lyrics
@@ -68,6 +150,10 @@ final class AppModel {
     var selectedTab: AppTab = .home
     /// One navigation path per tab.
     var paths: [AppTab: [Route]] = [:]
+    /// Whether the iPad shell (sidebar or top tab bar) is up rather than the Phone tab bar.
+    private(set) var padLayout: Bool = UIDevice.current.userInterfaceIdiom == .pad
+    /// The library playlists listed in the sidebar.
+    private(set) var sidebarPlaylists: [SidebarPlaylist] = []
 
     var showNowPlaying: Bool = false
     var nowPlayingPanel: NowPlayingPanel = .artwork
@@ -87,6 +173,36 @@ final class AppModel {
         showNowPlaying = false
         BrowseKt.setSampleMode(enabled: enabled)
         sampleMode = enabled
+    }
+
+    /// Phone has only the fixed tabs, so a sidebar destination moves onto the Library tab's stack.
+    func setPadLayout(_ pad: Bool) {
+        if pad != padLayout {
+            padLayout = pad
+        }
+        let tab: AppTab = selectedTab
+        guard !pad, !tab.isFixed else { return }
+        var path: [Route] = paths[tab] ?? []
+        if let route: Route = tab.route {
+            path.insert(route, at: 0)
+        }
+        paths[tab] = nil
+        paths[AppTab.library] = path
+        selectedTab = AppTab.library
+    }
+
+    func reloadPlaylists() async {
+        guard let items: [Item] = try? await BrowseKt.libraryItems(kind: LibraryKind.playlists) else { return }
+        let fresh: [SidebarPlaylist] = items.map { (item: Item) -> SidebarPlaylist in
+            SidebarPlaylist(id: item.id, title: item.title)
+        }
+        if fresh != sidebarPlaylists {
+            sidebarPlaylists = fresh
+        }
+        // The tab of a playlist that no longer exists is gone with it.
+        if case .playlist(let id) = selectedTab, !fresh.contains(where: { (playlist: SidebarPlaylist) -> Bool in playlist.id == id }) {
+            selectedTab = padLayout ? AppTab.allPlaylists : AppTab.library
+        }
     }
 
     /// Pushes a page on the current tab, closing Now Playing if it is up.

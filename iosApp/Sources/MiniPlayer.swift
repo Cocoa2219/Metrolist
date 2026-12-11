@@ -39,6 +39,7 @@ struct MiniPlayer: View {
                 app.openNowPlaying(.artwork)
             }
         }
+        .miniPlayerGestures()
         .accessibilityElement(children: .contain)
     }
 
@@ -155,6 +156,7 @@ struct PadMiniPlayer: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .miniPlayerGestures()
     }
 
     private var trailingButtons: some View {
@@ -200,5 +202,67 @@ struct PadMiniPlayer: View {
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
+    }
+}
+
+extension View {
+    /// Swipe up opens Now Playing; a long press lifts the current track into a card with its menu.
+    func miniPlayerGestures() -> some View {
+        modifier(MiniPlayerGestures())
+    }
+}
+
+private struct MiniPlayerGestures: ViewModifier {
+    @Environment(PlayerModel.self) private var player: PlayerModel
+    @Environment(AppModel.self) private var app: AppModel
+
+    func body(content: Content) -> some View {
+        content
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12).onEnded { (value: DragGesture.Value) in
+                    let up: CGFloat = -value.translation.height
+                    if player.hasTrack && up > 24 && up > abs(value.translation.width) {
+                        app.openNowPlaying(.artwork)
+                    }
+                }
+            )
+            .contextMenu {
+                if let track: PlayerTrack = player.current {
+                    ItemMenu(item: PlaybackKt.itemOf(track: track), app: app, player: player)
+                }
+            } preview: {
+                MiniPlayerPreview(track: player.current)
+            }
+    }
+}
+
+/// The card a long press on the mini player lifts: artwork, title, artist and album.
+private struct MiniPlayerPreview: View {
+    let track: PlayerTrack?
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Artwork(url: track?.artworkUrl, size: 92, radius: 8)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: track?.title ?? "")
+                    .font(Font.headline)
+                    .lineLimit(2)
+                if let artist: String = track?.artist {
+                    Text(verbatim: artist)
+                        .font(Font.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                if let album: String = track?.album {
+                    Text(verbatim: album)
+                        .font(Font.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .frame(width: 320)
     }
 }

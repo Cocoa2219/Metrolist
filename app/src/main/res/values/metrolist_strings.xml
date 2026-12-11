@@ -4,6 +4,8 @@
     <string name="remote_history">Remote</string>
 
     <string name="charts">Charts</string>
+    <string name="explore">Explore</string>
+    <string name="all_playlists">All playlists</string>
     <string name="mixes">Mixes</string>
     <string name="back_button_desc">Back</string>
     <string name="album_cover_desc">Album cover</string>
@@ -1132,4 +1134,6 @@
     <string name="connect_relay_url">Relay address</string>
     <string name="connect_relay_not_set">Not set</string>
     <string name="connect_relay_needs_login">Sign in to YouTube so your devices can find each other through the relay</string>
+    <string name="recently_searched">Recently Searched</string>
+    <string name="browse_categories">Browse Categories</string>
 </resources>

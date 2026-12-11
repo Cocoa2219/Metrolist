@@ -98,7 +98,7 @@ struct AccountView: View {
                 Text(verbatim: "Sample data")
             }
         } footer: {
-            Text(verbatim: "Shows a built-in catalogue and simulates playback without sound. Turn off to use YouTube Music.")
+            Text(verbatim: "Shows a built-in catalogue and plays 30-second previews. Turn off to use YouTube Music.")
         }
     }
 

@@ -46,18 +46,31 @@ struct RootView: View {
     }
 }
 
-/// The shell: three tabs (Search in the search role), the mini player and the sheets owned by the root.
-/// Compact width gets the bottom tab bar with the mini player as its accessory; an iPad at regular
-/// width gets the top tab bar / sidebar and a floating mini player inside each tab.
+/// The shell: the fixed tabs (Search in the search role), the sidebar sections, the mini player and the
+/// sheets owned by the root. Compact width gets the bottom tab bar with the mini player as its
+/// accessory; an iPad at regular width gets the top tab bar / sidebar and a floating mini player
+/// inside each tab.
 struct MainTabs: View {
     @Environment(AppModel.self) private var app: AppModel
     @Environment(PlayerModel.self) private var player: PlayerModel
     @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
     @Namespace private var transition: Namespace.ID
+    @AppStorage("tabs.customization") private var customization: TabViewCustomization
+    @State private var showNewPlaylist: Bool = false
 
     var body: some View {
+        sheets
+            .onChange(of: usesPadLayout, initial: true) { (_: Bool, pad: Bool) in
+                app.setPadLayout(pad)
+            }
+            .task(id: app.reloadKey) {
+                await app.reloadPlaylists()
+            }
+    }
+
+    private var sheets: some View {
         @Bindable var app: AppModel = app
-        layout
+        return layout
             .fullScreenCover(isPresented: $app.showNowPlaying) {
                 NowPlayingView()
                     .environment(app)
@@ -68,6 +81,13 @@ struct MainTabs: View {
                 AccountView()
                     .environment(app)
                     .environment(player)
+            }
+            .sheet(isPresented: $showNewPlaylist) {
+                LibraryNewPlaylistSheet(onCreated: { (created: Item) in
+                    playlistCreated(created)
+                })
+                .environment(app)
+                .environment(player)
             }
             .playlistPickerSheet(inNowPlaying: false)
     }
@@ -86,46 +106,121 @@ struct MainTabs: View {
     private var tabs: some View {
         @Bindable var app: AppModel = app
         return TabView(selection: $app.selectedTab) {
-            Tab("home", systemImage: "house.fill", value: AppTab.home) {
+            Tab(AppTab.home.titleKey, systemImage: AppTab.home.symbol, value: AppTab.home) {
                 root(AppTab.home)
             }
-            Tab("filter_library", systemImage: "square.stack.fill", value: AppTab.library) {
+            .customizationBehavior(.disabled, for: .sidebar, .tabBar)
+            Tab(AppTab.library.titleKey, systemImage: AppTab.library.symbol, value: AppTab.library) {
                 root(AppTab.library)
             }
+            .customizationBehavior(.disabled, for: .sidebar, .tabBar)
             Tab(value: AppTab.search, role: .search) {
                 root(AppTab.search)
             }
-            TabSection("filter_library") {
-                Tab("playlists", systemImage: "music.note.list", value: AppTab.playlists) {
-                    root(AppTab.playlists)
-                }
-                Tab("artists", systemImage: "music.microphone", value: AppTab.artists) {
-                    root(AppTab.artists)
-                }
-                Tab("albums", systemImage: "square.stack", value: AppTab.albums) {
-                    root(AppTab.albums)
-                }
-                Tab("songs", systemImage: "music.note", value: AppTab.songs) {
-                    root(AppTab.songs)
-                }
-                Tab("filter_downloaded", systemImage: "arrow.down.circle", value: AppTab.downloaded) {
-                    root(AppTab.downloaded)
-                }
-                Tab("history", systemImage: "clock", value: AppTab.history) {
-                    root(AppTab.history)
-                }
-            }
-            .defaultVisibility(.hidden, for: .tabBar)
+            .customizationBehavior(.disabled, for: .sidebar, .tabBar)
+            librarySection
+            exploreSection
+            playlistsSection
         }
         .tabViewStyle(.sidebarAdaptable)
+        .tabViewCustomization($customization)
         .tabViewSidebarBottomBar {
             SidebarAccountRow()
         }
         .tabBarMinimizeBehavior(.onScrollDown)
     }
 
+    // The sections exist on iPad only: on Phone their tabs would spill into the tab bar and "More".
+
+    private var librarySection: some TabContent<AppTab> {
+        TabSection("filter_library") {
+            sidebarTab(AppTab.playlists, shown: true)
+            sidebarTab(AppTab.artists, shown: true)
+            sidebarTab(AppTab.albums, shown: true)
+            sidebarTab(AppTab.songs, shown: true)
+            sidebarTab(AppTab.downloaded, shown: true)
+            sidebarTab(AppTab.history, shown: true)
+            sidebarTab(AppTab.liked, shown: false)
+            sidebarTab(AppTab.podcasts, shown: false)
+            sidebarTab(AppTab.stats, shown: false)
+        }
+        .customizationID("section.library")
+        .defaultVisibility(.hidden, for: .tabBar)
+        .hidden(!usesPadLayout)
+    }
+
+    private var exploreSection: some TabContent<AppTab> {
+        TabSection("explore") {
+            sidebarTab(AppTab.charts, shown: false)
+            sidebarTab(AppTab.newReleases, shown: false)
+            sidebarTab(AppTab.moods, shown: false)
+        }
+        .customizationID("section.explore")
+        .defaultVisibility(.hidden, for: .tabBar)
+        .hidden(!usesPadLayout)
+    }
+
+    private var playlistsSection: some TabContent<AppTab> {
+        TabSection("playlists") {
+            Tab(AppTab.allPlaylists.titleKey, systemImage: AppTab.allPlaylists.symbol, value: AppTab.allPlaylists) {
+                root(AppTab.allPlaylists)
+            }
+            .customizationID(AppTab.allPlaylists.customizationID)
+            .tabPlacement(.sidebarOnly)
+            ForEach(app.sidebarPlaylists) { (playlist: SidebarPlaylist) in
+                playlistTab(playlist)
+            }
+        }
+        .sectionActions {
+            Button {
+                showNewPlaylist = true
+            } label: {
+                Label("create_playlist", systemImage: "plus")
+            }
+        }
+        .customizationID("section.playlists")
+        .customizationBehavior(.disabled, for: .tabBar)
+        .defaultVisibility(.hidden, for: .tabBar)
+        .hidden(!usesPadLayout)
+    }
+
+    /// A sidebar destination; the user can tick it on or off and drag it to the top tab bar.
+    private func sidebarTab(_ tab: AppTab, shown: Bool) -> some TabContent<AppTab> {
+        Tab(tab.titleKey, systemImage: tab.symbol, value: tab) {
+            root(tab)
+        }
+        .customizationID(tab.customizationID)
+        .defaultVisibility(shown ? Visibility.visible : Visibility.hidden, for: .sidebar)
+        .defaultVisibility(.hidden, for: .tabBar)
+    }
+
+    private func playlistTab(_ playlist: SidebarPlaylist) -> some TabContent<AppTab> {
+        let tab: AppTab = AppTab.playlist(playlist.id)
+        return Tab(value: tab) {
+            root(tab)
+        } label: {
+            Label {
+                Text(verbatim: playlist.title)
+            } icon: {
+                Image(systemName: tab.symbol)
+            }
+        }
+        .customizationID(tab.customizationID)
+        .tabPlacement(.sidebarOnly)
+    }
+
     private func root(_ tab: AppTab) -> TabRoot {
         TabRoot(tab: tab, showsPadMiniPlayer: usesPadLayout, transition: transition)
+    }
+
+    private func playlistCreated(_ created: Item) {
+        Task {
+            await app.reloadPlaylists()
+            // Selecting a tab that is not in the sidebar would leave the window blank.
+            if app.sidebarPlaylists.contains(where: { (playlist: SidebarPlaylist) -> Bool in playlist.id == created.id }) {
+                app.selectedTab = AppTab.playlist(created.id)
+            }
+        }
     }
 
     private var usesPadLayout: Bool {
@@ -158,10 +253,24 @@ struct TabRoot: View {
         .id(app.reloadKey)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if showsPadMiniPlayer {
-                PadMiniPlayer()
-                    .matchedTransitionSource(id: TabRoot.transitionID(tab), in: transition)
-                    .padding(.horizontal, Theme.Spacing.padMargin)
-                    .padding(.bottom, Theme.Spacing.padMargin)
+                // Only the room for the mini player: the player itself is in the overlay below.
+                Color.clear
+                    .frame(height: Theme.Size.padMiniPlayerHeight)
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay {
+            if showsPadMiniPlayer {
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    PadMiniPlayer()
+                        .matchedTransitionSource(id: TabRoot.transitionID(tab), in: transition)
+                        .padding(.horizontal, Theme.Spacing.padMargin)
+                        .padding(.bottom, 14)
+                }
+                // Pinned near the bottom edge of the window, over the home indicator's margin as in Apple
+                // Music: the keyboard covers it instead of lifting it.
+                .ignoresSafeArea(.all, edges: .bottom)
             }
         }
     }
@@ -176,13 +285,24 @@ struct TabRoot: View {
     @ViewBuilder
     private var screen: some View {
         if let kind: LibraryKind = tab.libraryKind {
-            LibraryListView(kind: kind)
-        } else if tab == AppTab.search {
-            SearchView()
-        } else if tab == AppTab.library {
-            LibraryView()
+            LibraryListView(kind: kind, isRoot: true)
         } else {
-            HomeView()
+            switch tab {
+            case .search:
+                SearchView()
+            case .library:
+                LibraryView()
+            case .liked:
+                PlaylistView(id: likedSongsID)
+            case .playlist(let id):
+                PlaylistView(id: id)
+            case .moods:
+                MoodsView()
+            case .podcasts, .stats, .charts, .newReleases:
+                ComingSoonView(tab: tab)
+            default:
+                HomeView()
+            }
         }
     }
 }

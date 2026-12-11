@@ -9,10 +9,8 @@ private enum LibraryMetrics {
     static let pinnedRowGap: CGFloat = 12
     static let pinnedRadius: CGFloat = 9
     static let pinnedCaptionGap: CGFloat = 6
-    static let titleToPinned: CGFloat = 26
+    static let titleToPinned: CGFloat = 9
     static let pinnedToCategories: CGFloat = 14
-    /// One icon slot of the two-icon glass capsule (104 x 44).
-    static let capsuleSlot: CGFloat = 52
     static let categoryIconWidth: CGFloat = 28
     static let categoryIconGap: CGFloat = 10
     static let coverSize: CGFloat = 180
@@ -41,13 +39,6 @@ struct LibraryView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                LibraryTitleRow(
-                    editing: $editing,
-                    showNewPlaylist: $showNewPlaylist,
-                    canResetPins: !unpinned.isEmpty,
-                    resetPins: { resetPins() }
-                )
-                .padding(.horizontal, margin)
                 pinnedGrid
                 LibraryCategoryList(editing: editing)
                     .padding(.horizontal, margin)
@@ -62,8 +53,13 @@ struct LibraryView: View {
             await load()
         }
         .navigationTitle("filter_library")
-        // The title is drawn in the content so that the buttons share its line.
-        .toolbar(.hidden, for: .navigationBar)
+        .rootTitleDisplayMode()
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                toolbarButtons
+            }
+            AccountToolbarItem()
+        }
         .sheet(isPresented: $showNewPlaylist) {
             LibraryNewPlaylistSheet(onCreated: { (created: Item) in
                 playlistCreated(created)
@@ -75,6 +71,59 @@ struct LibraryView: View {
 
     private var margin: CGFloat {
         sizeClass == .regular ? Theme.Spacing.padMargin : Theme.Spacing.listMargin
+    }
+
+    @ViewBuilder
+    private var toolbarButtons: some View {
+        if editing {
+            Button(role: .confirm) {
+                withAnimation {
+                    editing = false
+                }
+            }
+        } else {
+            Button {
+                showNewPlaylist = true
+            } label: {
+                Label("create_playlist", systemImage: "text.badge.plus")
+            }
+            Menu {
+                menuItems
+            } label: {
+                Label {
+                    Text(verbatim: "More")
+                } icon: {
+                    Image(systemName: "ellipsis")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var menuItems: some View {
+        Button {
+            withAnimation {
+                editing = true
+            }
+        } label: {
+            Label("edit", systemImage: "pencil")
+        }
+        Button {
+            showNewPlaylist = true
+        } label: {
+            Label("create_playlist", systemImage: "text.badge.plus")
+        }
+        if !unpinned.isEmpty {
+            Button {
+                resetPins()
+            } label: {
+                Label {
+                    Text(verbatim: "Reset pins")
+                } icon: {
+                    Image(systemName: "pin")
+                }
+            }
+        }
     }
 
     private var shownPins: [Item] {
@@ -160,6 +209,7 @@ struct LibraryView: View {
     private func playlistCreated(_ created: Item) {
         Task {
             await load()
+            await app.reloadPlaylists()
         }
         app.open(Route.playlist(created.id))
     }
@@ -169,106 +219,6 @@ struct LibraryView: View {
         if let overview {
             pinned = overview.pinned
             recent = overview.recentlyAdded
-        }
-    }
-}
-
-/// "Library" in the large-title style with the new-playlist / more capsule and the account button.
-struct LibraryTitleRow: View {
-    @Binding var editing: Bool
-    @Binding var showNewPlaylist: Bool
-    let canResetPins: Bool
-    let resetPins: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme: ColorScheme
-
-    var body: some View {
-        HStack(alignment: .center, spacing: Theme.Spacing.buttonGap) {
-            Text("filter_library")
-                .font(Theme.Fonts.largeTitle)
-                .foregroundStyle(colorScheme == .dark ? Color.white : Color(white: 0.2))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
-            if editing {
-                doneButton
-            } else {
-                capsule
-            }
-            AccountButton()
-        }
-        .frame(minHeight: Theme.Size.avatar)
-    }
-
-    private var doneButton: some View {
-        Button {
-            withAnimation {
-                editing = false
-            }
-        } label: {
-            Image(systemName: "checkmark")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(Color.white)
-                .frame(width: Theme.Size.glassButton, height: Theme.Size.glassButton)
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.tint(Theme.accent).interactive(), in: .circle)
-        .accessibilityLabel(Text(verbatim: "Done"))
-    }
-
-    private var capsule: some View {
-        HStack(spacing: 0) {
-            Button {
-                showNewPlaylist = true
-            } label: {
-                slot("text.badge.plus")
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("create_playlist"))
-            Menu {
-                menuItems
-            } label: {
-                slot("ellipsis")
-            }
-            .accessibilityLabel(Text(verbatim: "More"))
-        }
-        .foregroundStyle(.primary)
-        .glassEffect(.regular.interactive(), in: .capsule)
-    }
-
-    private func slot(_ systemImage: String) -> some View {
-        Image(systemName: systemImage)
-            .font(.system(size: 19, weight: .medium))
-            .frame(width: LibraryMetrics.capsuleSlot, height: Theme.Size.glassButton)
-            .contentShape(.rect)
-    }
-
-    @ViewBuilder
-    private var menuItems: some View {
-        Button {
-            withAnimation {
-                editing = true
-            }
-        } label: {
-            Label("edit", systemImage: "pencil")
-        }
-        Button {
-            showNewPlaylist = true
-        } label: {
-            Label("create_playlist", systemImage: "text.badge.plus")
-        }
-        if canResetPins {
-            Button {
-                resetPins()
-            } label: {
-                Label {
-                    Text(verbatim: "Reset pins")
-                } icon: {
-                    Image(systemName: "pin")
-                }
-            }
         }
     }
 }
@@ -432,6 +382,8 @@ struct LibrarySection {
 /// Also the root of the sidebar-only tabs on iPad.
 struct LibraryListView: View {
     let kind: LibraryKind
+    /// Whether this is a tab's root screen rather than a pushed page.
+    let isRoot: Bool
 
     @Environment(AppModel.self) private var app: AppModel
     @Environment(PlayerModel.self) private var player: PlayerModel
@@ -449,8 +401,9 @@ struct LibraryListView: View {
     @State private var showNewPlaylist: Bool = false
     @State private var confirmClear: Bool = false
 
-    init(kind: LibraryKind) {
+    init(kind: LibraryKind, isRoot: Bool = false) {
         self.kind = kind
+        self.isRoot = isRoot
         let key: String = LibraryListView.key(kind)
         _layout = AppStorage(wrappedValue: LibraryListView.defaultLayout(kind), "library.layout." + key)
         _sort = AppStorage(wrappedValue: LibraryListView.defaultSort(kind), "library.sort." + key)
@@ -595,7 +548,7 @@ struct LibraryListView: View {
     var body: some View {
         content
             .navigationTitle(Text(verbatim: LibraryListView.title(kind)))
-            .navigationBarTitleDisplayMode(.large)
+            .modifier(LibraryListTitleMode(isRoot: isRoot))
             .searchable(text: $query, prompt: Text("search"))
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -921,8 +874,22 @@ struct LibraryListView: View {
     private func playlistCreated(_ created: Item) {
         Task {
             await load()
+            await app.reloadPlaylists()
         }
         app.open(Route.playlist(created.id))
+    }
+}
+
+/// A pushed list keeps its large title everywhere; a tab's root follows the root title rule.
+private struct LibraryListTitleMode: ViewModifier {
+    let isRoot: Bool
+
+    func body(content: Content) -> some View {
+        if isRoot {
+            content.rootTitleDisplayMode()
+        } else {
+            content.navigationBarTitleDisplayMode(.large)
+        }
     }
 }
 
