@@ -2,9 +2,9 @@ package com.metrolist.music.playback
 
 import co.touchlab.kermit.Logger
 import com.metrolist.extraction.InnerTubeXPlayer
-import com.metrolist.innertubex.extraction.AudioQuality
 import com.metrolist.innertubex.extraction.PoTokenResult
 import com.metrolist.innertubex.extraction.TokenProvider
+import com.metrolist.music.constants.AudioQuality
 import com.metrolist.music.core.PlatformContext
 import kotlinx.cinterop.CValue
 import kotlinx.coroutines.CancellationException
@@ -278,7 +278,7 @@ object IosPlayer {
     }
 
     private suspend fun streamAsset(track: PlayerTrack): AVURLAsset {
-        val playback = InnerTubeXPlayer.playerResponseForPlayback(track.id, audioQuality = AudioQuality.MP4).getOrThrow()
+        val playback = InnerTubeXPlayer.playerResponseForPlayback(track.id, audioQuality = streamAudioQuality(AudioQuality.AUTO, isMetered = false)).getOrThrow()
         val url = requireNotNull(NSURL.URLWithString(playback.streamUrl)) { "Invalid stream URL" }
         return AVURLAsset.URLAssetWithURL(url, options = mapOf<Any?, Any?>("AVURLAssetHTTPHeaderFieldsKey" to playback.streamHeaders))
     }

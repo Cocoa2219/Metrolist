@@ -5,7 +5,6 @@
 
 package com.metrolist.music.playback
 
-import com.metrolist.music.constants.toInnerTubeX
 import android.content.Context
 import android.net.ConnectivityManager
 import androidx.core.content.getSystemService
@@ -115,7 +114,7 @@ class DownloadUtil(
                 val song = database.songEntity(mediaId)
                 InnerTubeXPlayer.playerResponseForPlayback(
                     mediaId,
-                    audioQuality = audioQuality.toInnerTubeX(connectivityManager),
+                    audioQuality = streamAudioQuality(audioQuality, connectivityManager.isActiveNetworkMetered),
                     contentHints = ContentHints(
                         isExplicit = song?.explicit,
                         isUploaded = song?.isUploaded,

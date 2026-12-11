@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.metrolist.innertubex.extraction.AudioQuality as InnerTubeXAudioQuality
 
 val EnableHighRefreshRateKey = booleanPreferencesKey("enableHighRefreshRate")
 val EnableLandscapeScalingKey = booleanPreferencesKey("enableLandscapeScaling")
@@ -127,6 +128,13 @@ enum class AudioQuality {
     LOW,
     HIGH,
 }
+
+fun AudioQuality.toInnerTubeX(isMetered: Boolean): InnerTubeXAudioQuality =
+    when (this) {
+        AudioQuality.HIGH -> InnerTubeXAudioQuality.HIGH
+        AudioQuality.LOW -> InnerTubeXAudioQuality.LOW
+        AudioQuality.AUTO -> if (isMetered) InnerTubeXAudioQuality.LOW else InnerTubeXAudioQuality.AUTO
+    }
 
 val AudioOffload = booleanPreferencesKey("enableOffload")
 val AudioTrackPlaybackParamsKey = booleanPreferencesKey("audioTrackPlaybackParams")

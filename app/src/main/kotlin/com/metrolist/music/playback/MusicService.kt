@@ -11,7 +11,6 @@ import com.metrolist.music.di.ApplicationScopeQualifier
 import org.koin.android.ext.android.inject
 import com.metrolist.music.di.PlayerCacheQualifier
 import com.metrolist.music.di.DownloadCacheQualifier
-import com.metrolist.music.constants.toInnerTubeX
 import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
@@ -3852,7 +3851,7 @@ class MusicService :
                     val song = database.songEntity(mediaId)
                     InnerTubeXPlayer.playerResponseForPlayback(
                         mediaId,
-                        audioQuality = audioQuality.toInnerTubeX(connectivityManager),
+                        audioQuality = streamAudioQuality(audioQuality, connectivityManager.isActiveNetworkMetered),
                         contentHints = ContentHints(
                             isExplicit = song?.explicit,
                             isUploaded = song?.isUploaded,
@@ -4775,7 +4774,7 @@ class MusicService :
                     InnerTubeXPlayer
                         .playerResponseForPlayback(
                             videoId = mediaId,
-                            audioQuality = audioQuality.toInnerTubeX(connectivityManager),
+                            audioQuality = streamAudioQuality(audioQuality, connectivityManager.isActiveNetworkMetered),
                             contentHints = ContentHints(
                                 isExplicit = song?.explicit,
                                 isUploaded = song?.isUploaded,

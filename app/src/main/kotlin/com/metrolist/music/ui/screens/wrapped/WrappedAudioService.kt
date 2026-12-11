@@ -5,7 +5,6 @@
 
 package com.metrolist.music.ui.screens.wrapped
 
-import com.metrolist.music.constants.toInnerTubeX
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Uri
@@ -16,6 +15,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import com.metrolist.music.R
 import com.metrolist.music.constants.AudioQuality
 import com.metrolist.extraction.InnerTubeXPlayer
+import com.metrolist.music.playback.streamAudioQuality
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
 import kotlinx.coroutines.CoroutineScope
@@ -111,7 +111,7 @@ class WrappedAudioService(
             val playbackData = withContext(Dispatchers.IO) {
                 InnerTubeXPlayer.playerResponseForPlayback(
                     videoId = songId,
-                    audioQuality = audioQuality.toInnerTubeX(connectivityManager),
+                    audioQuality = streamAudioQuality(audioQuality, connectivityManager.isActiveNetworkMetered),
                 ).getOrNull()
             }
             val streamUrl = playbackData?.streamUrl
