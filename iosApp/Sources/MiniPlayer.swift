@@ -7,20 +7,20 @@ struct MiniPlayer: View {
     @Environment(PlayerModel.self) private var player: PlayerModel
     @Environment(AppModel.self) private var app: AppModel
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
-    @State private var pull: CGFloat = 0
 
     var body: some View {
         HStack(spacing: 9) {
-            HStack(spacing: 9) {
-                Artwork(
-                    url: player.current?.artworkUrl,
-                    size: Theme.Size.miniPlayerArtwork,
-                    radius: Theme.Radius.miniPlayerArtwork
-                )
-                MiniPlayerLabels(titleFont: Theme.Fonts.miniPlayerTitle, subtitleFont: Theme.Fonts.miniPlayerSubtitle)
-                Spacer(minLength: 0)
+            MiniPlayerPager { (track: PlayerTrack?) in
+                HStack(spacing: 9) {
+                    Artwork(
+                        url: track?.artworkUrl,
+                        size: Theme.Size.miniPlayerArtwork,
+                        radius: Theme.Radius.miniPlayerArtwork
+                    )
+                    MiniPlayerLabels(track: track, titleFont: Theme.Fonts.miniPlayerTitle, subtitleFont: Theme.Fonts.miniPlayerSubtitle)
+                    Spacer(minLength: 0)
+                }
             }
-            .miniPlayerGestures(pull: $pull)
             PlayPauseButton(glyphSize: 17)
             if !isInline {
                 Button {
@@ -37,7 +37,7 @@ struct MiniPlayer: View {
         }
         .padding(.leading, isInline ? 12 : 16)
         .padding(.trailing, isInline ? 8 : 10)
-        .miniPlayerPull(pull)
+        .miniPlayerBarDrag()
         .accessibilityElement(children: .contain)
     }
 
@@ -46,14 +46,13 @@ struct MiniPlayer: View {
 
 /// Title and artist of the current track, or the idle text.
 struct MiniPlayerLabels: View {
+    let track: PlayerTrack?
     let titleFont: Font
     let subtitleFont: Font
 
-    @Environment(PlayerModel.self) private var player: PlayerModel
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let track: PlayerTrack = player.current {
+            if let track: PlayerTrack {
                 Text(verbatim: track.title)
                     .font(titleFont)
                     .foregroundStyle(.primary)
@@ -106,7 +105,6 @@ struct PlayPauseButton: View {
 struct PadMiniPlayer: View {
     @Environment(PlayerModel.self) private var player: PlayerModel
     @Environment(AppModel.self) private var app: AppModel
-    @State private var pull: CGFloat = 0
 
     var body: some View {
         GlassEffectContainer {
@@ -121,7 +119,7 @@ struct PadMiniPlayer: View {
             .frame(maxWidth: Theme.Size.padMiniPlayerWidth)
             .glassEffect(.regular.interactive(), in: .capsule)
         }
-        .miniPlayerPull(pull)
+        .miniPlayerBarDrag()
     }
 
     private var transport: some View {
@@ -144,13 +142,14 @@ struct PadMiniPlayer: View {
     }
 
     private var track: some View {
-        HStack(spacing: 8) {
-            Artwork(url: player.current?.artworkUrl, size: Theme.Size.padMiniPlayerArtwork, radius: 5)
-            MiniPlayerLabels(titleFont: Font.subheadline.weight(.semibold), subtitleFont: Font.subheadline)
-            Spacer(minLength: 0)
+        MiniPlayerPager { (track: PlayerTrack?) in
+            HStack(spacing: 8) {
+                Artwork(url: track?.artworkUrl, size: Theme.Size.padMiniPlayerArtwork, radius: 5)
+                MiniPlayerLabels(track: track, titleFont: Font.subheadline.weight(.semibold), subtitleFont: Font.subheadline)
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, 14)
         }
-        .padding(.leading, 14)
-        .miniPlayerGestures(pull: $pull)
     }
 
     private var trailingButtons: some View {
@@ -200,52 +199,85 @@ struct PadMiniPlayer: View {
 }
 
 extension View {
-    /// The mini player's track area (artwork and labels): tap or swipe up opens Now Playing, swipe
-    /// down stops playback, swipe left / right skips, and a long press lifts the track with its menu.
-    /// `pull` reports how far the bar is being dragged down.
-    func miniPlayerGestures(pull: Binding<CGFloat>) -> some View {
-        modifier(MiniPlayerGestures(pull: pull))
-    }
-
-    /// Applied to the whole bar: it follows a downward drag a little and fades.
-    func miniPlayerPull(_ pull: CGFloat) -> some View {
-        offset(y: pull)
-            .opacity(1 - min(0.5, Double(pull) / 120))
-            .animation(.snappy(duration: 0.3), value: pull == 0)
+    /// Applied to the whole bar, so the drag can start anywhere on it: a swipe up opens Now Playing,
+    /// a short swipe down stops playback, and the bar follows the downward drag and fades.
+    func miniPlayerBarDrag() -> some View {
+        modifier(MiniPlayerBarDrag())
     }
 }
 
-/// The live translation of a drag on the mini player, locked to the axis it started on.
-private struct MiniPlayerDrag: Equatable {
-    var horizontal: Bool?
-    var x: CGFloat = 0
-    var y: CGFloat = 0
-}
-
-private struct MiniPlayerGestures: ViewModifier {
-    @Binding var pull: CGFloat
-
+private struct MiniPlayerBarDrag: ViewModifier {
     @Environment(PlayerModel.self) private var player: PlayerModel
     @Environment(AppModel.self) private var app: AppModel
     // A cancelled drag (the system takes the touch) resets by itself.
     @GestureState(resetTransaction: Transaction(animation: Animation.snappy(duration: 0.3)))
-    private var drag: MiniPlayerDrag = MiniPlayerDrag()
-    /// The axis of the drag that began at `dragStart`, for when it ends.
-    @State private var dragStart: CGPoint?
-    @State private var dragHorizontal: Bool = false
-    @State private var width: CGFloat = 0
-    /// The direction the next track change slides in.
-    @State private var forward: Bool = true
-    @State private var skips: Int = 0
+    private var pull: CGFloat = 0
 
     func body(content: Content) -> some View {
+        content
+            .contentShape(.rect)
+            .offset(y: pull)
+            .opacity(1 - min(0.5, Double(pull) / 80))
+            .simultaneousGesture(drag)
+    }
+
+    private var drag: some Gesture {
+        DragGesture(minimumDistance: 10)
+            .updating($pull) { (value: DragGesture.Value, pull: inout CGFloat, _: inout Transaction) in
+                let translation: CGSize = value.translation
+                if player.hasTrack && abs(translation.height) > abs(translation.width) {
+                    pull = max(0, translation.height) * 0.6
+                }
+            }
+            .onEnded { (value: DragGesture.Value) in
+                let translation: CGSize = value.translation
+                guard player.hasTrack, abs(translation.height) > abs(translation.width) else { return }
+                if translation.height < -24 {
+                    app.openNowPlaying(.artwork)
+                } else if translation.height > 20 || value.predictedEndTranslation.height > 80 {
+                    // The bar sits at the screen edge, so there is little room to drag: a short
+                    // pull or a flick is enough.
+                    player.stop()
+                }
+            }
+    }
+}
+
+/// The mini player's track area (artwork and labels) as a pager: the previous and next tracks sit
+/// beside the current one and follow the finger, and letting go past a third (or a flick) settles
+/// on the neighbour and skips to it. A tap opens Now Playing; a long press lifts the track's menu.
+struct MiniPlayerPager<Row: View>: View {
+    @ViewBuilder let row: (PlayerTrack?) -> Row
+
+    @Environment(PlayerModel.self) private var player: PlayerModel
+    @Environment(AppModel.self) private var app: AppModel
+    @GestureState private var dragging: Bool = false
+    @State private var offset: CGFloat = 0
+    /// The axis the running drag started on.
+    @State private var horizontal: Bool?
+    /// True from the moment a swipe settles on a neighbour until the player reports the new track.
+    @State private var committing: Bool = false
+    @State private var width: CGFloat = 0
+    @State private var skips: Int = 0
+
+    var body: some View {
         ZStack {
-            content
+            row(player.current)
                 .id(player.currentID)
-                .transition(slide)
+                .transition(AnyTransition.opacity)
+            if offset > 0, let previous: PlayerTrack = player.previousTrack {
+                row(previous)
+                    .offset(x: -width)
+            }
+            if offset < 0, let next: PlayerTrack = player.nextTrack {
+                row(next)
+                    .offset(x: width)
+            }
         }
-        .offset(x: drag.x)
-        .animation(.snappy(duration: 0.3), value: player.currentID)
+        .offset(x: offset)
+        // A change that is not a swipe (the skip button, the track ending) cross-fades; after a
+        // swipe the neighbour is already in place, so nothing may animate.
+        .animation(committing ? nil : Animation.snappy(duration: 0.3), value: player.currentID)
         .frame(maxHeight: .infinity)
         .clipped()
         .contentShape(.rect)
@@ -259,15 +291,25 @@ private struct MiniPlayerGestures: ViewModifier {
                 app.openNowPlaying(.artwork)
             }
         }
-        .simultaneousGesture(dragGesture)
-        .onChange(of: drag.y) { (_: CGFloat, y: CGFloat) in
-            pull = y
+        .simultaneousGesture(drag)
+        .onChange(of: dragging) { (_: Bool, now: Bool) in
+            guard !now else { return }
+            horizontal = nil
+            if !committing && offset != 0 {
+                withAnimation(.snappy(duration: 0.3)) {
+                    offset = 0
+                }
+            }
         }
-        // A change that is not a swipe right (the skip button, the track ending) slides forward.
-        .task(id: player.currentID) {
-            try? await Task.sleep(for: .milliseconds(400))
+        .onChange(of: player.currentID) {
+            settle()
+        }
+        // The track may not change (repeat one, a failed skip): do not stay on the neighbour.
+        .task(id: committing) {
+            guard committing else { return }
+            try? await Task.sleep(for: .milliseconds(1200))
             if !Task.isCancelled {
-                forward = true
+                settle()
             }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: skips)
@@ -281,68 +323,56 @@ private struct MiniPlayerGestures: ViewModifier {
         }
     }
 
-    private var slide: AnyTransition {
-        AnyTransition.asymmetric(
-            insertion: AnyTransition.move(edge: forward ? Edge.trailing : Edge.leading).combined(with: AnyTransition.opacity),
-            removal: AnyTransition.move(edge: forward ? Edge.leading : Edge.trailing).combined(with: AnyTransition.opacity)
-        )
-    }
-
-    private var dragGesture: some Gesture {
+    private var drag: some Gesture {
         DragGesture(minimumDistance: 12)
-            .updating($drag) { (value: DragGesture.Value, drag: inout MiniPlayerDrag, _: inout Transaction) in
-                follow(value.translation, drag: &drag)
+            .updating($dragging) { (_: DragGesture.Value, dragging: inout Bool, _: inout Transaction) in
+                dragging = true
             }
             .onChanged { (value: DragGesture.Value) in
-                if dragStart != value.startLocation {
-                    dragStart = value.startLocation
-                    dragHorizontal = abs(value.translation.width) > abs(value.translation.height)
-                }
+                guard player.hasTrack, !committing else { return }
+                let translation: CGSize = value.translation
+                let isHorizontal: Bool = horizontal ?? (abs(translation.width) > abs(translation.height))
+                horizontal = isHorizontal
+                guard isHorizontal else { return }
+                let neighbour: PlayerTrack? = translation.width < 0 ? player.nextTrack : player.previousTrack
+                // Rubber band where the queue ends.
+                offset = neighbour != nil ? translation.width : translation.width / 4
             }
             .onEnded { (value: DragGesture.Value) in
                 ended(value)
             }
     }
 
-    private func follow(_ translation: CGSize, drag: inout MiniPlayerDrag) {
-        guard player.hasTrack else { return }
-        let horizontal: Bool = drag.horizontal ?? (abs(translation.width) > abs(translation.height))
-        drag.horizontal = horizontal
-        if horizontal {
-            let canSkip: Bool = translation.width < 0 ? player.hasNext : player.hasPrevious
-            // Rubber band where the queue ends.
-            drag.x = canSkip ? translation.width : translation.width / 4
-        } else {
-            drag.y = max(0, translation.height) / 2
+    private func ended(_ value: DragGesture.Value) {
+        guard player.hasTrack, !committing, horizontal == true, width > 0 else { return }
+        let x: CGFloat = value.translation.width
+        let predicted: CGFloat = value.predictedEndTranslation.width
+        let far: Bool = abs(x) > width / 3
+        let flicked: Bool = abs(predicted) > width * 2 / 3 && predicted * x > 0
+        guard far || flicked else { return }
+        let forward: Bool = x < 0
+        guard (forward ? player.nextTrack : player.previousTrack) != nil else { return }
+        committing = true
+        skips += 1
+        withAnimation(.snappy(duration: 0.25)) {
+            offset = forward ? -width : width
+        } completion: {
+            guard committing else { return }
+            if forward {
+                player.next()
+            } else {
+                player.skipToPrevious()
+            }
         }
     }
 
-    private func ended(_ value: DragGesture.Value) {
-        let translation: CGSize = value.translation
-        let predicted: CGSize = value.predictedEndTranslation
-        // `dragStart` is missing only if no change was reported before the end.
-        let horizontal: Bool = dragStart == value.startLocation
-            ? dragHorizontal
-            : abs(translation.width) > abs(translation.height)
-        dragStart = nil
-        guard player.hasTrack else { return }
-        if horizontal {
-            let far: Bool = abs(translation.width) > width / 3
-            let flicked: Bool = abs(predicted.width) > width * 2 / 3 && predicted.width * translation.width > 0
-            guard far || flicked else { return }
-            if translation.width < 0 && player.hasNext {
-                forward = true
-                skips += 1
-                player.next()
-            } else if translation.width > 0 && player.hasPrevious {
-                forward = false
-                skips += 1
-                player.skipToPrevious()
-            }
-        } else if translation.height < -24 {
-            app.openNowPlaying(.artwork)
-        } else if translation.height > 40 || (translation.height > 12 && predicted.height > 160) {
-            player.stop()
+    private func settle() {
+        guard committing else { return }
+        var transaction: Transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            offset = 0
+            committing = false
         }
     }
 }

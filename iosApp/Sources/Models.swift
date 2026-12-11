@@ -239,6 +239,9 @@ final class PlayerModel {
     /// Whether a skip forward / back has a track to go to.
     private(set) var hasNext: Bool = false
     private(set) var hasPrevious: Bool = false
+    /// The tracks a skip forward / back goes to, for the mini player's pager.
+    private(set) var nextTrack: PlayerTrack?
+    private(set) var previousTrack: PlayerTrack?
 
     init() {
         apply(IosPlayer.shared.state.value)
@@ -267,6 +270,24 @@ final class PlayerModel {
         let previous: Bool = new.index > 0
         if previous != hasPrevious {
             hasPrevious = previous
+        }
+        let index: Int = Int(new.index)
+        var upcoming: PlayerTrack?
+        if track != nil {
+            if index + 1 < new.queue.count {
+                upcoming = new.queue[index + 1]
+            } else if new.repeatMode != RepeatMode.off {
+                upcoming = new.queue.first
+            } else if new.autoplay {
+                upcoming = new.autoplayQueue.first
+            }
+        }
+        if upcoming != nextTrack {
+            nextTrack = upcoming
+        }
+        let before: PlayerTrack? = index > 0 && index - 1 < new.queue.count ? new.queue[index - 1] : nil
+        if before != previousTrack {
+            previousTrack = before
         }
         if new.isPlaying != isPlaying {
             isPlaying = new.isPlaying
