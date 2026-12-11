@@ -23,6 +23,9 @@ kotlin {
             api(project(":shared:core"))
             implementation(libs.atomicfu)
         }
+        commonTest.dependencies {
+            implementation(kotlin("test"))
+        }
         androidMain.dependencies {
             api(libs.media3)
         }

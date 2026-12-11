@@ -5,9 +5,10 @@
 
 package com.metrolist.extraction
 
-import android.net.Uri
-import androidx.media3.common.C
-import androidx.media3.datasource.DataSpec
+import com.metrolist.music.core.LruCache
+import com.metrolist.music.core.currentTimeMillis as systemTimeMillis
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 
 data class CachedStreamUrl(
     val url: String,
@@ -18,36 +19,17 @@ data class CachedStreamUrl(
     val useRangeChunks: Boolean = false,
 )
 
-fun DataSpec.withResolvedStream(stream: CachedStreamUrl): DataSpec {
-    val resolved =
-        withUri(Uri.parse(stream.url))
-            .withRequestHeaders(httpRequestHeaders + stream.requestHeaders)
-    if ((!stream.requireBoundedRange && !stream.useRangeChunks) || stream.rangeChunkSizeBytes <= 0L) {
-        return resolved
-    }
-    val boundedLength =
-        if (length == C.LENGTH_UNSET.toLong()) {
-            stream.rangeChunkSizeBytes
-        } else {
-            minOf(length, stream.rangeChunkSizeBytes)
-        }
-    return resolved.subrange(0, boundedLength)
-}
-
 class StreamUrlCache(
-    private val maxEntries: Int = 500,
-    private val currentTimeMillis: () -> Long = System::currentTimeMillis,
+    maxEntries: Int = 500,
+    private val currentTimeMillis: () -> Long = ::systemTimeMillis,
 ) {
     private data class Entry(
         val stream: CachedStreamUrl,
         val expiresAtMillis: Long,
     )
 
-    private val entries =
-        object : LinkedHashMap<String, Entry>(0, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>): Boolean =
-                size > maxEntries
-        }
+    private val lock = SynchronizedObject()
+    private val entries = LruCache<String, Entry>(maxEntries)
     private val generations = HashMap<String, Long>()
 
     init {
@@ -55,7 +37,7 @@ class StreamUrlCache(
     }
 
     operator fun get(mediaId: String): CachedStreamUrl? =
-        synchronized(entries) {
+        synchronized(lock) {
             val entry = entries[mediaId] ?: return@synchronized null
             if (entry.expiresAtMillis <= currentTimeMillis()) {
                 entries.remove(mediaId)
@@ -67,10 +49,10 @@ class StreamUrlCache(
         }
 
     fun clientName(mediaId: String): String? =
-        synchronized(entries) { entries[mediaId]?.stream?.clientName }
+        synchronized(lock) { entries[mediaId]?.stream?.clientName }
 
     fun generation(mediaId: String): Long =
-        synchronized(entries) { generations[mediaId] ?: 0L }
+        synchronized(lock) { generations[mediaId] ?: 0L }
 
     fun put(
         mediaId: String,
@@ -85,11 +67,9 @@ class StreamUrlCache(
     ): Boolean {
         val now = currentTimeMillis()
         val ttlMillis = expiresInSeconds.coerceAtLeast(0).toLong() * 1_000L
-        val expiresAtMillis =
-            runCatching { Math.addExact(now, ttlMillis) }
-                .getOrDefault(Long.MAX_VALUE)
+        val expiresAtMillis = (now + ttlMillis).let { if (it < now) Long.MAX_VALUE else it }
 
-        synchronized(entries) {
+        synchronized(lock) {
             if ((generations[mediaId] ?: 0L) != expectedGeneration) return false
             entries[mediaId] =
                 Entry(
@@ -109,7 +89,7 @@ class StreamUrlCache(
     }
 
     fun invalidate(mediaId: String) {
-        synchronized(entries) {
+        synchronized(lock) {
             entries.remove(mediaId)
             advanceGeneration(mediaId)
         }

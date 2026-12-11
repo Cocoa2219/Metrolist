@@ -21,6 +21,8 @@ class LruCache<K : Any, V : Any>(private val maxSize: Int) {
         }
     }
 
+    fun remove(key: K): V? = synchronized(lock) { entries.remove(key) }
+
     fun getOrPut(key: K, create: () -> V): V =
         synchronized(lock) {
             get(key) ?: create().also { set(key, it) }
