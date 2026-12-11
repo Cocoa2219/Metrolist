@@ -4,6 +4,10 @@ import UIKit
 
 @main
 struct MetrolistApp: App {
+    init() {
+        ConnectCryptoPrimitives.shared.bridge = CryptoKitConnectBridge()
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView().tint(Theme.accent)

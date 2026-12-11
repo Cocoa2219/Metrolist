@@ -98,7 +98,7 @@ class ConnectManager(
     ) {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val nsd = context.getSystemService(NsdManager::class.java)
-        private val store by lazy { ConnectStore(context) }
+        private val store by lazy { ConnectSecureStore(context) }
 
         private val _devices = MutableStateFlow<List<ConnectDevice>>(emptyList())
         val devices: StateFlow<List<ConnectDevice>> = _devices.asStateFlow()
@@ -602,7 +602,7 @@ class ConnectManager(
                 return null
             }
             val keyPair = ConnectCrypto.newKeyPair()
-            val ownPublic = keyPair.public.encoded
+            val ownPublic = keyPair.publicKey
             val secret = ConnectCrypto.agree(keyPair, request.public_key.toByteArray())
             val prompt =
                 LinkPrompt(
@@ -652,7 +652,7 @@ class ConnectManager(
             name: String,
         ): ByteArray? {
             val keyPair = ConnectCrypto.newKeyPair()
-            val ownPublic = keyPair.public.encoded
+            val ownPublic = keyPair.publicKey
             output.writeFrame(
                 Frame(link_request = LinkRequest(public_key = ownPublic.toByteString(), device_name = name)),
             )

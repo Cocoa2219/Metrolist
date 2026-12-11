@@ -9,7 +9,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import timber.log.Timber
+import co.touchlab.kermit.Logger
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -21,18 +21,19 @@ import javax.crypto.spec.GCMParameterSpec
  * the group key is additionally wrapped by a non-exportable Keystore key, so a copy restored onto
  * another phone can't be decrypted and that phone simply starts unlinked with a fresh identity.
  */
-internal class ConnectStore(context: Context) {
+actual class ConnectSecureStore actual constructor(context: Context) {
     private val prefs = context.getSharedPreferences("connect", Context.MODE_PRIVATE)
 
-    val deviceId: String
+    actual val deviceId: String
 
-    var groupKey: ByteArray? = null
-        private set
+    private var storedGroupKey: ByteArray? = null
+
+    actual val groupKey: ByteArray? get() = storedGroupKey
 
     init {
-        groupKey = prefs.getString(KEY_GROUP_KEY, null)?.let { stored ->
+        storedGroupKey = prefs.getString(KEY_GROUP_KEY, null)?.let { stored ->
             runCatching { unwrap(Base64.decode(stored, Base64.NO_WRAP)) }
-                .onFailure { Timber.tag(TAG).w(it, "Group key unreadable, resetting Connect identity") }
+                .onFailure { Logger.w(it, tag = TAG) { "Group key unreadable, resetting Connect identity" } }
                 .getOrNull()
                 ?: run {
                     prefs.edit().clear().apply()
@@ -44,21 +45,20 @@ internal class ConnectStore(context: Context) {
                 .also { prefs.edit().putString(KEY_DEVICE_ID, it).apply() }
     }
 
-    fun setGroupKey(key: ByteArray?) {
-        groupKey = key
+    actual fun setGroupKey(key: ByteArray?) {
+        storedGroupKey = key
         prefs.edit().apply {
             if (key == null) remove(KEY_GROUP_KEY)
             else putString(KEY_GROUP_KEY, Base64.encodeToString(wrap(key), Base64.NO_WRAP))
         }.apply()
     }
 
-    /** deviceId -> last known name of every device this one has authenticated with. */
-    fun linkedDevices(): Map<String, String> =
+    actual fun linkedDevices(): Map<String, String> =
         prefs.getStringSet(KEY_LINKED, emptySet()).orEmpty().associate {
             it.substringBefore('\t') to it.substringAfter('\t')
         }
 
-    fun setLinkedDevices(devices: Map<String, String>) {
+    actual fun setLinkedDevices(devices: Map<String, String>) {
         prefs.edit().putStringSet(KEY_LINKED, devices.map { (id, name) -> "$id\t$name" }.toSet()).apply()
     }
 
