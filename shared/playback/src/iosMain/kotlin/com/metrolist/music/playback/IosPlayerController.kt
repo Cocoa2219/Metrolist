@@ -66,6 +66,7 @@ object IosPlayerController : PlayerController {
 
     override val events: Flow<PlayerEvent> get() = player.events
 
+    override val currentMediaId: String? get() = mediaMetadata.value?.id
     override val positionMs: Long get() = (current.positionSeconds * 1000).toLong()
     override val durationMs: Long? get() = current.durationSeconds.takeIf { it > 0 }?.let { (it * 1000).toLong() }
     override var playWhenReady: Boolean
@@ -180,6 +181,10 @@ object IosPlayerController : PlayerController {
         player.edit { state -> state.editUnshuffled { it.withRemovedRange(fromIndex, toIndex) } }
 
     override fun clearQueue() = player.stop()
+
+    override fun setQueueTitle(title: String?) {
+        player.queueTitle.value = title
+    }
 
     override fun toggleLike() {
         current.current?.let { player.toggleFavourite(it.id) }

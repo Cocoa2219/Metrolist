@@ -223,6 +223,8 @@ class PlayerConnection(
         MutableSharedFlow<PlayerEvent>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     override val events: Flow<PlayerEvent> = eventFlow
 
+    override val currentMediaId: String?
+        get() = player.currentMediaItem?.mediaId
     override val positionMs: Long
         get() = player.currentPosition
     override val durationMs: Long?
@@ -452,6 +454,11 @@ class PlayerConnection(
     ) = player.removeMediaItems(fromIndex, toIndex)
 
     override fun clearQueue() = player.clearMediaItems()
+
+    // [queueTitle] picks it up at the next timeline change.
+    override fun setQueueTitle(title: String?) {
+        service.queueTitle = title
+    }
 
     override fun stop() = player.stop()
 

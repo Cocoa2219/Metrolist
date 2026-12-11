@@ -89,6 +89,8 @@ interface PlayerController {
 
     val events: Flow<PlayerEvent>
 
+    /** Read from the player, so already the new item while the events of a transition are still being delivered. */
+    val currentMediaId: String?
     val positionMs: Long
     val durationMs: Long?
     var playWhenReady: Boolean
@@ -175,6 +177,8 @@ interface PlayerController {
     )
 
     fun clearQueue()
+
+    fun setQueueTitle(title: String?)
 
     fun toggleLike()
 
