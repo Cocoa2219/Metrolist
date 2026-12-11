@@ -119,9 +119,6 @@ struct PadMiniPlayer: View {
             .padding(.trailing, 19)
             .frame(height: Theme.Size.padMiniPlayerHeight)
             .frame(maxWidth: Theme.Size.padMiniPlayerWidth)
-            // The material keeps the bar legible over any content, and on screen should the system
-            // drop the glass layer.
-            .background(.regularMaterial, in: .capsule)
             .glassEffect(.regular.interactive(), in: .capsule)
         }
         .miniPlayerPull(pull)
