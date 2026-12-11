@@ -435,19 +435,19 @@ object IosPlayer {
         loadMoreIfNeeded()
         loadJob = scope.launch {
             try {
-                AVAudioSession.sharedInstance().setActive(true, error = null)
-                val start = pendingStartSeconds
                 val item =
                     if (SampleMode.isEnabled) {
-                        open(previewAsset(track), start)
+                        open(previewAsset(track))
                     } else {
                         try {
-                            open(streamAsset(track), start)
+                            open(streamAsset(track))
                         } catch (e: ItemFailedException) {
                             // The URL may be a cached one that has stopped working: resolve a fresh one, once.
                             Logger.w("Stream of ${track.id} did not open, resolving it again", e, TAG)
                             streamResolver.cache.invalidate(track.id)
-                            open(streamAsset(track), start)
+                            // Without an item a seek made meanwhile moves the start again.
+                            player.replaceCurrentItemWithPlayerItem(null)
+                            open(streamAsset(track))
                         }
                     }
                 pendingStartSeconds = 0.0
@@ -479,11 +479,13 @@ object IosPlayer {
         }
     }
 
-    /** Puts [asset] into the player and starts it at [startSeconds]; returns once the item has opened. */
-    private suspend fun open(asset: AVURLAsset, startSeconds: Double): AVPlayerItem {
+    /** Puts [asset] into the player and starts it at the pending position; returns once the item has opened. */
+    private suspend fun open(asset: AVURLAsset): AVPlayerItem {
         val item = AVPlayerItem.playerItemWithAsset(asset)
+        AVAudioSession.sharedInstance().setActive(true, error = null)
         player.replaceCurrentItemWithPlayerItem(item)
-        if (startSeconds > 0) player.seekToTime(seconds(startSeconds))
+        val start = pendingStartSeconds
+        if (start > 0) player.seekToTime(seconds(start))
         startPlayer()
         // A stream that cannot be opened only shows in the item's status, never as a notification.
         while (item.status == AVPlayerItemStatusUnknown) delay(100)
@@ -614,6 +616,7 @@ object IosPlayer {
             try {
                 recordResolvedSong(this, metadata, playback.videoDetails?.lengthSeconds?.toIntOrNull())
                 playback.format.contentLength?.let { upsert(playback.toFormatEntity(track.id, it)) }
+                recordRelatedSongs(this, track.id)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {

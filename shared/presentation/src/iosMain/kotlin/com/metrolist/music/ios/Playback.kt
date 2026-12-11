@@ -33,4 +33,5 @@ fun itemOf(track: PlayerTrack): Item =
         artistId = track.artistId,
         album = track.album,
         albumId = track.albumId,
+        metadata = track.metadata,
     )

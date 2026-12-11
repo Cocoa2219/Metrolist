@@ -1,7 +1,12 @@
 package com.metrolist.music.playback
 
+import com.metrolist.innertube.YouTube
+import com.metrolist.innertube.models.SongItem
+import com.metrolist.innertube.models.WatchEndpoint
 import com.metrolist.music.db.MusicDatabase
+import com.metrolist.music.db.entities.RelatedSongMap
 import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.models.toMediaMetadata
 import kotlinx.coroutines.flow.first
 
 /**
@@ -29,4 +34,18 @@ suspend fun recordResolvedSong(
         if (updated.isVideo != metadata.isVideoSong) updated = updated.copy(isVideo = metadata.isVideoSong)
         if (updated != song.song) database.update(updated)
     }
+}
+
+/** Fetches and stores the songs related to [mediaId], which the home recommendations are built from, unless they are stored already. */
+suspend fun recordRelatedSongs(
+    database: MusicDatabase,
+    mediaId: String,
+) {
+    if (database.hasRelatedSongs(mediaId)) return
+    val relatedEndpoint = YouTube.next(WatchEndpoint(videoId = mediaId)).getOrNull()?.relatedEndpoint ?: return
+    val relatedPage = YouTube.related(relatedEndpoint).getOrNull() ?: return
+    relatedPage.songs
+        .map(SongItem::toMediaMetadata)
+        .onEach { database.insert(it) }
+        .forEach { database.insert(RelatedSongMap(songId = mediaId, relatedSongId = it.id)) }
 }
