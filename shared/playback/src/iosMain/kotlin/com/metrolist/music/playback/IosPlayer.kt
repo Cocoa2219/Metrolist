@@ -84,6 +84,9 @@ object IosPlayer {
     private var artwork: MPMediaItemArtwork? = null
     private var failedInARow = 0
 
+    // ponytail: no stored song hints and no URL cache use yet; the iOS PlayerController step wires the database in.
+    private val streamResolver = SongStreamResolver { null }
+
     val state: StateFlow<PlayerState> = mutableState.asStateFlow()
 
     init {
@@ -278,7 +281,7 @@ object IosPlayer {
     }
 
     private suspend fun streamAsset(track: PlayerTrack): AVURLAsset {
-        val playback = InnerTubeXPlayer.playerResponseForPlayback(track.id, audioQuality = streamAudioQuality(AudioQuality.AUTO, isMetered = false)).getOrThrow()
+        val playback = streamResolver.resolve(track.id, AudioQuality.AUTO, isMetered = false).getOrThrow()
         val url = requireNotNull(NSURL.URLWithString(playback.streamUrl)) { "Invalid stream URL" }
         return AVURLAsset.URLAssetWithURL(url, options = mapOf<Any?, Any?>("AVURLAssetHTTPHeaderFieldsKey" to playback.streamHeaders))
     }

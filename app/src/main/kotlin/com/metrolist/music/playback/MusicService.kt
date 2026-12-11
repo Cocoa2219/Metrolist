@@ -101,7 +101,6 @@ import com.google.common.util.concurrent.MoreExecutors
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.WatchEndpoint
-import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.lastfm.LastFM
 import com.metrolist.music.MainActivity
 import com.metrolist.music.R
@@ -172,7 +171,6 @@ import com.metrolist.music.constants.SkipSilenceKey
 import com.metrolist.music.constants.StopMusicOnTaskClearKey
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.Event
-import com.metrolist.music.db.entities.FormatEntity
 import com.metrolist.music.db.entities.LyricsEntity
 import com.metrolist.music.db.entities.PlaylistEntity
 import com.metrolist.music.db.entities.RelatedSongMap
@@ -222,9 +220,7 @@ import com.metrolist.music.utils.ScrobbleManager
 import com.metrolist.music.utils.SyncUtils
 import com.metrolist.music.utils.getArtistSeparator
 import com.metrolist.music.utils.joinToArtistString
-import com.metrolist.extraction.CachedStreamUrl
 import com.metrolist.extraction.InnerTubeXPlayer
-import com.metrolist.extraction.StreamUrlCache
 import com.metrolist.extraction.withResolvedStream
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
@@ -511,7 +507,8 @@ class MusicService :
     private var cachedAutoLoadMore = true
 
     // URL cache for stream URLs - class-level so it can be invalidated on errors
-    private val songUrlCache = StreamUrlCache()
+    private val streamResolver = SongStreamResolver { database.songEntity(it) }
+    private val songUrlCache get() = streamResolver.cache
 
     // Tracks mediaIds for which a recoverSong() coroutine is currently in flight.
     //
@@ -3848,15 +3845,7 @@ class MusicService :
             Timber.tag(TAG).i("FETCHING STREAM: $mediaId | quality=$audioQuality")
             val playbackData =
                 runBlocking(Dispatchers.IO) {
-                    val song = database.songEntity(mediaId)
-                    InnerTubeXPlayer.playerResponseForPlayback(
-                        mediaId,
-                        audioQuality = streamAudioQuality(audioQuality, connectivityManager.isActiveNetworkMetered),
-                        contentHints = ContentHints(
-                            isExplicit = song?.explicit,
-                            isUploaded = song?.isUploaded,
-                        ),
-                    )
+                    streamResolver.resolve(mediaId, audioQuality, connectivityManager.isActiveNetworkMetered)
                 }.getOrElse { throwable ->
                     when (throwable) {
                         is PlaybackException -> {
@@ -3914,25 +3903,7 @@ class MusicService :
 
                 format.contentLength?.let { contentLength ->
                     database.query {
-                        upsert(
-                            FormatEntity(
-                                id = mediaId,
-                                itag = format.itag,
-                                mimeType = format.mimeType.substringBefore(";"),
-                                codecs =
-                                    format.mimeType
-                                        .substringAfter("codecs=", missingDelimiterValue = "")
-                                        .substringBefore(";")
-                                        .trim()
-                                        .removeSurrounding("\""),
-                                bitrate = format.bitrate,
-                                sampleRate = format.audioSampleRate,
-                                contentLength = contentLength,
-                                loudnessDb = loudnessDb,
-                                perceptualLoudnessDb = perceptualLoudnessDb,
-                                playbackUrl = nonNullPlayback.playbackTracking?.videostatsPlaybackUrl?.baseUrl,
-                            ),
-                        )
+                        upsert(nonNullPlayback.toFormatEntity(mediaId, contentLength))
                     }
                 } ?: Timber.tag(TAG).w("Skipping format persistence without content length for $mediaId")
                 recoverSongDeduped(mediaId, nonNullPlayback)
@@ -3941,30 +3912,10 @@ class MusicService :
                     Timber.tag(TAG).d("Cleared bypass cache flag for $mediaId after fresh fetch")
                 }
 
-                val streamUrl = nonNullPlayback.streamUrl
                 currentStreamClient.value = nonNullPlayback.streamClient
 
-                songUrlCache.put(
-                    mediaId = mediaId,
-                    url = streamUrl,
-                    requestHeaders = nonNullPlayback.streamHeaders,
-                    clientName = nonNullPlayback.streamClient,
-                    expiresInSeconds = nonNullPlayback.streamExpiresInSeconds,
-                    requireBoundedRange = nonNullPlayback.requireBoundedRange,
-                    rangeChunkSizeBytes = nonNullPlayback.rangeChunkSizeBytes,
-                    useRangeChunks = nonNullPlayback.useRangeChunks,
-                    expectedGeneration = cacheGeneration,
-                )
-
                 return@Factory dataSpec.withResolvedStream(
-                    CachedStreamUrl(
-                        url = streamUrl,
-                        requestHeaders = nonNullPlayback.streamHeaders,
-                        clientName = nonNullPlayback.streamClient,
-                        requireBoundedRange = nonNullPlayback.requireBoundedRange,
-                        rangeChunkSizeBytes = nonNullPlayback.rangeChunkSizeBytes,
-                        useRangeChunks = nonNullPlayback.useRangeChunks,
-                    ),
+                    streamResolver.remember(mediaId, nonNullPlayback, cacheGeneration),
                 )
             }
         }
@@ -4769,18 +4720,10 @@ class MusicService :
     suspend fun getStreamUrl(mediaId: String): String? =
         withContext(Dispatchers.IO) {
             try {
-                val song = database.songEntity(mediaId)
-                val playbackData =
-                    InnerTubeXPlayer
-                        .playerResponseForPlayback(
-                            videoId = mediaId,
-                            audioQuality = streamAudioQuality(audioQuality, connectivityManager.isActiveNetworkMetered),
-                            contentHints = ContentHints(
-                                isExplicit = song?.explicit,
-                                isUploaded = song?.isUploaded,
-                            ),
-                        ).getOrNull()
-                playbackData?.streamUrl
+                streamResolver
+                    .resolve(mediaId, audioQuality, connectivityManager.isActiveNetworkMetered)
+                    .getOrNull()
+                    ?.streamUrl
             } catch (e: Exception) {
                 timber.log.Timber.e(e, "Failed to get stream URL for Cast")
                 null

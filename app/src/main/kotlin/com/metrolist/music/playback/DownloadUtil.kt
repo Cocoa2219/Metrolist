@@ -25,19 +25,14 @@ import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.SongItem
-import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.music.constants.AudioQuality
 import com.metrolist.music.constants.AudioQualityKey
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.AlbumEntity
-import com.metrolist.music.db.entities.FormatEntity
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.db.entities.SongEntity
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.toMediaMetadata
-import com.metrolist.extraction.CachedStreamUrl
-import com.metrolist.extraction.InnerTubeXPlayer
-import com.metrolist.extraction.StreamUrlCache
 import com.metrolist.extraction.withResolvedStream
 import com.metrolist.music.utils.enumPreference
 import kotlinx.coroutines.CoroutineScope
@@ -70,7 +65,8 @@ class DownloadUtil(
     private val TAG = "DownloadUtil"
     private val connectivityManager = context.getSystemService<ConnectivityManager>()!!
     private val audioQuality by enumPreference(context, AudioQualityKey, AudioQuality.AUTO)
-    private val songUrlCache = StreamUrlCache()
+    private val streamResolver = SongStreamResolver { database.songEntity(it) }
+    private val songUrlCache get() = streamResolver.cache
     private val streamHttpClient =
         OkHttpClient.Builder()
             .proxy(YouTube.proxy)
@@ -111,14 +107,10 @@ class DownloadUtil(
             val cacheGeneration = songUrlCache.generation(mediaId)
 
             val playbackData = runBlocking(Dispatchers.IO) {
-                val song = database.songEntity(mediaId)
-                InnerTubeXPlayer.playerResponseForPlayback(
+                streamResolver.resolve(
                     mediaId,
-                    audioQuality = streamAudioQuality(audioQuality, connectivityManager.isActiveNetworkMetered),
-                    contentHints = ContentHints(
-                        isExplicit = song?.explicit,
-                        isUploaded = song?.isUploaded,
-                    ),
+                    audioQuality,
+                    connectivityManager.isActiveNetworkMetered,
                     allowBoundedRange = false,
                 )
             }.getOrThrow()
@@ -151,25 +143,7 @@ class DownloadUtil(
 
             database.query {
                 if (actualContentLength != null) {
-                    upsert(
-                        FormatEntity(
-                            id = mediaId,
-                            itag = format.itag,
-                            mimeType = format.mimeType.substringBefore(";"),
-                            codecs =
-                                format.mimeType
-                                    .substringAfter("codecs=", missingDelimiterValue = "")
-                                    .substringBefore(";")
-                                    .trim()
-                                    .removeSurrounding("\""),
-                            bitrate = format.bitrate,
-                            sampleRate = format.audioSampleRate,
-                            contentLength = actualContentLength,
-                            loudnessDb = playbackData.audioConfig?.loudnessDb,
-                            perceptualLoudnessDb = playbackData.audioConfig?.perceptualLoudnessDb,
-                            playbackUrl = playbackData.playbackTracking?.videostatsPlaybackUrl?.baseUrl
-                        ),
-                    )
+                    upsert(playbackData.toFormatEntity(mediaId, actualContentLength))
                 } else {
                     deleteFormat(mediaId)
                 }
@@ -201,27 +175,7 @@ class DownloadUtil(
                     playbackData.streamUrl
                 }
 
-            songUrlCache.put(
-                mediaId = mediaId,
-                url = streamUrl,
-                requestHeaders = playbackData.streamHeaders,
-                clientName = playbackData.streamClient,
-                expiresInSeconds = playbackData.streamExpiresInSeconds,
-                requireBoundedRange = playbackData.requireBoundedRange,
-                rangeChunkSizeBytes = playbackData.rangeChunkSizeBytes,
-                useRangeChunks = playbackData.useRangeChunks,
-                expectedGeneration = cacheGeneration,
-            )
-            dataSpec.withResolvedStream(
-                CachedStreamUrl(
-                    url = streamUrl,
-                    requestHeaders = playbackData.streamHeaders,
-                    clientName = playbackData.streamClient,
-                    requireBoundedRange = playbackData.requireBoundedRange,
-                    rangeChunkSizeBytes = playbackData.rangeChunkSizeBytes,
-                    useRangeChunks = playbackData.useRangeChunks,
-                ),
-            )
+            dataSpec.withResolvedStream(streamResolver.remember(mediaId, playbackData, cacheGeneration, streamUrl))
         }
 
     val downloadNotificationHelper =
