@@ -31,20 +31,29 @@ class SleepTimer(
             onVolumeMultiplierChanged = onVolumeMultiplierChanged,
         )
 
-    var triggerTime by mutableLongStateOf(-1L)
-        private set
-    var pauseWhenSongEnd by mutableStateOf(false)
-        private set
+    // The Compose states only make readers recompose; the value always comes from the core, so a
+    // read right after a change never sees a collector that has not run yet.
+    private var triggerTimeState by mutableLongStateOf(-1L)
+    private var pauseWhenSongEndState by mutableStateOf(false)
+    val triggerTime: Long
+        get() {
+            triggerTimeState
+            return core.triggerTime.value
+        }
+    val pauseWhenSongEnd: Boolean
+        get() {
+            pauseWhenSongEndState
+            return core.pauseWhenSongEnd.value
+        }
     val isActive: Boolean
-        get() = core.isActive
+        get() = triggerTime != -1L || pauseWhenSongEnd
 
     init {
-        // Collected undispatched on the main thread, so the Compose state follows the core within the same call.
         scope.launch(Dispatchers.Main.immediate, CoroutineStart.UNDISPATCHED) {
-            core.triggerTime.collect { triggerTime = it }
+            core.triggerTime.collect { triggerTimeState = it }
         }
         scope.launch(Dispatchers.Main.immediate, CoroutineStart.UNDISPATCHED) {
-            core.pauseWhenSongEnd.collect { pauseWhenSongEnd = it }
+            core.pauseWhenSongEnd.collect { pauseWhenSongEndState = it }
         }
     }
 
