@@ -1018,11 +1018,14 @@ struct NowPlayingScrubber: View {
     @Environment(PlayerModel.self) private var player: PlayerModel
     /// The fraction under the finger while scrubbing.
     @State private var scrub: Double?
+    /// The fraction a seek was released at, shown until the player reports a position near it:
+    /// the old position would flash in between.
+    @State private var seeking: Double?
 
     var body: some View {
         let duration: Double = max(player.state.durationSeconds, 1)
         let live: Double = min(1, max(0, player.state.positionSeconds / duration))
-        let fraction: Double = scrub ?? live
+        let fraction: Double = scrub ?? seeking ?? live
         let tint: Color = NowPlayingSession.shared.tint
         VStack(spacing: 2) {
             NowPlayingBar(
@@ -1033,10 +1036,23 @@ struct NowPlayingScrubber: View {
                     scrub = value
                 },
                 onEnded: { (value: Double) in
+                    seeking = value
                     player.seek(to: value * duration)
                     scrub = nil
                 }
             )
+            .onChange(of: live) { (_: Double, now: Double) in
+                if let target: Double = seeking, abs(now - target) * duration < 2 {
+                    seeking = nil
+                }
+            }
+            .task(id: seeking) {
+                guard seeking != nil else { return }
+                try? await Task.sleep(for: .milliseconds(1500))
+                if !Task.isCancelled {
+                    seeking = nil
+                }
+            }
             HStack {
                 Text(verbatim: Theme.time(fraction * duration))
                 Spacer()
