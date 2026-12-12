@@ -594,7 +594,7 @@ struct LibraryListView: View {
     private var content: some View {
         let shown: [Item] = visible
         if !loaded {
-            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            SkeletonRows(artwork: rowArtwork)
         } else if shown.isEmpty {
             emptyState
         } else if hasLayoutChoice && layout == LibraryLayout.grid && !editMode.isEditing {

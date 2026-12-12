@@ -1484,7 +1484,7 @@ struct PlaylistPickerView: View {
                 if let playlists {
                     list(playlists)
                 } else {
-                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    SkeletonRows(artwork: Theme.Size.playlistRowArtwork)
                 }
             }
             .task {

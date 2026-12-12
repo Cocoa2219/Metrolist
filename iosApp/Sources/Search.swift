@@ -299,9 +299,7 @@ struct SearchView: View {
     }
 
     private var progress: some View {
-        ProgressView()
-            .frame(maxWidth: .infinity)
-            .padding(.top, SearchMetrics.emptyStateTop)
+        SkeletonRows(count: 8)
     }
 
     /// What stands in for a list with nothing in it: the empty state once the answer is in, progress until then.

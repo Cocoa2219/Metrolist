@@ -67,7 +67,7 @@ struct HomeView: View {
                 }
             }
         } else {
-            HomeSkeleton(metrics: metrics)
+            HomeSkeleton()
         }
     }
 
@@ -322,10 +322,11 @@ struct HomeStatusView: View {
 
 /// Grey stand-ins in the shape of the first shelves while the home loads.
 struct HomeSkeleton: View {
-    let metrics: HomeMetrics
+    @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.section) {
+        let metrics: HomeMetrics = HomeMetrics(regular: sizeClass == .regular)
+        return VStack(alignment: .leading, spacing: Theme.Spacing.section) {
             shelf(width: Theme.Size.topPickWidth, height: Theme.Size.topPickHeight, radius: Theme.Radius.topPick)
             shelf(width: metrics.card, height: metrics.card, radius: Theme.Radius.card)
             shelf(width: metrics.card, height: metrics.card, radius: Theme.Radius.card)
@@ -333,8 +334,8 @@ struct HomeSkeleton: View {
         .padding(.leading, metrics.margin)
         .frame(maxWidth: .infinity, alignment: .leading)
         .clipped()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: "Loading"))
+        .frame(maxHeight: .infinity, alignment: .top)
+        .skeleton()
     }
 
     private func shelf(width: CGFloat, height: CGFloat, radius: CGFloat) -> some View {

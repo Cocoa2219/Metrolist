@@ -6,14 +6,13 @@ import UIKit
 struct Loader<Value, Content: View>: View {
     let load: @MainActor () async throws -> Value
     @ViewBuilder let content: (Value) -> Content
-    /// Shown instead of the spinner while loading.
+    /// Shown instead of plain rows while loading.
     var loading: AnyView? = nil
 
     @State private var value: Value?
     @State private var failure: String?
     /// The error's own text, kept for copying: it is not something to show.
     @State private var failureDetail: String = ""
-    @State private var showsProgress: Bool = false
 
     var body: some View {
         Group {
@@ -34,18 +33,11 @@ struct Loader<Value, Content: View>: View {
                         Label("copy", systemImage: "doc.on.doc")
                     }
                 }
-            } else if !showsProgress {
-                // A page that loads quickly appears directly, without a flash of placeholder.
-                Color.clear
             } else if let loading {
                 loading
             } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                SkeletonRows()
             }
-        }
-        .task {
-            try? await Task.sleep(for: .milliseconds(300))
-            showsProgress = true
         }
         .task {
             if value == nil {

@@ -43,8 +43,6 @@ struct DetailLoader<Content: View>: View {
     let make: () -> DetailModel
     @ViewBuilder let content: (Detail, DetailState, DetailModel) -> Content
 
-    @Environment(\.morphHeaderID) private var headerID: MorphID?
-
     var body: some View {
         Loader(
             load: { () async throws -> ScreenBox<DetailModel> in
@@ -56,8 +54,7 @@ struct DetailLoader<Content: View>: View {
             content: { (box: ScreenBox<DetailModel>) in
                 DetailObserver(box: box, content: content)
             },
-            // A page that is a tab's root is not opened from an artwork and keeps the spinner.
-            loading: headerID == nil ? nil : AnyView(DetailSkeleton(kind: kind))
+            loading: AnyView(DetailSkeleton(kind: kind))
         )
     }
 }
@@ -78,7 +75,7 @@ struct DetailSkeleton: View {
                     DetailHeroImage(url: nil, height: DetailMetrics.heroHeight, horizontal: wide, morphs: true)
                         .frame(width: wide ? DetailMetrics.heroHeight : nil)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    ProgressView().padding(.top, 40)
+                    SkeletonRows(count: 8).padding(.top, 24)
                 }
             }
             .ignoresSafeArea(.container, edges: .top)
@@ -90,7 +87,7 @@ struct DetailSkeleton: View {
                         .padding(.top, DetailHeader.artworkTop(wide: wide, playlist: playlist))
                         .padding(.leading, wide ? DetailMetrics.padMargin : 0)
                         .frame(maxWidth: .infinity, alignment: wide ? Alignment.leading : Alignment.center)
-                    ProgressView().padding(.top, 40)
+                    SkeletonRows(count: 8).padding(.top, 24)
                 }
             }
         }

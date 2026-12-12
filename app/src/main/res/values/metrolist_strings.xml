@@ -1146,6 +1146,7 @@
     <string name="new_releases_unavailable">New releases aren\'t available right now</string>
     <string name="added_to_queue_notice">Added to queue</string>
     <string name="playing_next_notice">Playing next</string>
+    <string name="loading">Loading</string>
     <string name="removed_notice">Removed \"%1$s\"</string>
     <string name="restored_notice">Restored \"%1$s\"</string>
     <string name="queue_failed_notice">Couldn\'t add to the queue</string>

@@ -107,7 +107,7 @@ struct ChartsView: View {
                     }
                 }
             } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                HomeSkeleton()
             }
         }
         .task {
@@ -146,7 +146,7 @@ struct StatsView: View {
                     }
                 }
             } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                HomeSkeleton()
             }
         }
         .task {
