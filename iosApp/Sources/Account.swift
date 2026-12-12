@@ -414,8 +414,6 @@ private struct AppearanceSettingsPage: View {
                 Text("big").tag("BIG")
                 Text("small").tag("SMALL")
             }
-            SettingsToggle("swipe_song_to_add", isOn: settings.binding(BoolSetting.swipeSongToAdd))
-            SettingsToggle("swipe_song_to_remove", isOn: settings.binding(BoolSetting.swipeSongToRemove))
         } header: {
             Text("misc")
         }

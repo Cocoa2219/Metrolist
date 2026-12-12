@@ -585,9 +585,8 @@ struct TrackRow: View {
     private var isCurrent: Bool { player.currentID == item.id }
 }
 
-/// Android's SwipeToSongBox for rows outside a List: dragged to the right the song plays next, to the
-/// left it joins the queue. With only "swipe to remove" on, either way takes the row out where
-/// `onRemove` is given.
+/// The song swipe for rows outside a List, where system swipe actions do not exist: dragged to the
+/// right the song plays next; to the left it is removed where `onRemove` is given, else it joins the queue.
 struct SongSwipe: ViewModifier {
     let item: Item
     var onRemove: (() -> Void)? = nil
@@ -596,18 +595,12 @@ struct SongSwipe: ViewModifier {
 
     private static let threshold: CGFloat = 96
 
-    private var adds: Bool {
-        item.kind == ItemKind.song && AppSettings.shared.isOn(BoolSetting.swipeSongToAdd)
-    }
-
-    private var removes: Bool {
-        !adds && onRemove != nil && AppSettings.shared.isOn(BoolSetting.swipeSongToRemove)
-    }
+    private var isSong: Bool { item.kind == ItemKind.song }
 
     private var isArmed: Bool { abs(offset) >= SongSwipe.threshold }
 
     func body(content: Content) -> some View {
-        if adds || removes {
+        if isSong {
             content
                 // The row's button would otherwise also act when the swipe is let go over it.
                 .disabled(offset != 0)
@@ -627,8 +620,8 @@ struct SongSwipe: ViewModifier {
 
     private var hint: some View {
         let right: Bool = offset > 0
-        let add: String = right ? "text.line.first.and.arrowtriangle.forward" : "text.line.last.and.arrowtriangle.forward"
-        return Image(systemName: removes ? "minus.circle" : add)
+        let left: String = onRemove != nil ? "trash" : "text.line.last.and.arrowtriangle.forward"
+        return Image(systemName: right ? "text.line.first.and.arrowtriangle.forward" : left)
             .font(Font.title3)
             .foregroundStyle(isArmed ? Theme.accent : Color.secondary)
             .frame(maxWidth: .infinity, alignment: right ? Alignment.leading : Alignment.trailing)
@@ -645,10 +638,10 @@ struct SongSwipe: ViewModifier {
             .onEnded { (value: DragGesture.Value) in
                 let moved: CGFloat = SongSwipe.offset(for: value.translation)
                 guard abs(moved) >= SongSwipe.threshold else { return }
-                if removes {
-                    onRemove?()
-                } else if moved > 0 {
+                if moved > 0 {
                     ItemActions.playNext(item)
+                } else if let onRemove {
+                    onRemove()
                 } else {
                     ItemActions.addToQueue(item)
                 }

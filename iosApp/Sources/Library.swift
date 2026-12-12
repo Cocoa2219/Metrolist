@@ -650,18 +650,21 @@ struct LibraryListView: View {
                 .listRowInsets(rowInsets)
                 .deleteDisabled(item.id == likedSongsID)
                 .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                    if item.kind == ItemKind.song, AppSettings.shared.isOn(BoolSetting.swipeSongToAdd) {
+                    if item.kind == ItemKind.song {
                         Button {
                             ItemActions.playNext(item)
                         } label: {
                             Label("play_next", systemImage: "text.line.first.and.arrowtriangle.forward")
+                                .labelStyle(.iconOnly)
                         }
                         .tint(Theme.accent)
                         Button {
                             ItemActions.addToQueue(item)
                         } label: {
                             Label("add_to_queue", systemImage: "text.line.last.and.arrowtriangle.forward")
+                                .labelStyle(.iconOnly)
                         }
+                        .tint(Color.orange)
                     }
                 }
         }
