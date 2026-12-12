@@ -1264,7 +1264,8 @@ struct DetailTrackRow: View {
         }
         .offlineDimmed(item)
         .songSwipe(item, onRemove: onRemove)
-        .itemContextMenu(item, removal: removal)
+        // Only album pages number their rows.
+        .itemContextMenu(item, removal: removal, onAlbumPage: isNumbered)
     }
 
     private var removal: ItemRemoval? {

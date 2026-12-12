@@ -459,6 +459,9 @@ private struct AppearanceSettingsPage: View {
                 Text("search").tag("SEARCH")
                 Text("filter_library").tag("LIBRARY")
             }
+            .onChange(of: settings.text(TextSetting.defaultOpenTab)) {
+                AppModel.forgetLastTab()
+            }
             Picker("grid_cell_size", selection: settings.binding(TextSetting.gridItemSize)) {
                 Text("big").tag("BIG")
                 Text("small").tag("SMALL")
@@ -570,12 +573,43 @@ private struct PlayerSettingsPage: View {
 
     var body: some View {
         Form {
+            qualitySection
             audioSection
             queueSection
             miscSection
         }
         .navigationTitle("player_and_audio")
         .navigationBarTitleDisplayMode(.inline)
+        .task {
+            for await format in SettingsKt.playingStreamFormat() {
+                playingFormat = format
+            }
+        }
+    }
+
+    /// The stream the current song plays from, e.g. "AAC 128 kbps".
+    @State private var playingFormat: String?
+
+    private var qualitySection: some View {
+        Section {
+            qualityPicker("audio_quality", setting: TextSetting.audioQuality)
+            qualityPicker("download_audio_quality", setting: TextSetting.downloadAudioQuality)
+        } footer: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("audio_quality_ios_footer")
+                if let playingFormat: String = playingFormat {
+                    Text(verbatim: String(format: String(localized: "audio_quality_playing_now"), playingFormat))
+                }
+            }
+        }
+    }
+
+    private func qualityPicker(_ title: LocalizedStringKey, setting: TextSetting) -> some View {
+        Picker(title, selection: settings.binding(setting)) {
+            Text("audio_quality_auto").tag("AUTO")
+            Text("audio_quality_high").tag("HIGH")
+            Text("audio_quality_low").tag("LOW")
+        }
     }
 
     private var audioSection: some View {

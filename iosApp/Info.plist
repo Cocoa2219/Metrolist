@@ -36,12 +36,30 @@
 	<string>Metrolist finds your other devices on this network so that they can control each other's playback.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Metrolist listens through the microphone to recognize the song that is playing around you.</string>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.metrolist.music.item</string>
+			<key>UTTypeDescription</key>
+			<string>Metrolist item</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+		</dict>
+	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
 	</array>
 	<key>UILaunchScreen</key>
-	<dict/>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+		<key>UIImageName</key>
+		<string>LaunchIcon</string>
+	</dict>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>

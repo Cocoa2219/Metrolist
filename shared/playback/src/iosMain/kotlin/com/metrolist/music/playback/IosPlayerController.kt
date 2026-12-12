@@ -1,6 +1,7 @@
 package com.metrolist.music.playback
 
 import co.touchlab.kermit.Logger
+import com.metrolist.music.core.localizedString
 import com.metrolist.music.core.nowLocalDateTime
 import com.metrolist.innertube.YouTube
 import com.metrolist.music.db.MusicDatabase
@@ -27,6 +28,9 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import platform.MediaPlayer.MPRemoteCommandCenter
+import platform.MediaPlayer.MPRemoteCommandHandlerStatusNoSuchContent
+import platform.MediaPlayer.MPRemoteCommandHandlerStatusSuccess
 
 /**
  * [IosPlayer] as the shared [PlayerController]. Call it on the main thread, like the player.
@@ -265,6 +269,24 @@ object IosPlayerController : PlayerController {
             } catch (e: Throwable) {
                 Logger.w("Could not change ${song.id} in the library", e, "IosPlayerController")
             }
+        }
+    }
+
+    init {
+        // The lock screen and Control Centre's like, in step with the app's star.
+        val like = MPRemoteCommandCenter.sharedCommandCenter().likeCommand
+        like.localizedTitle = localizedString("like")
+        like.localizedShortTitle = localizedString("like")
+        like.addTargetWithHandler { _ ->
+            if (current.current == null) return@addTargetWithHandler MPRemoteCommandHandlerStatusNoSuchContent
+            toggleLike()
+            MPRemoteCommandHandlerStatusSuccess
+        }
+        scope.launch {
+            combine(currentSong, player.state.map { it.isCurrentFavourite }.distinctUntilChanged()) { song, favourite ->
+                // An episode is saved for later instead, as toggleLike does.
+                if (SampleMode.isEnabled) favourite else song?.song?.let { if (it.isEpisode) it.inLibrary != null else it.liked } == true
+            }.distinctUntilChanged().collect { like.active = it }
         }
     }
 

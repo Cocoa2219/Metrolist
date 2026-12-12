@@ -12,6 +12,7 @@ import com.metrolist.innertube.models.WatchEndpoint
 import com.metrolist.lastfm.LastFM
 import com.metrolist.music.constants.AudioNormalizationKey
 import com.metrolist.music.constants.AudioQuality
+import com.metrolist.music.constants.AudioQualityKey
 import com.metrolist.music.constants.AutoSkipNextOnErrorKey
 import com.metrolist.music.constants.AutoplayKey
 import com.metrolist.music.constants.CrossfadeDurationKey
@@ -53,9 +54,11 @@ import com.metrolist.music.models.PersistQueue
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.Queue
 import com.metrolist.music.playback.queues.YouTubeQueue
+import com.metrolist.music.ui.utils.resize
 import com.metrolist.music.utils.NetworkConnectivityObserver
 import com.metrolist.music.utils.ScrobbleManager
 import com.metrolist.music.utils.dataStore
+import com.metrolist.music.utils.higherResThumbnailCandidates
 import com.metrolist.music.utils.safeDataStoreEdit
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.ObjCObjectVar
@@ -124,6 +127,11 @@ import platform.AVFoundation.rate
 import platform.AVFoundation.replaceCurrentItemWithPlayerItem
 import platform.AVFoundation.seekToTime
 import platform.AVFoundation.volume
+import platform.CoreGraphics.CGImageCreateWithImageInRect
+import platform.CoreGraphics.CGImageGetHeight
+import platform.CoreGraphics.CGImageGetWidth
+import platform.CoreGraphics.CGImageRelease
+import platform.CoreGraphics.CGRectMake
 import platform.CoreMedia.CMTime
 import platform.CoreMedia.CMTimeGetSeconds
 import platform.CoreMedia.CMTimeMakeWithSeconds
@@ -137,6 +145,7 @@ import platform.Foundation.NSDate
 import platform.Foundation.NSJSONSerialization
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSError
+import platform.Foundation.NSHTTPURLResponse
 import platform.Foundation.NSNumber
 import platform.Foundation.NSOperationQueue
 import platform.Foundation.NSURL
@@ -184,6 +193,9 @@ private const val CROSSFADE_PREPARE_SECONDS = 10.0
 
 /** With less than this left of a track, a next track that only now became ready starts the plain way. */
 private const val CROSSFADE_MIN_SECONDS = 1.0
+
+/** The edge of the cover asked for the lock screen, sharp on the largest Control Centre tile. */
+private const val LOCK_SCREEN_ARTWORK_PIXELS = 1200
 
 object IosPlayer {
     private const val TAG = "IosPlayer"
@@ -306,6 +318,8 @@ object IosPlayer {
             },
         )
     internal val isMuted = MutableStateFlow(false)
+
+    /** Not stored: every launch starts at normal speed. */
     internal var speed = 1f
         private set
 
@@ -425,6 +439,9 @@ object IosPlayer {
             (event as? MPChangePlaybackPositionCommandEvent)?.let { seek(it.positionTime) }
             MPRemoteCommandHandlerStatusSuccess
         }
+        // Shuffle and repeat stay in the app; the like is set up by IosPlayerController, which knows the library.
+        commands.changeShuffleModeCommand.enabled = false
+        commands.changeRepeatModeCommand.enabled = false
     }
 
     /** Gives the player the library, so that live streams are resolved with the stored song and leave their song and format rows. */
@@ -667,6 +684,7 @@ object IosPlayer {
             player.rate = value
             fadingPlayer?.rate = value
         }
+        publishNowPlaying()
         mutableEvents.tryEmit(PlayerEvent.PlaybackParametersChanged(value, 1f))
     }
 
@@ -873,18 +891,34 @@ object IosPlayer {
         }
     }
 
+    /** The sharpest cover there is, as a square: the lock screen and Control Centre show nothing else. */
     private suspend fun loadArtwork(track: PlayerTrack) {
-        val image = track.artworkUrl?.let { url ->
-            try {
-                UIImage.imageWithData(fetch(url))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                null
-            }
-        } ?: return
+        val url = track.artworkUrl ?: return
+        // A video's larger frames may not exist; the URL the track came with always does.
+        val candidates = higherResThumbnailCandidates(url) + url.resize(LOCK_SCREEN_ARTWORK_PIXELS, LOCK_SCREEN_ARTWORK_PIXELS)
+        val image =
+            candidates.firstNotNullOfOrNull { candidate ->
+                try {
+                    UIImage.imageWithData(fetch(candidate))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    null
+                }
+            }?.let(::centreSquare) ?: return
         artwork = MPMediaItemArtwork(boundsSize = image.size) { _ -> image }
         publishNowPlaying()
+    }
+
+    /** [image] cut to its centre square when wider than tall; a 4:3 frame holds a 16:9 picture between bars, so the square is no taller than that. */
+    private fun centreSquare(image: UIImage): UIImage {
+        val source = image.CGImage ?: return image
+        val width = CGImageGetWidth(source).toDouble()
+        val height = CGImageGetHeight(source).toDouble()
+        if (width <= height) return image
+        val side = minOf(height, width * 9 / 16)
+        val cropped = CGImageCreateWithImageInRect(source, CGRectMake((width - side) / 2, (height - side) / 2, side, side)) ?: return image
+        return UIImage.imageWithCGImage(cropped).also { CGImageRelease(cropped) }
     }
 
     private class PreparedTrack(val track: PlayerTrack, val item: AVPlayerItem, val streamClient: String?)
@@ -1276,7 +1310,8 @@ object IosPlayer {
             streamResolver.cache[track.id] ?: run {
                 val generation = streamResolver.cache.generation(track.id)
                 val metered = connectivity?.isMetered == true
-                val playback = streamResolver.resolve(track.id, AudioQuality.AUTO, isMetered = metered).getOrThrow()
+                val quality = settings.value[AudioQualityKey].toEnum(AudioQuality.AUTO)
+                val playback = streamResolver.resolve(track.id, quality, isMetered = metered).getOrThrow()
                 record(track, playback)
                 resolvedIsVideo(playback.videoDetails?.musicVideoType)?.let { knowVideo(track, it) }
                 // Storing a song fetches it a second time, which is kept off mobile data.
@@ -1330,11 +1365,13 @@ object IosPlayer {
     private suspend fun fetch(url: String): NSData =
         suspendCancellableCoroutine { continuation ->
             val task =
-                NSURLSession.sharedSession.dataTaskWithURL(requireNotNull(NSURL.URLWithString(url)) { "Invalid URL" }) { data, _, error ->
-                    if (data != null) {
+                NSURLSession.sharedSession.dataTaskWithURL(requireNotNull(NSURL.URLWithString(url)) { "Invalid URL" }) { data, response, error ->
+                    // A missing video frame still comes with a placeholder picture.
+                    val status = (response as? NSHTTPURLResponse)?.statusCode ?: 200L
+                    if (data != null && status in 200L..299L) {
                         continuation.resume(data)
                     } else {
-                        continuation.resumeWithException(IllegalStateException(error?.localizedDescription ?: "No data"))
+                        continuation.resumeWithException(IllegalStateException(error?.localizedDescription ?: "No data ($status)"))
                     }
                 }
             continuation.invokeOnCancellation { task.cancel() }
@@ -1352,7 +1389,7 @@ object IosPlayer {
                     MPMediaItemPropertyAlbumTitle to it.album.orEmpty(),
                     MPMediaItemPropertyPlaybackDuration to state.durationSeconds,
                     MPNowPlayingInfoPropertyElapsedPlaybackTime to state.positionSeconds,
-                    MPNowPlayingInfoPropertyPlaybackRate to if (state.isPlaying) 1.0 else 0.0,
+                    MPNowPlayingInfoPropertyPlaybackRate to if (state.isPlaying) speed.toDouble() else 0.0,
                 ) + listOfNotNull(artwork?.let { art -> MPMediaItemPropertyArtwork to art })
             }
     }

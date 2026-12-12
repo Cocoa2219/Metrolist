@@ -27,7 +27,18 @@ struct RootView: View {
             if restored {
                 MainTabs()
             } else {
-                ProgressView().task {
+                // Home's own grey shapes while the session comes back, so that the launch screen gives way to the page.
+                NavigationStack {
+                    ScrollView {
+                        if app.selectedTab == AppTab.home {
+                            HomeSkeleton()
+                                .padding(.top, HomeMetrics.titleToContent)
+                        }
+                    }
+                    .scrollDisabled(true)
+                    .rootTitle(Text(app.selectedTab.titleKey))
+                }
+                .task {
                     try? await SessionKt.startSettingsSync(conjunction: String(localized: "and"))
                     app.account = try? await SessionKt.restoreSession()
                     restored = true
@@ -85,7 +96,7 @@ struct RootView: View {
 /// The shell: the fixed tabs (Search in the search role), the sidebar sections, the mini player and the
 /// sheets owned by the root. Compact width gets the bottom tab bar with the mini player as its
 /// accessory; an iPad at regular width gets the top tab bar / sidebar and a floating mini player
-/// inside each tab.
+/// over the tabs, beside the sidebar.
 struct MainTabs: View {
     @Environment(AppModel.self) private var app: AppModel
     @Environment(PlayerModel.self) private var player: PlayerModel
@@ -100,6 +111,7 @@ struct MainTabs: View {
             }
             .onChange(of: app.selectedTab) {
                 app.morph.finishNow()
+                app.rememberTab()
             }
             .task(id: app.reloadKey) {
                 await app.observePlaylists()
@@ -161,14 +173,28 @@ struct MainTabs: View {
                     PlaylistDetailsSheet(playlist: playlist)
                 }
             }
+            // From the phone mini player's menu; Now Playing and the iPad mini player present their own popover.
+            .sheet(isPresented: Binding<Bool>(
+                get: { NowPlayingSession.shared.showSleepTimer && !app.showNowPlaying && !usesPadLayout },
+                set: { (shown: Bool) in
+                    if !shown {
+                        NowPlayingSession.shared.showSleepTimer = false
+                    }
+                }
+            )) {
+                NowPlayingSleepSheet()
+            }
             .playlistPickerSheet(inNowPlaying: false)
+            .playlistDropAlerts()
             .modifier(ConnectLinkAlerts(isActive: !app.showAccount))
     }
 
     @ViewBuilder
     private var layout: some View {
         if usesPadLayout {
-            tabs
+            tabs.overlay {
+                PadMiniPlayerOverlay()
+            }
         } else {
             tabs.tabViewBottomAccessory {
                 MiniPlayer()
@@ -243,6 +269,9 @@ struct MainTabs: View {
             .tabPlacement(.sidebarOnly)
             ForEach(app.sidebarPlaylists) { (playlist: SidebarPlaylist) in
                 playlistTab(playlist)
+                    .dropDestination(for: ItemDrag.self) { (drags: [ItemDrag]) in
+                        app.drop(ItemDrag.items(drags), on: playlist)
+                    }
             }
         }
         .sectionActions {
@@ -312,6 +341,23 @@ struct MainTabs: View {
     }
 }
 
+/// Reports whether the sidebar is shown, from the tab on screen only. A view of its own so that tab
+/// switches, which it observes, do not re-evaluate the whole tab.
+private struct SidebarReporter: View {
+    let tab: AppTab
+
+    @Environment(AppModel.self) private var app: AppModel
+    @Environment(\.tabBarPlacement) private var placement: TabBarPlacement?
+
+    var body: some View {
+        Color.clear.onChange(of: app.selectedTab == tab ? placement == TabBarPlacement.sidebar : nil, initial: true) { (_: Bool?, shown: Bool?) in
+            if let shown {
+                app.sidebarShown = shown
+            }
+        }
+    }
+}
+
 /// One tab: its navigation stack, bound to the tab's path in `AppModel`, around the tab's root screen.
 struct TabRoot: View {
     let tab: AppTab
@@ -337,25 +383,14 @@ struct TabRoot: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if showsPadMiniPlayer {
-                // Only the room for the mini player: the player itself is in the overlay below.
+                // Only the room for the mini player: the player itself is in the shell's overlay.
                 Color.clear
                     .frame(height: Theme.Size.padMiniPlayerHeight)
                     .allowsHitTesting(false)
             }
         }
-        .overlay {
-            if showsPadMiniPlayer {
-                VStack(spacing: 10) {
-                    Spacer(minLength: 0)
-                    NoticeBanner()
-                    PadMiniPlayer(tab: tab)
-                        .padding(.horizontal, Theme.Spacing.padMargin)
-                        .padding(.bottom, 14)
-                }
-                // Pinned near the bottom edge of the window, over the home indicator's margin as in Apple
-                // Music: the keyboard covers it instead of lifting it.
-                .ignoresSafeArea(.all, edges: .bottom)
-            }
+        .background {
+            SidebarReporter(tab: tab)
         }
     }
 
@@ -423,5 +458,11 @@ struct SidebarAccountRow: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        // The row spans the sidebar: its trailing edge is where the iPad mini player may start.
+        .onGeometryChange(
+            for: CGFloat.self,
+            of: { (proxy: GeometryProxy) -> CGFloat in max(0, proxy.frame(in: .global).maxX) },
+            action: { (trailing: CGFloat) in app.sidebarTrailing = trailing }
+        )
     }
 }

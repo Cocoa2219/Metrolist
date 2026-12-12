@@ -168,6 +168,7 @@ struct SidebarPlaylist: Identifiable, Equatable {
     let id: String
     let title: String
     let thumbnail: String?
+    let isEditable: Bool
 }
 
 enum NowPlayingPanel: Hashable {
@@ -364,8 +365,16 @@ final class AppModel {
     private(set) var loginSwitchesChannel: Bool = false
     /// Set to offer the "add to playlist" sheet for an item.
     var playlistPickerItem: Item?
+    /// Set to open the lyrics share card from an item menu.
+    var lyricsShare: LyricsShareRequest?
     /// Set to offer Edit details for a playlist of the user's own.
     var editingPlaylist: Item?
+    /// A drop on a sidebar playlist that asks about duplicates or offers Retry.
+    var playlistDrop: PlaylistDrop?
+    /// Whether the sidebar is shown (beside the page on Wide, over it on Mid).
+    var sidebarShown: Bool = false
+    /// The trailing edge of the sidebar in the window, where the iPad mini player starts while it is shown.
+    var sidebarTrailing: CGFloat = 0
 
     /// Moods and genres shared by Search and Explore, with the reloadKey they were loaded under.
     @ObservationIgnored private var browseCategoriesCache: (key: String, value: [BrowseCategory])?
@@ -383,8 +392,9 @@ final class AppModel {
         return value
     }
 
+    /// The tab bar's tab of the last session, then the Default open tab setting.
     private static func defaultTab() -> AppTab {
-        let name: String = AppSettings.shared.text(TextSetting.defaultOpenTab)
+        let name: String = UserDefaults.standard.string(forKey: AppModel.lastTabKey) ?? AppSettings.shared.text(TextSetting.defaultOpenTab)
         if name == "SEARCH" {
             return AppTab.search
         }
@@ -392,6 +402,28 @@ final class AppModel {
             return AppTab.library
         }
         return AppTab.home
+    }
+
+    private static let lastTabKey: String = "app.lastTab"
+
+    /// Lets the Default open tab setting decide the next launch again, after the user changed it.
+    static func forgetLastTab() {
+        UserDefaults.standard.removeObject(forKey: lastTabKey)
+    }
+
+    /// Saves the selected tab for the next launch, under the setting's names. A sidebar destination is
+    /// not saved: the last tab bar tab opens instead.
+    func rememberTab() {
+        let name: String?
+        switch selectedTab {
+        case .home: name = "HOME"
+        case .search: name = "SEARCH"
+        case .library: name = "LIBRARY"
+        default: name = nil
+        }
+        if let name {
+            UserDefaults.standard.set(name, forKey: AppModel.lastTabKey)
+        }
     }
 
     /// Changes whenever loaded content is stale (other account, other data source); use it as a view id.
@@ -465,7 +497,7 @@ final class AppModel {
             // The liked and downloaded songs have their tabs in the Library section; the other built-ins take no songs.
             let fresh: [SidebarPlaylist] = items
                 .filter { (item: Item) -> Bool in !isBuiltInPlaylist(item.id) }
-                .map { (item: Item) -> SidebarPlaylist in SidebarPlaylist(id: item.id, title: item.title, thumbnail: item.thumbnail) }
+                .map { (item: Item) -> SidebarPlaylist in SidebarPlaylist(id: item.id, title: item.title, thumbnail: item.thumbnail, isEditable: item.isEditable) }
             if fresh != sidebarPlaylists {
                 sidebarPlaylists = fresh
                 for playlist: SidebarPlaylist in fresh {
@@ -566,6 +598,8 @@ final class PlayerModel {
     /// The tracks a skip forward / back goes to, for the mini player's pager.
     private(set) var nextTrack: PlayerTrack?
     private(set) var previousTrack: PlayerTrack?
+    /// 0.5...2; not stored, so 1 at every launch. Listen Together and Connect can change it too.
+    private(set) var speed: Float = 1
 
     init() {
         apply(IosPlayer.shared.state.value)
@@ -643,6 +677,11 @@ final class PlayerModel {
         }
         if new.favouriteIds != favouriteIds {
             favouriteIds = new.favouriteIds
+        }
+        // The speed is not part of the state; a change made elsewhere shows with the next state.
+        let playerSpeed: Float = IosPlayerController.shared.speed
+        if playerSpeed != speed {
+            speed = playerSpeed
         }
     }
 
@@ -733,6 +772,12 @@ final class PlayerModel {
         if !isGuest {
             IosPlayer.shared.toggleAutoplay()
         }
+    }
+
+    func setSpeed(_ value: Float) {
+        guard !isGuest else { return }
+        IosPlayerController.shared.setPlaybackSpeed(speed: value, pitch: 1)
+        speed = value
     }
 
     // Queue editing in terms of `state.upcoming` (offset 0 is the track after the current one).
@@ -851,15 +896,34 @@ enum ItemActions {
     }
 
     static func addToQueue(_ item: Item) {
+        addToQueue([item])
+    }
+
+    static func addToQueue(_ items: [Item]) {
         guard !refusedForGuest() else { return }
         Task {
-            let songs: [Item] = (try? await DetailKt.tracksOf(item: item)) ?? []
+            let songs: [Item] = await tracks(of: items)
             guard !songs.isEmpty else {
                 NoticeCenter.shared.show(String(localized: "queue_failed_notice"), symbol: "exclamationmark.triangle")
                 return
             }
             PlaybackKt.addItemsToQueue(items: songs)
             NoticeCenter.shared.show(String(localized: "added_to_queue_notice"), symbol: "text.line.last.and.arrowtriangle.forward")
+        }
+    }
+
+    /// Opens the lyrics share card. A song that is not playing only has the lyrics stored for it.
+    static func shareLyrics(_ item: Item, app: AppModel) {
+        Task {
+            for await state in LyricsKt.lyrics(trackId: item.id) where !state.isLoading {
+                if state.lines.isEmpty {
+                    NoticeCenter.shared.show(String(localized: "lyrics_not_found"), symbol: "quote.bubble")
+                } else {
+                    let lines: [String] = state.lines.map { (line: LyricLine) -> String in line.text }
+                    app.lyricsShare = LyricsShareRequest(track: PlaybackKt.trackOf(item: item), lines: lines)
+                }
+                return
+            }
         }
     }
 

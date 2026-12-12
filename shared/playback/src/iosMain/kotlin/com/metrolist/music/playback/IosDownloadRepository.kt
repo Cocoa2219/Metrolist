@@ -2,12 +2,15 @@ package com.metrolist.music.playback
 
 import co.touchlab.kermit.Logger
 import com.metrolist.music.constants.AudioQuality
+import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.appSupportDirectory
 import com.metrolist.music.core.nowLocalDateTime
 import com.metrolist.music.db.MusicDatabase
+import com.metrolist.music.extensions.toEnum
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.utils.NetworkConnectivityObserver
+import com.metrolist.music.utils.dataStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -192,7 +195,8 @@ class IosDownloadRepository(
     private suspend fun fetch(metadata: MediaMetadata) {
         val id = metadata.id
         val path = requireNotNull(downloadPath(id)) { "Not a song id: $id" }
-        val playback = resolver.resolve(id, AudioQuality.AUTO, isMetered = connectivity.isMetered).getOrThrow()
+        val quality = PlatformContext.INSTANCE.dataStore.data.first()[DownloadAudioQualityKey].toEnum(AudioQuality.AUTO)
+        val playback = resolver.resolve(id, quality, isMetered = connectivity.isMetered).getOrThrow()
         val written = downloadStream(playback, path)
         // A track queued without its metadata carries 0 for an unknown duration; the library uses -1.
         recordResolvedSong(

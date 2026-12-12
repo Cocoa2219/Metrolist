@@ -36,12 +36,17 @@ struct LibraryView: View {
     @State private var showNewPlaylist: Bool = false
     /// Bumped by a pull, which reads the local lists again.
     @State private var reloads: Int = 0
+    /// The step of the sync a pull started, while it runs.
+    @State private var syncStep: FullSyncStep?
     @AppStorage("library.signInCardDismissed") private var signInCardDismissed: Bool = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 SignInCard(compact: true, margin: margin, spaceBelow: 0, dismissed: $signInCardDismissed)
+                if let syncStep {
+                    syncStatus(syncStep)
+                }
                 pinnedGrid
                 // On iPad the sidebar lists the categories.
                 if !app.padLayout {
@@ -56,7 +61,7 @@ struct LibraryView: View {
         // The flow keeps the page current; a pull reads it again and syncs the library with the account, if there is one.
         .reloadable {
             reloads += 1
-            try? await LibraryActionsKt.syncNow()
+            await sync()
         }
         .task(id: reloads) {
             for await overview in LibraryKt.libraryOverview() {
@@ -82,6 +87,41 @@ struct LibraryView: View {
 
     private var margin: CGFloat {
         sizeClass == .regular ? Theme.Spacing.padMargin : Theme.Spacing.listMargin
+    }
+
+    private func syncStatus(_ step: FullSyncStep) -> some View {
+        HStack(spacing: 6) {
+            Text("login_syncing")
+            Text(LocalizedStringKey(step.key))
+                .contentTransition(.opacity)
+            Spacer(minLength: 8)
+            Text(verbatim: String(format: String(localized: "upload_progress"), Int(step.number), Int(step.count)))
+                .monospacedDigit()
+        }
+        .font(Font.footnote)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .padding(.horizontal, margin)
+        .padding(.vertical, 8)
+        .animation(.default, value: step.key)
+    }
+
+    /// A full sync with the account, if there is one: its steps show until it has finished, then a notice.
+    /// The auto sync shows nothing; its steps are only followed while this call runs.
+    private func sync() async {
+        let steps: Task<Void, Never> = Task {
+            for await step in LibraryActionsKt.fullSyncProgress() {
+                syncStep = step
+            }
+        }
+        let result: ManualSyncResult? = try? await LibraryActionsKt.syncNowReporting()
+        steps.cancel()
+        syncStep = nil
+        if result == ManualSyncResult.done {
+            NoticeCenter.shared.show(String(localized: "library_synced_notice"), symbol: "checkmark.circle")
+        } else if result == ManualSyncResult.failed {
+            NoticeCenter.shared.show(String(localized: "library_sync_failed_notice"), symbol: "exclamationmark.triangle")
+        }
     }
 
     @ViewBuilder
@@ -175,6 +215,7 @@ struct LibraryView: View {
                 LibraryPinnedCell(item: item, editing: editing)
             }
             .buttonStyle(.plain)
+            .draggable(ItemDrag(item))
             .contextMenu {
                 Button {
                     unpin(item)

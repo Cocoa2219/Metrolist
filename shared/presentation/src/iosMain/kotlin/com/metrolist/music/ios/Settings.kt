@@ -25,6 +25,8 @@ import com.metrolist.music.constants.AccompanistSungLineOpacityKey
 import com.metrolist.music.constants.AddToPlaylistPosition
 import com.metrolist.music.constants.AddToPlaylistPositionKey
 import com.metrolist.music.constants.AudioNormalizationKey
+import com.metrolist.music.constants.AudioQuality
+import com.metrolist.music.constants.AudioQualityKey
 import com.metrolist.music.constants.AutoLoadMoreKey
 import com.metrolist.music.constants.AutoDownloadOnLikeKey
 import com.metrolist.music.constants.AutoSkipNextOnErrorKey
@@ -126,6 +128,8 @@ import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.ioDispatcher
 import com.metrolist.music.listentogether.ListenTogetherServers
 import com.metrolist.music.lyrics.LyricsProviderRegistry
+import com.metrolist.music.playback.DownloadAudioQualityKey
+import com.metrolist.music.playback.IosPlayerController
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.safeDataStoreEdit
 import kotlinx.coroutines.CoroutineScope
@@ -245,6 +249,12 @@ enum class TextSetting(internal val key: Preferences.Key<String>, internal val d
 
     /** A SongSortType name: the order of the liked and downloaded songs, as on Android. */
     SONG_SORT_TYPE(SongSortTypeKey, SongSortType.CREATE_DATE.name),
+
+    /** An AudioQuality name (AUTO, HIGH, LOW); iOS plays AAC whatever it says, see streamAudioQuality. */
+    AUDIO_QUALITY(AudioQualityKey, AudioQuality.AUTO.name),
+
+    /** The same for downloads; iOS only, Android downloads follow AUDIO_QUALITY. */
+    DOWNLOAD_AUDIO_QUALITY(DownloadAudioQualityKey, AudioQuality.AUTO.name),
 }
 
 enum class IntSetting(internal val key: Preferences.Key<Int>, internal val default: Int) {
@@ -369,6 +379,15 @@ fun setInt(setting: IntSetting, value: Int) = store(setting.key, value)
 fun setFloat(setting: FloatSetting, value: Float) = store(setting.key, value)
 
 data class SettingOption(val code: String, val name: String)
+
+/** The stream the current song plays from, such as "AAC 128 kbps", for the audio quality footer; null while none is known. */
+fun playingStreamFormat(): Flow<String?> =
+    IosPlayerController.currentFormat.map { format ->
+        format?.let {
+            val codec = if (it.codecs.startsWith("mp4a")) "AAC" else it.codecs.substringBefore('.').uppercase()
+            "$codec ${it.bitrate / 1000} kbps"
+        }
+    }
 
 /** What the content language can be set to, next to [SYSTEM_DEFAULT]. */
 fun contentLanguages(): List<SettingOption> = LanguageCodeToName.map { SettingOption(it.key, it.value) }

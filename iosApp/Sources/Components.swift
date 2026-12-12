@@ -1,6 +1,8 @@
 import ImageIO
 import Shared
 import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - Artwork
 
@@ -887,6 +889,8 @@ struct ItemMenu: View {
     /// Now Playing's ellipsis: the like, Go to, Play next and Add to queue are elsewhere on the player.
     var inNowPlaying: Bool = false
     var showsAddToQueue: Bool = true
+    /// Off for the playing song itself (the mini player), which is already in the queue.
+    var showsPlayNext: Bool = true
     /// Replaces the default Play next (a queue row moves instead of being queued again).
     var onPlayNext: (() -> Void)? = nil
     var removal: ItemRemoval? = nil
@@ -901,6 +905,9 @@ struct ItemMenu: View {
             songSections
         } else {
             collectionSections
+        }
+        if !inNowPlaying {
+            shareSection
         }
         if let removal {
             Section {
@@ -938,8 +945,39 @@ struct ItemMenu: View {
             libraryButton
         }
         if let url: URL = ItemActions.shareURL(for: item) {
-            ShareLink(item: url) {
+            ShareLink(item: url, preview: SharePreview(shareTitle, image: ShareCover(url: item.thumbnail))) {
                 Label("share", systemImage: "square.and.arrow.up")
+            }
+        }
+    }
+
+    /// SharePreview has no subtitle line: the artist goes after the title.
+    private var shareTitle: String {
+        guard let artist: String = item.artist, !artist.isEmpty, !isArtist else { return item.title }
+        return item.title + " · " + artist
+    }
+
+    @ViewBuilder
+    private var shareSection: some View {
+        // The song menu leaves Copy link out; a song's share sheet has its own Copy.
+        let url: URL? = isSong ? nil : ItemActions.shareURL(for: item)
+        if url != nil || isSong {
+            Section {
+                if let url {
+                    Button {
+                        UIPasteboard.general.string = url.absoluteString
+                        NoticeCenter.shared.show(String(localized: "link_copied"), symbol: "link")
+                    } label: {
+                        Label("copy_link", systemImage: "link")
+                    }
+                }
+                if isSong {
+                    Button {
+                        ItemActions.shareLyrics(item, app: app)
+                    } label: {
+                        Label("share_lyrics", systemImage: "quote.bubble")
+                    }
+                }
             }
         }
     }
@@ -953,7 +991,9 @@ struct ItemMenu: View {
             // A guest suggests songs instead; the host decides what plays.
             if !player.isGuest {
                 if !inNowPlaying {
-                    playNextButton
+                    if showsPlayNext {
+                        playNextButton
+                    }
                     if showsAddToQueue {
                         addToQueueButton
                     }
@@ -1131,6 +1171,27 @@ struct ItemMenu: View {
     }
 }
 
+/// An item's cover for the share sheet's header, fetched only when the sheet asks for it.
+struct ShareCover: Transferable {
+    let url: String?
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: UTType.jpeg) { (cover: ShareCover) async throws -> Data in
+            guard let image: UIImage = await LyricsShareSheet.loadCover(cover.url),
+                  let data: Data = image.jpegData(compressionQuality: 0.9) else {
+                throw CocoaError(CocoaError.Code.fileReadUnknown)
+            }
+            return data
+        }
+    }
+}
+
+/// The lyrics share card asked for from an item menu, with the song's lines.
+struct LyricsShareRequest {
+    let track: PlayerTrack
+    let lines: [String]
+}
+
 /// "View artist": one button, or a submenu with an entry per artist when there are several.
 struct ArtistLinks: View {
     let artists: [ArtistRef]
@@ -1189,21 +1250,139 @@ struct ItemMenuButton: View {
 private struct ItemContextMenuModifier: ViewModifier {
     let item: Item
     let removal: ItemRemoval?
+    let onAlbumPage: Bool
 
     @Environment(AppModel.self) private var app: AppModel
     @Environment(PlayerModel.self) private var player: PlayerModel
 
+    /// A held song shrinks to its preview card; songs, albums and playlists can then be dragged
+    /// onto a sidebar playlist or the mini player.
     func body(content: Content) -> some View {
-        content.contextMenu {
-            ItemMenu(item: item, app: app, player: player, removal: removal)
+        if item.kind == ItemKind.song {
+            content
+                .draggable(ItemDrag(item))
+                .contextMenu {
+                    ItemMenu(item: item, app: app, player: player, removal: removal)
+                } preview: {
+                    SongPreviewCard(item: item, showsAlbumArrow: !onAlbumPage && item.albumId != nil)
+                }
+        } else if item.kind == ItemKind.album || item.kind == ItemKind.playlist {
+            content
+                .draggable(ItemDrag(item))
+                .contextMenu {
+                    ItemMenu(item: item, app: app, player: player, removal: removal)
+                }
+        } else {
+            content.contextMenu {
+                ItemMenu(item: item, app: app, player: player, removal: removal)
+            }
         }
     }
 }
 
 extension View {
-    /// Long-press menu with the standard item actions.
-    func itemContextMenu(_ item: Item, removal: ItemRemoval? = nil) -> some View {
-        modifier(ItemContextMenuModifier(item: item, removal: removal))
+    /// Long-press menu with the standard item actions. `onAlbumPage` drops the preview's arrow to the album.
+    func itemContextMenu(_ item: Item, removal: ItemRemoval? = nil, onAlbumPage: Bool = false) -> some View {
+        modifier(ItemContextMenuModifier(item: item, removal: removal, onAlbumPage: onAlbumPage))
+    }
+}
+
+/// The card a held song shrinks to: cover, title, artist and album. The arrow only marks the way to
+/// the album (the menu's "View album"); a context menu preview takes no taps of its own.
+private struct SongPreviewCard: View {
+    let item: Item
+    let showsAlbumArrow: Bool
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Artwork(url: item.thumbnail, size: 92, radius: 8)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: item.title)
+                    .font(Font.headline)
+                    .lineLimit(2)
+                if let artist: String = item.artists.count > 1 ? item.artists.map({ (ref: ArtistRef) -> String in ref.name }).joined(separator: ", ") : item.artist ?? item.subtitle {
+                    Text(verbatim: artist)
+                        .font(Font.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                if let album: String = item.album {
+                    HStack(spacing: 4) {
+                        Text(verbatim: album)
+                            .lineLimit(1)
+                        if showsAlbumArrow {
+                            Image(systemName: "chevron.right")
+                                .font(Font.caption.weight(.semibold))
+                        }
+                    }
+                    .font(Font.subheadline)
+                    .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .frame(width: 320)
+    }
+}
+
+extension UTType {
+    /// Declared in Info.plist; only this app reads it.
+    static let metrolistItem: UTType = UTType(exportedAs: "com.metrolist.music.item")
+}
+
+/// What a dragged song, album or playlist carries: its id. Drags stay inside the app, so the item
+/// itself waits in `held` for the drop to read back.
+struct ItemDrag: Codable, Transferable {
+    let id: String
+
+    // ponytail: dropped wholesale past 50 entries; a drop lands long before that many more drags start.
+    private static var held: [String: Item] = [:]
+
+    init(_ item: Item) {
+        id = item.id
+        if ItemDrag.held.count > 50 {
+            ItemDrag.held.removeAll()
+        }
+        ItemDrag.held[item.id] = item
+    }
+
+    static func items(_ drags: [ItemDrag]) -> [Item] {
+        drags.compactMap { (drag: ItemDrag) -> Item? in held[drag.id] }
+    }
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: UTType.metrolistItem)
+    }
+}
+
+/// The mini player as a drop target: what is dropped on it is added to the queue. Outlined while a drag is over it.
+private struct QueueDrop: ViewModifier {
+    @State private var targeted: Bool = false
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                Capsule()
+                    .strokeBorder(Theme.accent, lineWidth: 2)
+                    .opacity(targeted ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
+            .animation(.snappy(duration: 0.2), value: targeted)
+            .dropDestination(for: ItemDrag.self) { (drags: [ItemDrag], _: CGPoint) -> Bool in
+                let items: [Item] = ItemDrag.items(drags)
+                guard !items.isEmpty else { return false }
+                ItemActions.addToQueue(items)
+                return true
+            } isTargeted: { (now: Bool) in
+                targeted = now
+            }
+    }
+}
+
+extension View {
+    func queueDrop() -> some View {
+        modifier(QueueDrop())
     }
 }
 
@@ -1986,6 +2165,22 @@ private struct PlaylistPickerSheet: ViewModifier {
                     .environment(player)
             }
         }
+        .sheet(isPresented: sharesLyrics) {
+            if let request: LyricsShareRequest = app.lyricsShare {
+                LyricsShareSheet(lines: request.lines, start: 0, track: request.track)
+            }
+        }
+    }
+
+    private var sharesLyrics: Binding<Bool> {
+        Binding<Bool>(
+            get: { app.lyricsShare != nil && app.showNowPlaying == inNowPlaying },
+            set: { (shown: Bool) in
+                if !shown {
+                    app.lyricsShare = nil
+                }
+            }
+        )
     }
 
     private var isPresented: Binding<Bool> {
@@ -2000,8 +2195,114 @@ private struct PlaylistPickerSheet: ViewModifier {
     }
 }
 
+/// Songs dropped on a sidebar playlist, waiting for the duplicates question or offered again after a failure.
+struct PlaylistDrop {
+    let items: [Item]
+    let playlist: SidebarPlaylist
+    var songs: [Item] = []
+    var duplicates: Int = 0
+    var failed: Bool = false
+}
+
+extension AppModel {
+    /// A drop on a sidebar playlist follows the picker's rules: asks when the playlist has some of the
+    /// songs already, offers Retry when they cannot be added. Ignored on a playlist the user cannot edit.
+    func drop(_ items: [Item], on playlist: SidebarPlaylist) {
+        guard playlist.isEditable, !items.isEmpty,
+              !items.contains(where: { (item: Item) -> Bool in item.id == playlist.id }) else { return }
+        Task {
+            let songs: [Item] = await ItemActions.tracks(of: items)
+            guard !songs.isEmpty else {
+                await raise(PlaylistDrop(items: items, playlist: playlist, failed: true))
+                return
+            }
+            let ids: [String] = songs.map { (song: Item) -> String in song.id }
+            let counts: [String: KotlinInt] = (try? await LibraryActionsKt.playlistDuplicateCounts(songIds: ids)) ?? [:]
+            let found: PlaylistDrop = PlaylistDrop(items: items, playlist: playlist, songs: songs, duplicates: Int(counts[playlist.id]?.intValue ?? 0))
+            if found.duplicates > 0 {
+                await raise(found)
+            } else {
+                await addDropped(found, skipDuplicates: false)
+            }
+        }
+    }
+
+    func addDropped(_ drop: PlaylistDrop, skipDuplicates: Bool) async {
+        do {
+            try await LibraryActionsKt.addToPlaylist(playlistId: drop.playlist.id, songs: drop.songs, skipDuplicates: skipDuplicates)
+            NoticeCenter.shared.show(String(format: String(localized: "added_to_playlist_notice"), drop.playlist.title), symbol: "text.badge.plus")
+        } catch {
+            var failed: PlaylistDrop = drop
+            failed.failed = true
+            await raise(failed)
+        }
+    }
+
+    /// Waits out the dismissal of the alert that may have started this (its binding clears
+    /// `playlistDrop`, and SwiftUI skips an alert asked for while another is still on screen).
+    private func raise(_ drop: PlaylistDrop) async {
+        try? await Task.sleep(for: .milliseconds(350))
+        playlistDrop = drop
+    }
+}
+
+/// The questions a drop on a sidebar playlist can raise, attached by the root.
+private struct PlaylistDropAlerts: ViewModifier {
+    @Environment(AppModel.self) private var app: AppModel
+
+    func body(content: Content) -> some View {
+        content
+            .alert("duplicates", isPresented: isPresented(failed: false)) {
+                if let drop: PlaylistDrop = app.playlistDrop {
+                    Button("add_anyway") {
+                        Task { await app.addDropped(drop, skipDuplicates: false) }
+                    }
+                    if Set(drop.songs.map { (song: Item) -> String in song.id }).count > 1 {
+                        Button("skip_duplicates") {
+                            Task { await app.addDropped(drop, skipDuplicates: true) }
+                        }
+                    }
+                }
+                Button("cancel", role: .cancel) {}
+            } message: {
+                let count: Int = app.playlistDrop?.duplicates ?? 0
+                Text(verbatim: count == 1
+                    ? String(localized: "duplicates_description_single")
+                    : String(format: String(localized: "duplicates_description_multiple"), count))
+            }
+            .alert(
+                Text(verbatim: String(format: String(localized: "add_to_playlist_failed"), app.playlistDrop?.playlist.title ?? "")),
+                isPresented: isPresented(failed: true)
+            ) {
+                if let drop: PlaylistDrop = app.playlistDrop {
+                    Button("retry") {
+                        app.drop(drop.items, on: drop.playlist)
+                    }
+                }
+                Button("cancel", role: .cancel) {}
+            }
+    }
+
+    private func isPresented(failed: Bool) -> Binding<Bool> {
+        Binding<Bool>(
+            get: { app.playlistDrop?.failed == failed },
+            set: { (shown: Bool) in
+                if !shown {
+                    app.playlistDrop = nil
+                }
+            }
+        )
+    }
+}
+
 extension View {
-    /// Presents the "add to playlist" sheet when an item menu asks for it. The root attaches it with
+    func playlistDropAlerts() -> some View {
+        modifier(PlaylistDropAlerts())
+    }
+}
+
+extension View {
+    /// Presents the "add to playlist" sheet and the lyrics share card when an item menu asks for them. The root attaches it with
     /// `inNowPlaying: false`, the Now Playing cover with `true`, so that exactly one of them presents.
     func playlistPickerSheet(inNowPlaying: Bool) -> some View {
         modifier(PlaylistPickerSheet(inNowPlaying: inNowPlaying))

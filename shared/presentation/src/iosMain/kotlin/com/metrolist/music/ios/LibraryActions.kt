@@ -6,6 +6,7 @@ import com.metrolist.innertube.utils.parseCookieString
 import com.metrolist.music.constants.AddToPlaylistPosition
 import com.metrolist.music.constants.AddToPlaylistPositionKey
 import com.metrolist.music.constants.InnerTubeCookieKey
+import com.metrolist.music.constants.LastFullSyncKey
 import com.metrolist.music.constants.YtmSyncKey
 import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.ioDispatcher
@@ -433,6 +434,49 @@ fun fullSyncStep(): Flow<String> =
             SyncOperation.SavedPlaylists -> "playlists"
             else -> ""
         }
+    }
+
+/** How a full sync the user started ended. */
+enum class ManualSyncResult { SKIPPED, DONE, FAILED }
+
+/**
+ * [syncNow] for a sync the user started. [ManualSyncResult.SKIPPED] without an account or with sync off;
+ * [ManualSyncResult.FAILED] offline, or when the sync broke off before it stamped its end.
+ * ponytail: a single step that fails is only logged by SyncUtils and still counts as done; report it
+ * from executeFullSync if the notice must name it.
+ */
+@Throws(Throwable::class)
+suspend fun syncNowReporting(): ManualSyncResult {
+    if (sampleMode || !syncsWithAccount()) return ManualSyncResult.SKIPPED
+    if (!SharedDependencies.networkConnectivity.isCurrentlyConnected()) return ManualSyncResult.FAILED
+    val settings = PlatformContext.INSTANCE.dataStore.data
+    val before = settings.first()[LastFullSyncKey] ?: 0L
+    syncUtils.performFullSyncSuspend()
+    val after = settings.first()[LastFullSyncKey] ?: 0L
+    return if (after > before) ManualSyncResult.DONE else ManualSyncResult.FAILED
+}
+
+/** A running full sync's step: the string key naming it and its [number], from 1 to [count]. */
+data class FullSyncStep(val key: String, val number: Int, val count: Int)
+
+private val fullSyncSteps =
+    listOf(
+        SyncOperation.LikedSongs to "liked_songs",
+        SyncOperation.LibrarySongs to "songs",
+        SyncOperation.UploadedSongs to "sync_uploaded_songs",
+        SyncOperation.LikedAlbums to "albums",
+        SyncOperation.UploadedAlbums to "sync_uploaded_albums",
+        SyncOperation.ArtistsSubscriptions to "artists",
+        SyncOperation.PodcastSubscriptions to "filter_podcasts",
+        SyncOperation.EpisodesForLater to "episodes_for_later",
+        SyncOperation.SavedPlaylists to "playlists",
+    )
+
+/** The step a running full sync is on, each of the nine on its own; null when none is running. */
+fun fullSyncProgress(): Flow<FullSyncStep?> =
+    syncUtils.fullSyncStep.map { step ->
+        val index = fullSyncSteps.indexOfFirst { it.first == step }
+        if (index < 0) null else FullSyncStep(fullSyncSteps[index].second, index + 1, fullSyncSteps.size)
     }
 
 /** Asks for what [kind] lists to be synced with the account; the rows follow as the sync writes them. */

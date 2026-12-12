@@ -452,7 +452,7 @@ struct LyricsShareSheet: View {
         return Image(uiImage: image)
     }
 
-    private static func loadCover(_ url: String?) async -> UIImage? {
+    static func loadCover(_ url: String?) async -> UIImage? {
         guard let sized: String = BrowseKt.artworkUrl(url: url, pixels: 300),
               let address: URL = URL(string: sized),
               let response: (Data, URLResponse) = try? await URLSession.shared.data(from: address) else { return nil }

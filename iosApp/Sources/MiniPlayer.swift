@@ -50,6 +50,7 @@ struct MiniPlayer: View {
         }
         .padding(.leading, isInline ? 12 : 16)
         .padding(.trailing, isInline ? 8 : 10)
+        .queueDrop()
         .miniPlayerBarDrag()
         .accessibilityElement(children: .contain)
     }
@@ -148,13 +149,34 @@ struct ListenTogetherBadge: View {
     }
 }
 
+/// The notice and the iPad mini player, laid over the whole tab view so that the sidebar laid over the
+/// page (Mid) neither covers the bar nor takes its taps; the bar moves beside the sidebar while it is shown.
+struct PadMiniPlayerOverlay: View {
+    @Environment(AppModel.self) private var app: AppModel
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Spacer(minLength: 0)
+            NoticeBanner()
+            PadMiniPlayer()
+                .padding(.horizontal, Theme.Spacing.padMargin)
+                .padding(.bottom, 14)
+        }
+        .padding(.leading, app.sidebarShown ? app.sidebarTrailing : 0)
+        .animation(.snappy(duration: 0.3), value: app.sidebarShown)
+        // Pinned near the bottom edge of the window, over the home indicator's margin as in Apple
+        // Music: the keyboard covers it instead of lifting it.
+        .ignoresSafeArea(.all, edges: .bottom)
+    }
+}
+
 /// The wide mini player of the iPad layout: full transport on the leading side, the track in the
 /// middle, and menu / lyrics / queue buttons trailing. A floating glass capsule above the content.
 struct PadMiniPlayer: View {
-    let tab: AppTab
-
     @Environment(PlayerModel.self) private var player: PlayerModel
     @Environment(AppModel.self) private var app: AppModel
+    /// Beside the Mid sidebar there is no room for shuffle and repeat.
+    @State private var narrow: Bool = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -169,7 +191,13 @@ struct PadMiniPlayer: View {
         .padding(.trailing, 19)
         .frame(height: Theme.Size.padMiniPlayerHeight)
         .frame(maxWidth: Theme.Size.padMiniPlayerWidth)
+        .onGeometryChange(
+            for: Bool.self,
+            of: { (proxy: GeometryProxy) -> Bool in proxy.size.width < 560 },
+            action: { (now: Bool) in narrow = now }
+        )
         .glassEffect(.regular.interactive(), in: .capsule)
+        .queueDrop()
         // The menu button sits over the glass, not in it: a menu opened from inside the capsule
         // morphs the whole bar into the menu and the bar disappears.
         .overlay(alignment: .trailing) {
@@ -181,10 +209,12 @@ struct PadMiniPlayer: View {
 
     private var transport: some View {
         HStack(spacing: 6) {
-            modeButton(systemImage: "shuffle", isOn: player.shuffle) {
-                player.toggleShuffle()
+            if !narrow {
+                modeButton(systemImage: "shuffle", isOn: player.shuffle) {
+                    player.toggleShuffle()
+                }
+                .disabled(player.isGuest)
             }
-            .disabled(player.isGuest)
             glyphButton(systemImage: "backward.fill", size: 20) {
                 player.previous()
             }
@@ -194,10 +224,12 @@ struct PadMiniPlayer: View {
                 player.next()
             }
             .disabled(player.isGuest)
-            modeButton(systemImage: player.repeatMode == RepeatMode.one ? "repeat.1" : "repeat", isOn: player.repeatMode != RepeatMode.off) {
-                player.cycleRepeatMode()
+            if !narrow {
+                modeButton(systemImage: player.repeatMode == RepeatMode.one ? "repeat.1" : "repeat", isOn: player.repeatMode != RepeatMode.off) {
+                    player.cycleRepeatMode()
+                }
+                .disabled(player.isGuest)
             }
-            .disabled(player.isGuest)
         }
         .disabled(!player.hasTrack)
     }
@@ -212,8 +244,7 @@ struct PadMiniPlayer: View {
                         MorphID.nowPlaying,
                         role: MorphRole.mini,
                         style: MorphStyle(radius: 5),
-                        // Every visited tab keeps its own bar; only the one on screen takes part.
-                        active: track != nil && track?.id == player.currentID && app.selectedTab == tab
+                        active: track != nil && track?.id == player.currentID
                     )
                 MiniPlayerLabels(track: track, titleFont: Font.subheadline.weight(.semibold), subtitleFont: Font.subheadline)
                 Spacer(minLength: 0)
@@ -242,7 +273,7 @@ struct PadMiniPlayer: View {
     private var trackMenu: some View {
         if let track: PlayerTrack = player.current {
             Menu {
-                ItemMenu(item: PlaybackKt.itemOf(track: track), app: app, player: player)
+                MiniPlayerTrackMenu(track: track, app: app, player: player)
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 20))
@@ -250,6 +281,19 @@ struct PadMiniPlayer: View {
                     .contentShape(.rect)
             }
             .foregroundStyle(.primary)
+            // Never while Now Playing is open: its ellipsis presents the same timer.
+            .popover(isPresented: Binding<Bool>(
+                get: { NowPlayingSession.shared.showSleepTimer && !app.showNowPlaying },
+                set: { (shown: Bool) in
+                    if !shown {
+                        NowPlayingSession.shared.showSleepTimer = false
+                    }
+                }
+            )) {
+                NowPlayingSleepSheet()
+                    .frame(minWidth: 320, minHeight: 440)
+                    .presentationCompactAdaptation(.popover)
+            }
         }
     }
 
@@ -403,7 +447,7 @@ struct MiniPlayerPager<Row: View>: View {
         .accessibilityAddTraits(.isButton)
         .contextMenu {
             if let track: PlayerTrack = player.current {
-                ItemMenu(item: PlaybackKt.itemOf(track: track), app: app, player: player)
+                MiniPlayerTrackMenu(track: track, app: app, player: player)
             }
         } preview: {
             MiniPlayerPreview(track: player.current)
@@ -498,5 +542,27 @@ private struct MiniPlayerPreview: View {
         }
         .padding(12)
         .frame(width: 320)
+    }
+}
+
+/// The playing song's menu in the mini player: the song menu without the queue entries, plus the sleep timer.
+private struct MiniPlayerTrackMenu: View {
+    let track: PlayerTrack
+    let app: AppModel
+    let player: PlayerModel
+
+    var body: some View {
+        ItemMenu(item: PlaybackKt.itemOf(track: track), app: app, player: player, showsAddToQueue: false, showsPlayNext: false)
+        Section {
+            Button {
+                NowPlayingSession.shared.showSleepTimer = true
+            } label: {
+                Text("sleep_timer")
+                if let remaining: String = NowPlayingSleepSheet.remainingShort() {
+                    Text(verbatim: remaining)
+                }
+                Image(systemName: NowPlayingSession.shared.isSleepTimerActive ? "moon.zzz.fill" : "moon.zzz")
+            }
+        }
     }
 }

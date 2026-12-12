@@ -42,6 +42,9 @@ fun playItemsNext(items: List<Item>) = IosPlayer.playNext(items.toTracks())
 
 fun addItemsToQueue(items: List<Item>) = IosPlayer.addToQueue(items.toTracks())
 
+/** A song as a track, for the views that show a track (the lyrics share card). */
+fun trackOf(item: Item): PlayerTrack = item.toTrack()
+
 /** A queued track as a browse item, for the shared item menus. */
 fun itemOf(track: PlayerTrack): Item =
     Item(

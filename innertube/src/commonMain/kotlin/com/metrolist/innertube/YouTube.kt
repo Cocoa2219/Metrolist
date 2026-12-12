@@ -34,7 +34,9 @@ import com.metrolist.innertube.models.splitBySeparator
 import com.metrolist.innertube.utils.parseTime
 import com.metrolist.innertube.models.response.AccountMenuResponse
 import com.metrolist.innertube.models.response.BrowseResponse
+import com.metrolist.innertube.models.response.CommentsPage
 import com.metrolist.innertube.models.response.CommentsResponse
+import com.metrolist.innertube.models.response.toPage
 import com.metrolist.innertube.models.response.CreatePlaylistResponse
 import com.metrolist.innertube.models.response.EditPlaylistResponse
 import com.metrolist.innertube.models.response.FeedbackResponse
@@ -3203,6 +3205,34 @@ object YouTube {
                 ?.mutations
                 ?.mapNotNull { it.payload?.commentEntityPayload }
                 .orEmpty()
+        }
+
+    /** The first page of [videoId]'s comments, most popular first; empty when the video has none or they are off. */
+    suspend fun commentsPage(videoId: String): Result<CommentsPage> =
+        runCatching {
+            val token =
+                innerTube
+                    .next(WEB, videoId, null, null, null, null)
+                    .body<NextResponse>()
+                    .contents.twoColumnWatchNextResults
+                    ?.results
+                    ?.results
+                    ?.content
+                    ?.firstNotNullOfOrNull { content ->
+                        content?.itemSectionRenderer?.contents?.firstNotNullOfOrNull {
+                            it?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token
+                        }
+                    } ?: return@runCatching CommentsPage(emptyList(), emptyMap(), null)
+            commentsContinuation(token).getOrThrow()
+        }
+
+    /** The page behind [continuation]: the next comments, or a comment's replies. */
+    suspend fun commentsContinuation(continuation: String): Result<CommentsPage> =
+        runCatching {
+            innerTube
+                .next(WEB, null, null, null, null, null, continuation)
+                .body<CommentsResponse>()
+                .toPage()
         }
 
     suspend fun visitorData(): Result<String> =

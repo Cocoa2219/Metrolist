@@ -85,6 +85,8 @@ final class NowPlayingSession {
     var dragOffset: CGFloat = 0
     var showSleepTimer: Bool = false
     var showDetails: Bool = false
+    var showSpeed: Bool = false
+    var showComments: Bool = false
 
     /// The local audio route: this device, headphones, a Bluetooth or AirPlay speaker.
     private(set) var outputName: String = NowPlayingRouteRow.thisDeviceName
@@ -314,6 +316,16 @@ struct NowPlayingView: View {
             NowPlayingDetailsSheet()
                 .environment(app)
                 .environment(player)
+        }
+        .sheet(isPresented: $session.showSpeed) {
+            NowPlayingSpeedSheet()
+                .environment(player)
+        }
+        .sheet(isPresented: $session.showComments) {
+            if let track: PlayerTrack = player.current {
+                CommentsSheet(videoId: track.id)
+                    .id(track.id)
+            }
         }
         .playlistPickerSheet(inNowPlaying: true)
     }
@@ -1128,6 +1140,11 @@ struct NowPlayingMoreMenu: View {
                     Label("details", systemImage: "info.circle")
                 }
                 Button {
+                    ItemActions.shareLyrics(item, app: app)
+                } label: {
+                    Label("share_lyrics", systemImage: "quote.bubble")
+                }
+                Button {
                     NowPlayingSession.shared.showSleepTimer = true
                 } label: {
                     Text("sleep_timer")
@@ -1135,6 +1152,24 @@ struct NowPlayingMoreMenu: View {
                         Text(verbatim: remaining)
                     }
                     Image(systemName: timerActive ? "moon.zzz.fill" : "moon.zzz")
+                }
+                Button {
+                    NowPlayingSession.shared.showSpeed = true
+                } label: {
+                    Text("now_playing_speed")
+                    if player.speed != 1 && !player.isGuest {
+                        Text(verbatim: NowPlayingSpeedSheet.label(player.speed))
+                    }
+                    Image(systemName: "gauge.with.dots.needle.67percent")
+                }
+                // The Listen Together host sets the speed.
+                .disabled(player.isGuest)
+                if CommentsKt.hasComments(track: track) {
+                    Button {
+                        NowPlayingSession.shared.showComments = true
+                    } label: {
+                        Label("comments", systemImage: "text.bubble")
+                    }
                 }
             }
         } label: {
@@ -1281,6 +1316,13 @@ struct NowPlayingScrubber: View {
             HStack {
                 Text(verbatim: Theme.time(fraction * duration))
                 Spacer()
+                // A guest's speed is the host's plus drift correction, which would flicker here.
+                if player.speed != 1 && !player.isGuest {
+                    Text(verbatim: NowPlayingSpeedSheet.label(player.speed))
+                        .padding(.horizontal, 6)
+                        .background(Capsule().fill(Color.white.opacity(0.15)))
+                    Spacer()
+                }
                 Text(verbatim: "-" + Theme.time(duration - fraction * duration))
             }
             .font(NowPlayingMetrics.timeFont)
@@ -1881,6 +1923,86 @@ struct NowPlayingSleepSheet: View {
             }
             .contentShape(.rect)
         }
+    }
+}
+
+/// Playback speed, 0.5× to 2×: presets and a slider. Not stored, so every launch starts at 1×.
+struct NowPlayingSpeedSheet: View {
+    @Environment(\.dismiss) private var dismiss: DismissAction
+    @Environment(PlayerModel.self) private var player: PlayerModel
+
+    static let presets: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 2]
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    VStack(spacing: 12) {
+                        Text(verbatim: NowPlayingSpeedSheet.label(player.speed))
+                            .font(.title2.weight(.semibold))
+                            .monospacedDigit()
+                        Slider(value: speed, in: 0.5...2, step: 0.05) {
+                            Text("now_playing_speed")
+                        } minimumValueLabel: {
+                            Text(verbatim: NowPlayingSpeedSheet.label(0.5))
+                        } maximumValueLabel: {
+                            Text(verbatim: NowPlayingSpeedSheet.label(2))
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                Section {
+                    ForEach(NowPlayingSpeedSheet.presets, id: \.self) { (preset: Float) in
+                        Button {
+                            player.setSpeed(preset)
+                        } label: {
+                            HStack {
+                                Text(verbatim: NowPlayingSpeedSheet.label(preset))
+                                    .foregroundStyle(Color.primary)
+                                Spacer(minLength: 8)
+                                if player.speed == preset {
+                                    Image(systemName: "checkmark")
+                                        .font(.body.weight(.semibold))
+                                }
+                            }
+                            .contentShape(.rect)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("now_playing_speed")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel(Text("close"))
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("reset") {
+                        player.setSpeed(1)
+                    }
+                    .disabled(player.speed == 1)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    /// Snapped to the slider's 0.05 steps, so that sliding back lands on exactly 1×.
+    private var speed: Binding<Float> {
+        Binding<Float>(
+            get: { player.speed },
+            set: { (value: Float) in player.setSpeed((value * 20).rounded() / 20) }
+        )
+    }
+
+    /// "1.25×"
+    static func label(_ speed: Float) -> String {
+        Double(speed).formatted(.number.precision(.fractionLength(0...2))) + "×"
     }
 }
 
