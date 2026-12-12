@@ -1871,6 +1871,9 @@ object YouTube {
                         gridItems
                             .mapNotNull(GridRenderer.Item::musicTwoRowItemRenderer)
                             .mapNotNull { LibraryPage.fromMusicTwoRowItemRenderer(it) }
+                    if (gridItems.isNotEmpty() && parsedItems.isEmpty()) {
+                        Logger.w("library($browseId): ${gridItems.size} grid items parsed to none")
+                    }
                     LibraryPage(
                         items = parsedItems,
                         continuation = gridRenderer.continuations?.getContinuation(),

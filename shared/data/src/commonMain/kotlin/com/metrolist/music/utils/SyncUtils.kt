@@ -1001,6 +1001,9 @@ class SyncUtils(
             result.onSuccess { page ->
                 try {
                     val remoteAlbums = page.items.filterIsInstance<AlbumItem>().reversed()
+                    if (remoteAlbums.isEmpty()) {
+                        Logger.w("Liked albums page parsed to zero albums (${page.items.size} items)")
+                    }
                     val remoteIds = remoteAlbums.map { it.id }.toSet()
                     if (remoteIds.isNotEmpty()) {
                         val localAlbums = database.likedAlbumEntitiesByNameAsc()
@@ -1025,7 +1028,7 @@ class SyncUtils(
                                     database.albumEntity(album.id)?.let { newDbAlbum ->
                                         database.update(newDbAlbum.localToggleLike())
                                     }
-                                }
+                                }.onFailure { Logger.e("Failed to fetch liked album: ${album.id}", it) }
                             } else if (dbAlbum.bookmarkedAt == null) {
                                 database.update(dbAlbum.localToggleLike())
                             }

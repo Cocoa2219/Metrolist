@@ -25,9 +25,10 @@ data class LibraryPage(
             return when {
                 renderer.isAlbum -> AlbumItem(
                     browseId = renderer.navigationEndpoint.browseEndpoint?.browseId ?: return null,
+                    // Saved albums can come without a play button; the album page supplies the playlist id later.
                     playlistId = renderer.thumbnailOverlay?.musicItemThumbnailOverlayRenderer?.content
                         ?.musicPlayButtonRenderer?.playNavigationEndpoint
-                        ?.watchPlaylistEndpoint?.playlistId ?: return null,
+                        ?.anyWatchEndpoint?.playlistId.orEmpty(),
                     title = renderer.title.runs?.firstOrNull()?.text ?: return null,
                     artists = PageHelper.extractArtists(renderer.subtitle?.runs),
                     year = renderer.subtitle?.runs?.lastOrNull()?.text?.toIntOrNull(),
