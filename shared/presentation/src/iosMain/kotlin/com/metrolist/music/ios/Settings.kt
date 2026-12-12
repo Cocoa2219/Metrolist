@@ -106,9 +106,11 @@ import com.metrolist.music.constants.ScrobbleDelaySecondsKey
 import com.metrolist.music.constants.ScrobbleMinSongDurationKey
 import com.metrolist.music.constants.ShowArtistDescriptionKey
 import com.metrolist.music.constants.ShowArtistSubscriberCountKey
+import com.metrolist.music.constants.ShowCachedPlaylistKey
 import com.metrolist.music.constants.ShowDownloadedPlaylistKey
 import com.metrolist.music.constants.ShowLikedPlaylistKey
 import com.metrolist.music.constants.ShowMonthlyListenersKey
+import com.metrolist.music.constants.ShowTopPlaylistKey
 import com.metrolist.music.constants.SimilarContent
 import com.metrolist.music.constants.SleepTimerFadeOutKey
 import com.metrolist.music.constants.SleepTimerStopAfterCurrentSongKey
@@ -146,6 +148,8 @@ enum class BoolSetting(internal val key: Preferences.Key<Boolean>, internal val 
     SWIPE_SONG_TO_REMOVE(SwipeToRemoveSongKey, false),
     SHOW_LIKED_PLAYLIST(ShowLikedPlaylistKey, true),
     SHOW_DOWNLOADED_PLAYLIST(ShowDownloadedPlaylistKey, true),
+    SHOW_CACHED_PLAYLIST(ShowCachedPlaylistKey, true),
+    SHOW_TOP_PLAYLIST(ShowTopPlaylistKey, true),
     CROSSFADE(CrossfadeEnabledKey, false),
     CROSSFADE_GAPLESS(CrossfadeGaplessKey, true),
     AUDIO_NORMALIZATION(AudioNormalizationKey, true),

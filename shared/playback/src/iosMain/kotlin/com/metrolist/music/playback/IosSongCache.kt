@@ -8,6 +8,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -43,6 +46,9 @@ internal object IosSongCache {
     private val jobs = mutableMapOf<String, Job>()
     private val files = NSFileManager.defaultManager
 
+    /** Bumped whenever songs are added to the folder or taken out of it. */
+    val revision = MutableStateFlow(0)
+
     private val directory: String by lazy {
         val caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, true).firstOrNull() as? String
         "${requireNotNull(caches) { "No Caches directory" }}/songs".also {
@@ -75,6 +81,7 @@ internal object IosSongCache {
                             if (maxBytes != null) {
                                 songCacheEvictions(stored(), maxBytes).forEach { files.removeItemAtPath("$directory/$it", error = null) }
                             }
+                            revision.value++
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -90,6 +97,7 @@ internal object IosSongCache {
     /** Deletes the file of [id], for one that does not play. */
     fun discard(id: String) {
         path(id)?.let { files.removeItemAtPath(it, error = null) }
+        revision.value++
     }
 
     fun sizeBytes(): Long = stored().sumOf { it.bytes }
@@ -98,8 +106,12 @@ internal object IosSongCache {
         scope.launch {
             jobs.values.toList().forEach { it.cancelAndJoin() }
             files.contentsOfDirectoryAtPath(directory, error = null)?.forEach { files.removeItemAtPath("$directory/$it", error = null) }
+            revision.value++
         }
     }
+
+    /** The cached song ids, most recently used first. */
+    fun ids(): List<String> = stored().sortedByDescending { it.lastUsed }.map { it.name.removeSuffix(EXTENSION) }
 
     private fun stored(): List<CachedSongFile> =
         files.contentsOfDirectoryAtPath(directory, error = null)
@@ -126,3 +138,6 @@ fun songCacheSizeBytes(): Long =
     }
 
 fun clearSongCache() = IosSongCache.clear()
+
+/** The cached song ids, most recently used first, again whenever songs are cached or evicted. */
+fun cachedSongIds(): Flow<List<String>> = IosSongCache.revision.map { IosSongCache.ids() }

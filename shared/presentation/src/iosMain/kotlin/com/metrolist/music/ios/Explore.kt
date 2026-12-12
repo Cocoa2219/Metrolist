@@ -32,8 +32,10 @@ suspend fun browseCategories(): List<BrowseCategory> =
     if (sampleMode) {
         sample { categories() }
     } else {
-        loaded(::MoodAndGenresStateHolder).moodAndGenres.value.orLoadFailure().flatMap { it.items }.map {
-            BrowseCategory("${it.endpoint.browseId}:${it.endpoint.params.orEmpty()}", it.title, it.stripeColor)
+        loaded(::MoodAndGenresStateHolder).moodAndGenres.value.orLoadFailure().flatMap { section ->
+            section.items.map {
+                BrowseCategory("${it.endpoint.browseId}:${it.endpoint.params.orEmpty()}", it.title, it.stripeColor, section.title)
+            }
         }.distinctBy { it.id }
     }
 

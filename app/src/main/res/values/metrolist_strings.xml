@@ -1220,4 +1220,12 @@
     <string name="eq_off">Off</string>
     <string name="eq_import_format_desc">Import the ParametricEQ text file AutoEQ makes for your headphones: a line such as “Preamp: -6.2 dB”, then up to 20 lines such as “Filter 1: ON PK Fc 105 Hz Gain 3.5 dB Q 0.70” (PK peaking, LSC low shelf, HSC high shelf).</string>
     <string name="eq_autoeq_failed">Could not reach the AutoEQ database</string>
+    <string name="home_empty_title">Nothing to show yet</string>
+    <string name="home_empty_desc">Pull down to refresh.</string>
+    <string name="library_downloaded_empty">Downloaded songs will show up here</string>
+    <string name="library_history_empty">Songs you play will show up here</string>
+    <string name="search_all_categories">Search all categories</string>
+    <string name="search_fill_in">Fill in search</string>
+    <string name="download_mark_queued">Waiting to download</string>
+    <string name="download_mark_failed">Download failed</string>
 </resources>

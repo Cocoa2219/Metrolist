@@ -70,6 +70,9 @@ struct RootView: View {
             await DetailDownloadStore.shared.observe()
         }
         .task {
+            await DetailDownloadStore.shared.observeCollections()
+        }
+        .task {
             await app.observeNetwork()
         }
         .onChange(of: AppSettings.shared.int(IntSetting.maxImageCacheSize), initial: true) { (_: Int, megabytes: Int) in

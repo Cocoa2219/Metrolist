@@ -10,9 +10,7 @@ private enum SearchMetrics {
     static let recentCardWidth: CGFloat = 270
     static let recentCardHeight: CGFloat = 68
     static let tileLabelInset: CGFloat = 12
-    static let chipHeight: CGFloat = 34
-    static let chipPadding: CGFloat = 14.5
-    static let chipGap: CGFloat = 14
+    static let chipGap: CGFloat = 8
     static let suggestionRowHeight: CGFloat = 43
     static let suggestionIconWidth: CGFloat = 20
     static let suggestionTextGap: CGFloat = 13
@@ -20,6 +18,8 @@ private enum SearchMetrics {
     static let emptyStateTop: CGFloat = 48
     /// Rows shown per result type under "All" before the header offers the rest.
     static let previewCount: Int = 4
+    /// How far a past search is dragged to the left to be forgotten.
+    static let forgetThreshold: CGFloat = 96
 }
 
 /// Where a query is looked up.
@@ -89,7 +89,6 @@ struct SearchView: View {
     @FocusState private var fieldFocused: Bool
     @State private var scope: SearchScopeChoice = SearchScopeChoice.remote
     @State private var filter: SearchFilterChip = SearchFilterChip.all
-    @State private var containerWidth: CGFloat = 0
 
     @State private var categories: [BrowseCategory]? = nil
     @State private var recents: [Item] = []
@@ -136,14 +135,6 @@ struct SearchView: View {
         scroller
             .rootTitle(Text("search"), titled: false)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        app.open(Route.recognition)
-                    } label: {
-                        Image(systemName: "mic")
-                    }
-                    .accessibilityLabel(Text("recognize_music"))
-                }
                 AccountToolbarItem()
             }
     }
@@ -158,11 +149,6 @@ struct SearchView: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
-        .onGeometryChange(
-            for: CGFloat.self,
-            of: { (proxy: GeometryProxy) -> CGFloat in proxy.size.width },
-            action: { (width: CGFloat) in containerWidth = width }
-        )
     }
 
     // MARK: Field and scope
@@ -172,6 +158,7 @@ struct SearchView: View {
         if isRegular {
             HStack(spacing: 12) {
                 field
+                recognitionButton
                 SearchScopePicker(scope: $scope)
                     .fixedSize()
             }
@@ -191,6 +178,8 @@ struct SearchView: View {
                     Button("cancel") {
                         cancelSearch()
                     }
+                } else {
+                    recognitionButton
                 }
             }
             if searchActive || !request.text.isEmpty {
@@ -207,6 +196,21 @@ struct SearchView: View {
         }
     }
 
+    private var recognitionButton: some View {
+        Button {
+            app.open(Route.recognition)
+        } label: {
+            Image(systemName: "mic.fill")
+                .font(Font.body.weight(.semibold))
+                .foregroundStyle(Color.white)
+                .frame(width: SearchMetrics.fieldHeight, height: SearchMetrics.fieldHeight)
+                .glassEffect(Glass.regular.tint(Color.red).interactive(), in: .circle)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("recognize_music"))
+    }
+
     private var prompt: LocalizedStringKey {
         searchesLibrary ? "search_library" : "search_yt_music"
     }
@@ -217,17 +221,6 @@ struct SearchView: View {
 
     private var margin: CGFloat {
         isRegular ? Theme.Spacing.padMargin : Theme.Spacing.listMargin
-    }
-
-    /// By the width on offer, not the device: 2 in a phone-sized column, 3 in a narrow window, 5 on a full iPad.
-    private var tileColumns: Int {
-        if containerWidth <= 0 {
-            return isRegular ? 3 : 2
-        }
-        if containerWidth < 500 {
-            return 2
-        }
-        return containerWidth < 900 ? 3 : 5
     }
 
     // MARK: Pages
@@ -279,14 +272,15 @@ struct SearchView: View {
     private func browse(showsHeading: Bool) -> some View {
         if let categories {
             if !categories.isEmpty {
-                if showsHeading {
+                // YouTube's own section titles ("Moods & moments", "Genres") head the tiles when it sends them.
+                if showsHeading && categories.allSatisfy({ (category: BrowseCategory) -> Bool in category.section.isEmpty }) {
                     SectionHeader(title: String(localized: "browse_categories"))
                         // SectionHeader brings the compact margin itself.
                         .padding(.horizontal, margin - Theme.Spacing.margin)
                         .padding(.top, 20)
                         .padding(.bottom, 6)
                 }
-                SearchCategoriesView(categories: categories, columns: tileColumns, margin: margin)
+                SearchCategoriesView(categories: categories, margin: margin)
             } else if !showsHeading || recents.isEmpty {
                 ContentUnavailableView {
                     Label("search_yt_music", systemImage: "magnifyingglass")
@@ -303,11 +297,27 @@ struct SearchView: View {
     }
 
     /// What stands in for a list with nothing in it: the empty state once the answer is in, progress until then.
+    /// A filtered search offers all categories; offline, the search only covered the library.
     @ViewBuilder
     private var noResults: some View {
         if isSettled {
-            ContentUnavailableView.search(text: request.text)
-                .padding(.top, SearchMetrics.emptyStateTop)
+            ContentUnavailableView {
+                Label("no_results_found", systemImage: "magnifyingglass")
+            } description: {
+                if !app.isOnline {
+                    Text("offline_banner")
+                }
+            } actions: {
+                if request.filter != nil {
+                    Button("search_all_categories") {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            filter = SearchFilterChip.all
+                        }
+                    }
+                    .buttonStyle(.glass)
+                }
+            }
+            .padding(.top, SearchMetrics.emptyStateTop)
         } else {
             progress
         }
@@ -341,33 +351,49 @@ struct SearchView: View {
         }
     }
 
-    /// While typing: matching earlier queries, completions, suggested items and, in sample mode, the results.
+    /// While typing: direct matches, a few library matches, matching earlier queries, completions and,
+    /// in sample mode, the results.
     @ViewBuilder
     private var typingResults: some View {
         let history: [String] = results?.history ?? []
         let suggestions: [String] = results?.suggestions ?? []
         let suggested: [Item] = results?.suggestedItems ?? []
+        let library: [Item] = results?.libraryHits ?? []
         let shelves: [Shelf] = results?.shelves ?? []
-        if history.isEmpty && suggestions.isEmpty && suggested.isEmpty && shelves.isEmpty {
+        if history.isEmpty && suggestions.isEmpty && suggested.isEmpty && library.isEmpty && shelves.isEmpty {
             noResults
         } else {
-            if !history.isEmpty {
-                SearchSuggestionList(suggestions: history, typed: request.text, systemImage: "clock.arrow.circlepath") { text in
-                    query = text
-                    commit(text)
-                }
-            }
-            if !suggestions.isEmpty {
-                SearchSuggestionList(suggestions: suggestions, typed: request.text, systemImage: "magnifyingglass") { text in
-                    query = text
-                    commit(text)
-                }
-            }
             if !suggested.isEmpty {
                 SearchRowList(
                     items: suggested,
                     siblings: suggested,
                     onOpen: { item, siblings, anchor in open(item, among: siblings, from: anchor) }
+                )
+            }
+            if !library.isEmpty {
+                SearchRowList(
+                    items: library,
+                    siblings: library,
+                    onOpen: { item, siblings, anchor in open(item, among: siblings, from: anchor) }
+                )
+            }
+            if !history.isEmpty {
+                SearchSuggestionList(
+                    suggestions: history,
+                    typed: request.text,
+                    systemImage: "clock.arrow.circlepath",
+                    onPick: { (text: String) in pick(text) },
+                    onFill: { (text: String) in fill(text) },
+                    onForget: { (text: String) in SearchKt.forgetSearch(query: text) }
+                )
+            }
+            if !suggestions.isEmpty {
+                SearchSuggestionList(
+                    suggestions: suggestions,
+                    typed: request.text,
+                    systemImage: "magnifyingglass",
+                    onPick: { (text: String) in pick(text) },
+                    onFill: { (text: String) in fill(text) }
                 )
             }
             if !shelves.isEmpty {
@@ -469,6 +495,18 @@ struct SearchView: View {
     private func commit(_ text: String) {
         committedQuery = text
         fieldFocused = false
+    }
+
+    private func pick(_ text: String) {
+        query = text
+        commit(text)
+    }
+
+    /// Puts a completion in the field to type on from, without searching for it.
+    private func fill(_ text: String) {
+        committedQuery = ""
+        query = text + " "
+        fieldFocused = true
     }
 
     private func cancelSearch() {
@@ -577,11 +615,13 @@ struct SearchChipsBar: View {
 
     var body: some View {
         ScrollView(.horizontal) {
-            HStack(spacing: SearchMetrics.chipGap) {
-                ForEach(SearchFilterChip.allCases, id: \.self) { chip in
-                    SearchChipButton(chip: chip, isSelected: chip == selection) {
-                        withAnimation(.snappy(duration: 0.2)) {
-                            selection = chip
+            GlassEffectContainer(spacing: SearchMetrics.chipGap) {
+                HStack(spacing: SearchMetrics.chipGap) {
+                    ForEach(SearchFilterChip.allCases, id: \.self) { chip in
+                        SearchChipButton(chip: chip, isSelected: chip == selection) {
+                            withAnimation(.snappy(duration: 0.2)) {
+                                selection = chip
+                            }
                         }
                     }
                 }
@@ -589,6 +629,7 @@ struct SearchChipsBar: View {
         }
         .contentMargins(.horizontal, Theme.Spacing.listMargin, for: .scrollContent)
         .scrollIndicators(.hidden)
+        .scrollClipDisabled()
         .padding(.bottom, 8)
     }
 }
@@ -600,14 +641,7 @@ struct SearchChipButton: View {
 
     var body: some View {
         Button(action: action) {
-            Text(chip.title)
-                .font(Font.subheadline.weight(.semibold))
-                .foregroundStyle(isSelected ? Color.white : Color.primary)
-                .lineLimit(1)
-                .padding(.horizontal, SearchMetrics.chipPadding)
-                .frame(minHeight: SearchMetrics.chipHeight)
-                .background(isSelected ? Theme.accent : Color.clear, in: Capsule())
-                .contentShape(Capsule())
+            GlassChipLabel(title: Text(chip.title), isSelected: isSelected)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? AccessibilityTraits.isSelected : AccessibilityTraits())
@@ -755,21 +789,122 @@ struct SearchSuggestionList: View {
     let typed: String
     let systemImage: String
     let onPick: (String) -> Void
+    /// Puts the text in the field without searching, from the arrow at the end of the row.
+    var onFill: ((String) -> Void)? = nil
+    /// Earlier queries: swiped to the left, or from the context menu, the query is forgotten.
+    var onForget: ((String) -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 0) {
             ForEach(Array(suggestions.enumerated()), id: \.offset) { _, suggestion in
-                Button {
-                    onPick(suggestion)
-                } label: {
-                    SearchSuggestionRow(text: suggestion, typed: typed, systemImage: systemImage)
-                }
-                .buttonStyle(.plain)
+                row(suggestion)
                 Divider()
                     .padding(.leading, Theme.Spacing.margin + SearchMetrics.suggestionIconWidth + SearchMetrics.suggestionTextGap)
                     .padding(.trailing, Theme.Spacing.listMargin)
             }
         }
+    }
+}
+
+extension SearchSuggestionList {
+    private func row(_ suggestion: String) -> some View {
+        Button {
+            onPick(suggestion)
+        } label: {
+            SearchSuggestionRow(text: suggestion, typed: typed, systemImage: systemImage)
+                .padding(.trailing, onFill == nil ? 0 : SearchMetrics.fieldHeight)
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .trailing) {
+            if let onFill {
+                Button {
+                    onFill(suggestion)
+                } label: {
+                    Image(systemName: "arrow.up.left")
+                        .font(Font.body)
+                        .foregroundStyle(Color.secondary)
+                        .frame(width: SearchMetrics.fieldHeight, height: SearchMetrics.suggestionRowHeight)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, Theme.Spacing.listMargin - 12)
+                .accessibilityLabel(Text("search_fill_in"))
+            }
+        }
+        .modifier(ForgetSwipe(text: suggestion, onForget: onForget))
+    }
+}
+
+/// Rows outside a List have no system swipe: dragged to the left past the threshold, a past search is
+/// forgotten. The context menu and a VoiceOver action do the same.
+private struct ForgetSwipe: ViewModifier {
+    let text: String
+    /// Nil leaves the row as it is.
+    let onForget: ((String) -> Void)?
+
+    @GestureState(resetTransaction: Transaction(animation: .easeOut(duration: 0.3))) private var offset: CGFloat = 0
+
+    private var isArmed: Bool { -offset >= SearchMetrics.forgetThreshold }
+
+    func body(content: Content) -> some View {
+        if onForget != nil {
+            swipeable(content)
+        } else {
+            content
+        }
+    }
+
+    private func forget() {
+        onForget?(text)
+    }
+
+    private func swipeable(_ content: Content) -> some View {
+        content
+            // The row's button would otherwise also act when the swipe is let go over it.
+            .disabled(offset != 0)
+            .offset(x: offset)
+            .background {
+                Image(systemName: "trash")
+                    .font(Font.title3)
+                    .foregroundStyle(isArmed ? Color.red : Color.secondary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, 24)
+                    .opacity(offset == 0 ? 0 : 1)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(.rect)
+            .simultaneousGesture(drag)
+            .sensoryFeedback(.impact(weight: .light), trigger: isArmed) { (_: Bool, armed: Bool) -> Bool in
+                armed
+            }
+            .contextMenu {
+                Button(role: .destructive) {
+                    forget()
+                } label: {
+                    Label("remove_from_history", systemImage: "trash")
+                }
+            }
+            .accessibilityAction(named: Text("remove_from_history")) {
+                forget()
+            }
+    }
+
+    private var drag: some Gesture {
+        DragGesture(minimumDistance: 20)
+            .updating($offset) { (value: DragGesture.Value, state: inout CGFloat, _: inout Transaction) in
+                state = ForgetSwipe.offset(for: value.translation)
+            }
+            .onEnded { (value: DragGesture.Value) in
+                if -ForgetSwipe.offset(for: value.translation) >= SearchMetrics.forgetThreshold {
+                    forget()
+                }
+            }
+    }
+
+    /// Only to the left; a mostly vertical movement is the list scrolling.
+    private static func offset(for translation: CGSize) -> CGFloat {
+        guard abs(translation.width) > abs(translation.height) * 2 else { return 0 }
+        return max(-SearchMetrics.forgetThreshold, min(0, translation.width))
     }
 }
 
@@ -949,17 +1084,40 @@ struct SearchResultRow: View {
 
 // MARK: - Browse categories
 
+/// The mood and genre tiles under YouTube's section titles, in as many columns as the width allows.
 struct SearchCategoriesView: View {
     let categories: [BrowseCategory]
-    let columns: Int
     let margin: CGFloat
 
+    @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
+    @State private var width: CGFloat = 0
+
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
+                if !section.title.isEmpty {
+                    SectionHeader(title: section.title)
+                        // SectionHeader brings the compact margin itself.
+                        .padding(.horizontal, margin - Theme.Spacing.margin)
+                        .padding(.top, 20)
+                        .padding(.bottom, 6)
+                }
+                grid(section.items)
+            }
+        }
+        .onGeometryChange(
+            for: CGFloat.self,
+            of: { (proxy: GeometryProxy) -> CGFloat in proxy.size.width },
+            action: { (now: CGFloat) in width = now }
+        )
+    }
+
+    private func grid(_ items: [BrowseCategory]) -> some View {
         LazyVGrid(
             columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: columns),
             spacing: gap
         ) {
-            ForEach(Array(categories.enumerated()), id: \.offset) { _, category in
+            ForEach(items, id: \.id) { (category: BrowseCategory) in
                 NavigationLink(value: Route.category(id: category.id, title: category.title)) {
                     SearchCategoryTile(category: category)
                 }
@@ -969,6 +1127,30 @@ struct SearchCategoriesView: View {
         .padding(.horizontal, margin)
         .padding(.top, 8)
         .padding(.bottom, 16)
+    }
+
+    /// Neighbouring categories of the same section, in order.
+    private var sections: [(title: String, items: [BrowseCategory])] {
+        var grouped: [(title: String, items: [BrowseCategory])] = []
+        for category: BrowseCategory in categories {
+            if let last: (title: String, items: [BrowseCategory]) = grouped.last, last.title == category.section {
+                grouped[grouped.count - 1].items.append(category)
+            } else {
+                grouped.append((title: category.section, items: [category]))
+            }
+        }
+        return grouped
+    }
+
+    /// By the width on offer, not the device: 2 in a phone-sized column, 3 in a narrow window, 5 on a full iPad.
+    private var columns: Int {
+        if width <= 0 {
+            return sizeClass == .regular ? 3 : 2
+        }
+        if width < 500 {
+            return 2
+        }
+        return width < 900 ? 3 : 5
     }
 
     private var gap: CGFloat {
@@ -1039,5 +1221,6 @@ struct CategoryView: View {
             }
         }
         .navigationTitle(Text(verbatim: title))
+        .navigationBarTitleDisplayMode(.large)
     }
 }

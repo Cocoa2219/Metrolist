@@ -1,13 +1,19 @@
-@file:OptIn(FlowPreview::class)
+@file:OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 
 package com.metrolist.music.ios
 
 import co.touchlab.kermit.Logger
 import com.metrolist.music.constants.HideExplicitKey
 import com.metrolist.music.constants.HideVideoSongsKey
+import com.metrolist.music.constants.MyTopFilter
+import com.metrolist.music.constants.ShowCachedPlaylistKey
 import com.metrolist.music.constants.ShowDownloadedPlaylistKey
 import com.metrolist.music.constants.ShowLikedPlaylistKey
+import com.metrolist.music.constants.ShowTopPlaylistKey
 import com.metrolist.music.constants.SongSortType
+import com.metrolist.music.constants.TopSize
+import com.metrolist.music.constants.toLocalDateTime
+import com.metrolist.music.core.nowLocalDateTime
 import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.localizedString
 import com.metrolist.music.db.entities.Album
@@ -18,6 +24,7 @@ import com.metrolist.music.extensions.filterExplicit
 import com.metrolist.music.extensions.filterVideoSongs
 import com.metrolist.music.playback.IosPlayer
 import com.metrolist.music.playback.SampleMode
+import com.metrolist.music.playback.cachedSongIds
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.viewmodels.HistoryStateHolder
 import com.metrolist.music.viewmodels.LibraryAlbumsStateHolder
@@ -27,6 +34,7 @@ import com.metrolist.music.viewmodels.LibraryPlaylistsStateHolder
 import com.metrolist.music.viewmodels.StatsStateHolder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -39,6 +47,7 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -52,6 +61,15 @@ import kotlinx.coroutines.launch
 
 /** The playlist id of the downloaded songs; like [LIKED_SONGS_ID] it is not a row of the database. */
 const val DOWNLOADED_SONGS_ID = "downloaded"
+
+/** The songs in the song cache; not a row of the database either. */
+const val CACHED_SONGS_ID = "cached"
+
+/** The most played songs (My Top); not a row of the database either. */
+const val TOP_SONGS_ID = "top"
+
+/** The playlists the app makes itself: never saved, liked, shared, edited or deleted. */
+fun isAutoPlaylist(id: String): Boolean = id == LIKED_SONGS_ID || id == DOWNLOADED_SONGS_ID || id == CACHED_SONGS_ID || id == TOP_SONGS_ID
 
 /** YouTube's Liked Music playlist: the library shows it as [LIKED_SONGS_ID], and hides a copy saved as a playlist. */
 internal const val YOUTUBE_LIKED_ID = "LM"
@@ -147,31 +165,63 @@ private fun <T> holderFlow(fallback: T, create: (CoroutineScope) -> Flow<T>): Fl
 internal fun <T> Flow<List<T>>.settled(): Flow<List<T>> =
     withIndex().debounce { if (it.index == 0 && it.value.isEmpty()) 300L else 0L }.map { it.value }
 
-private fun songItems(songs: Flow<List<Song>>): Flow<List<Item>> {
-    val hidden =
-        PlatformContext.INSTANCE.dataStore.data
-            .map { (it[HideExplicitKey] ?: false) to (it[HideVideoSongsKey] ?: false) }
-            .distinctUntilChanged()
-    return combine(songs, hidden) { list, (hideExplicit, hideVideoSongs) ->
+private fun songItems(songs: Flow<List<Song>>): Flow<List<Item>> =
+    combine(songs, hiddenSongKinds()) { list, (hideExplicit, hideVideoSongs) ->
         list.filterExplicit(hideExplicit).filterVideoSongs(hideVideoSongs).map(Song::toItem)
     }
-}
 
-/** The Liked and Downloaded playlists, each unless its setting hides it. */
+/** The Liked, Downloaded, Cached and My Top playlists, each unless its setting hides it. */
 private fun autoPlaylists(): Flow<List<Item>> =
     PlatformContext.INSTANCE.dataStore.data
-        .map { (it[ShowLikedPlaylistKey] ?: true) to (it[ShowDownloadedPlaylistKey] ?: true) }
-        .distinctUntilChanged()
-        .map { (showLiked, showDownloaded) ->
-            listOfNotNull(
-                autoPlaylistItem(LIKED_SONGS_ID).takeIf { showLiked },
-                autoPlaylistItem(DOWNLOADED_SONGS_ID).takeIf { showDownloaded },
-            )
+        .map { prefs ->
+            listOf(
+                LIKED_SONGS_ID to ShowLikedPlaylistKey,
+                DOWNLOADED_SONGS_ID to ShowDownloadedPlaylistKey,
+                CACHED_SONGS_ID to ShowCachedPlaylistKey,
+                TOP_SONGS_ID to ShowTopPlaylistKey,
+            ).filter { (_, key) -> prefs[key] ?: true }.map { it.first }
         }
+        .distinctUntilChanged()
+        .map { ids -> ids.map(::autoPlaylistItem) }
 
-internal fun autoPlaylistTitle(id: String): String = localizedString(if (id == LIKED_SONGS_ID) "liked_songs" else "offline")
+internal fun autoPlaylistTitle(id: String): String =
+    localizedString(
+        when (id) {
+            LIKED_SONGS_ID -> "liked_songs"
+            CACHED_SONGS_ID -> "cached_playlist"
+            TOP_SONGS_ID -> "my_top"
+            else -> "offline"
+        },
+    )
 
 private fun autoPlaylistItem(id: String) = Item(id, ItemKind.PLAYLIST, autoPlaylistTitle(id), null, null, false)
+
+/** Every cached song the library knows, most recently used first; it follows the cache as songs come and go. */
+internal fun cachedSongs(): Flow<List<Song>> =
+    combine(cachedSongIds(), hiddenSongKinds()) { ids, hidden -> ids to hidden }
+        .flatMapLatest { (ids, hidden) ->
+            flow {
+                val byId: Map<String, Song> = if (ids.isEmpty()) emptyMap() else SharedDependencies.database.getSongsByIds(ids).associateBy { it.id }
+                emit(ids.mapNotNull(byId::get).filterExplicit(hidden.first).filterVideoSongs(hidden.second))
+            }
+        }.flowOn(Dispatchers.Default)
+
+/** As Android's My Top: the most played songs of all time, as many as the TopSize setting says. */
+internal fun topSongs(): Flow<List<Song>> =
+    combine(
+        PlatformContext.INSTANCE.dataStore.data.map { it[TopSize]?.toIntOrNull() ?: 50 }.distinctUntilChanged(),
+        hiddenSongKinds(),
+    ) { size, hidden -> size to hidden }
+        .flatMapLatest { (size, hidden) ->
+            SharedDependencies.database.mostPlayedSongs(MyTopFilter.ALL_TIME.toLocalDateTime(), limit = size, toTimeStamp = nowLocalDateTime())
+                .map { it.filterExplicit(hidden.first).filterVideoSongs(hidden.second) }
+        }
+
+/** Whether explicit songs and music videos are hidden. */
+private fun hiddenSongKinds(): Flow<Pair<Boolean, Boolean>> =
+    PlatformContext.INSTANCE.dataStore.data
+        .map { (it[HideExplicitKey] ?: false) to (it[HideVideoSongsKey] ?: false) }
+        .distinctUntilChanged()
 
 /** How far back the stats look, in the order of the shared StatPeriod. */
 enum class StatsPeriod { WEEK, MONTH, THREE_MONTHS, SIX_MONTHS, YEAR, ALL }

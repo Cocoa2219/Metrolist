@@ -702,6 +702,23 @@ interface DatabaseDao {
     @Query("SELECT * FROM song WHERE dateDownload IS NOT NULL AND isDownloaded = 0")
     fun cachePlaylistSongs(): Flow<List<Song>>
 
+    /** The albums (with all of their songs stored) and the playlists whose every song is downloaded. */
+    @Query(
+        """
+        SELECT album.id FROM album
+            JOIN song_album_map ON song_album_map.albumId = album.id
+            JOIN song ON song.id = song_album_map.songId
+            GROUP BY album.id
+            HAVING MIN(song.isDownloaded) = 1 AND album.songCount > 0 AND COUNT(*) >= album.songCount
+        UNION
+        SELECT playlist_song_map.playlistId FROM playlist_song_map
+            JOIN song ON song.id = playlist_song_map.songId
+            GROUP BY playlist_song_map.playlistId
+            HAVING MIN(song.isDownloaded) = 1
+    """,
+    )
+    fun fullyDownloadedCollectionIds(): Flow<List<String>>
+
     @Query("SELECT id FROM song WHERE id IN (:songIds)")
     suspend fun existingSongIds(songIds: List<String>): List<String>
 

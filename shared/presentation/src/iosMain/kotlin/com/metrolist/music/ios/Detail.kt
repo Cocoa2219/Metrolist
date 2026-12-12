@@ -26,6 +26,7 @@ import com.metrolist.music.viewmodels.OnlinePlaylistStateHolder
 import com.metrolist.music.viewmodels.OnlinePodcastStateHolder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -199,14 +200,14 @@ private fun artistDetail(
     )
 }
 
-/** A YouTube playlist, a podcast, a playlist of the library by its database id, or the liked or downloaded songs. */
+/** A YouTube playlist, a podcast, a playlist of the library by its database id, or a built-in playlist ([isAutoPlaylist]). */
 class PlaylistModel(private val playlistId: String) : DetailModel() {
     private var online: OnlinePlaylistStateHolder? = null
     private var podcast: OnlinePodcastStateHolder? = null
 
     init {
         start({ SampleData.playlist(playlistId) }) {
-            if (playlistId == LIKED_SONGS_ID || playlistId == DOWNLOADED_SONGS_ID) {
+            if (isAutoPlaylist(playlistId)) {
                 observeAuto()
             } else if (playlistId.startsWith(PODCAST_ID_PREFIX)) {
                 observePodcast()
@@ -229,11 +230,17 @@ class PlaylistModel(private val playlistId: String) : DetailModel() {
     }
 
     private fun observeAuto() {
-        val holder =
-            AutoPlaylistStateHolder(scope, PlatformContext.INSTANCE, SharedDependencies.database, SharedDependencies.syncUtils, playlistId)
+        val songs: Flow<List<Song>> =
+            when (playlistId) {
+                CACHED_SONGS_ID -> cachedSongs()
+                TOP_SONGS_ID -> topSongs()
+                else ->
+                    AutoPlaylistStateHolder(scope, PlatformContext.INSTANCE, SharedDependencies.database, SharedDependencies.syncUtils, playlistId)
+                        .likedSongs
+            }
         scope.launch {
-            holder.likedSongs.settled().collect { songs ->
-                mutableState.value = DetailState(libraryDetail(autoPlaylistTitle(playlistId), null, songs), isLoading = false)
+            songs.settled().collect { list ->
+                mutableState.value = DetailState(libraryDetail(autoPlaylistTitle(playlistId), null, list), isLoading = false)
             }
         }
     }
@@ -381,9 +388,11 @@ suspend fun tracksOf(item: Item): List<Item> =
 /** As Android's library: a saved playlist whose songs were never stored is shown from its online page, the id of which this is. */
 private fun Playlist.onlineId(): String? = playlist.browseId.takeIf { !playlist.isEditable && songCount == 0 }
 
-/** [id] is the liked or downloaded songs, a podcast, a library playlist's database id or a YouTube playlist id. */
+/** [id] is a built-in playlist, a podcast, a library playlist's database id or a YouTube playlist id. */
 private suspend fun playlistSongs(id: String): List<Item> {
     val database = SharedDependencies.database
+    if (id == CACHED_SONGS_ID) return cachedSongs().first().map(Song::toItem)
+    if (id == TOP_SONGS_ID) return topSongs().first().map(Song::toItem)
     if (id == LIKED_SONGS_ID || id == DOWNLOADED_SONGS_ID) {
         val prefs = PlatformContext.INSTANCE.dataStore.data.first()
         val sort = prefs[SongSortTypeKey].toEnum(SongSortType.CREATE_DATE)

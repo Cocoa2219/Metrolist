@@ -6,6 +6,14 @@ import UIKit
 let likedSongsID: String = "liked"
 /// The playlist id of the downloaded songs (mirrors DOWNLOADED_SONGS_ID in Library.kt).
 let downloadedSongsID: String = "downloaded"
+/// The playlist ids of the cached songs and of My Top (mirror CACHED_SONGS_ID and TOP_SONGS_ID in Library.kt).
+let cachedSongsID: String = "cached"
+let topSongsID: String = "top"
+
+/// The playlists the app makes itself: never saved, liked, shared, edited or deleted.
+func isBuiltInPlaylist(_ id: String) -> Bool {
+    LibraryKt.isAutoPlaylist(id: id)
+}
 
 /// The symbol of the icon tile that stands in for a built-in playlist without artwork; nil for anything else.
 func builtInTileSymbol(id: String, thumbnail: String?) -> String? {
@@ -13,7 +21,18 @@ func builtInTileSymbol(id: String, thumbnail: String?) -> String? {
     switch id {
     case likedSongsID: return "star.fill"
     case downloadedSongsID: return "arrow.down"
+    case cachedSongsID: return "externaldrive"
+    case topSongsID: return "chart.line.uptrend.xyaxis"
     default: return nil
+    }
+}
+
+extension Item {
+    /// Whether the title, artists or album contain `text`, for the search inside a list.
+    func matches(_ text: String) -> Bool {
+        [title, subtitle, artist, album].contains { (field: String?) -> Bool in
+            field?.localizedCaseInsensitiveContains(text) == true
+        }
     }
 }
 
@@ -443,9 +462,9 @@ final class AppModel {
     /// Keeps the sidebar playlists in step with the library; returns only when cancelled.
     func observePlaylists() async {
         for await items in LibraryKt.libraryItems(kind: LibraryKind.playlists) {
-            // The liked and downloaded songs have their tabs in the Library section.
+            // The liked and downloaded songs have their tabs in the Library section; the other built-ins take no songs.
             let fresh: [SidebarPlaylist] = items
-                .filter { (item: Item) -> Bool in item.id != likedSongsID && item.id != downloadedSongsID }
+                .filter { (item: Item) -> Bool in !isBuiltInPlaylist(item.id) }
                 .map { (item: Item) -> SidebarPlaylist in SidebarPlaylist(id: item.id, title: item.title, thumbnail: item.thumbnail) }
             if fresh != sidebarPlaylists {
                 sidebarPlaylists = fresh
@@ -847,7 +866,7 @@ enum ItemActions {
     /// nil for the built-in playlists and for a library playlist (database id "LP...") with no YouTube id.
     static func shareURL(for item: Item) -> URL? {
         if item.kind == ItemKind.playlist {
-            if item.id == likedSongsID || item.id == downloadedSongsID { return nil }
+            if isBuiltInPlaylist(item.id) { return nil }
             let listId: String = item.browseId ?? item.id
             if listId.hasPrefix("LP") { return nil }
             return URL(string: "https://music.youtube.com/playlist?list=" + listId)

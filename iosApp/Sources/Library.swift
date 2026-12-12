@@ -248,11 +248,14 @@ struct LibraryPinnedCell: View {
                         removeBadge
                     }
                 }
-            Text(verbatim: item.title)
-                .font(Theme.Fonts.caption)
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity)
+            HStack(spacing: 4) {
+                DownloadMark(item: item)
+                Text(verbatim: item.title)
+                    .font(Theme.Fonts.caption)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
         }
         .contentShape(.rect)
     }
@@ -500,8 +503,8 @@ struct LibraryListView: View {
         case .artists: return String(localized: "library_artist_empty")
         case .albums: return String(localized: "library_album_empty")
         case .songs: return String(localized: "library_song_empty")
-        case .downloaded: return "Downloaded songs will show up here"
-        case .history: return "Songs you play will show up here"
+        case .downloaded: return String(localized: "library_downloaded_empty")
+        case .history: return String(localized: "library_history_empty")
         }
     }
 
@@ -587,6 +590,7 @@ struct LibraryListView: View {
 
     var body: some View {
         content
+            .environment(\.hidesCompletedDownloadMark, kind == LibraryKind.downloaded)
             .animation(.default, value: layout)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if editMode.isEditing {
@@ -647,12 +651,35 @@ struct LibraryListView: View {
         ScrollView {
             Group {
                 if query.trimmingCharacters(in: .whitespaces).isEmpty {
-                    ContentUnavailableView(LibraryListView.emptyText(kind), systemImage: LibraryListView.symbol(kind))
+                    ContentUnavailableView {
+                        Label(LibraryListView.emptyText(kind), systemImage: LibraryListView.symbol(kind))
+                    } actions: {
+                        emptyAction
+                    }
                 } else {
                     ContentUnavailableView.search(text: query)
                 }
             }
             .containerRelativeFrame([.horizontal, .vertical])
+        }
+    }
+
+    /// The one thing to do about an empty list, where there is one: make a playlist, or find music to add.
+    @ViewBuilder
+    private var emptyAction: some View {
+        switch kind {
+        case .playlists:
+            Button("create_playlist") {
+                showNewPlaylist = true
+            }
+            .buttonStyle(.glass)
+        case .songs, .albums, .artists:
+            Button("search") {
+                app.selectedTab = AppTab.search
+            }
+            .buttonStyle(.glass)
+        case .downloaded, .history:
+            EmptyView()
         }
     }
 
@@ -736,7 +763,7 @@ struct LibraryListView: View {
         }
         .listRowInsets(rowInsets)
         // Artists and the user's own playlists go from their own swipe action, after a question.
-        .deleteDisabled(editMode.isEditing || item.id == likedSongsID || asks(item))
+        .deleteDisabled(editMode.isEditing || isBuiltInPlaylist(item.id) || asks(item))
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             if item.kind == ItemKind.song && !editMode.isEditing {
                 Button {
@@ -766,10 +793,10 @@ struct LibraryListView: View {
         }
     }
 
-    /// A row while editing: tapping checks it. The liked songs cannot be removed, so they cannot be checked.
+    /// A row while editing: tapping checks it. The built-in playlists cannot be removed, so they cannot be checked.
     @ViewBuilder
     private func selectableRow(_ item: Item) -> some View {
-        let selectable: Bool = item.id != likedSongsID
+        let selectable: Bool = !isBuiltInPlaylist(item.id)
         let selected: Bool = selection.contains(item.id)
         Button {
             LibraryGrid.toggle(item.id, in: $selection)
@@ -1031,10 +1058,7 @@ struct LibraryListView: View {
         let needle: String = query.trimmingCharacters(in: .whitespaces)
         var result: [Item] = items.filter { (item: Item) -> Bool in !removed.contains(item.id) }
         if !needle.isEmpty {
-            result = result.filter { (item: Item) -> Bool in
-                item.title.localizedCaseInsensitiveContains(needle)
-                    || (item.subtitle ?? "").localizedCaseInsensitiveContains(needle)
-            }
+            result = result.filter { (item: Item) -> Bool in item.matches(needle) }
         }
         let ordered: [Item] = sorted(result)
         guard reversed else { return ordered }
@@ -1238,9 +1262,9 @@ struct LibraryGrid: View {
         .padding(.horizontal, regular ? Theme.Spacing.padMargin : Theme.Spacing.listMargin)
     }
 
-    /// The liked songs cannot be removed, so they cannot be checked.
+    /// The built-in playlists cannot be removed, so they cannot be checked.
     private func selectableCard(_ item: Item, selection: Binding<Set<String>>) -> some View {
-        let selectable: Bool = item.id != likedSongsID
+        let selectable: Bool = !isBuiltInPlaylist(item.id)
         let selected: Bool = selection.wrappedValue.contains(item.id)
         return Button {
             LibraryGrid.toggle(item.id, in: selection)

@@ -346,39 +346,86 @@ struct ExplicitBadge: View {
     }
 }
 
-/// A shelf or section title; with a route it becomes a link with a chevron.
+/// A shelf or section title; with a route it becomes a link with a chevron. A YouTube shelf can add a
+/// small line above the title ("Similar to") and a picture beside it.
 struct SectionHeader: View {
     let title: String
     var route: Route? = nil
+    var label: String? = nil
+    var thumbnail: String? = nil
+    var roundThumbnail: Bool = false
 
     var body: some View {
         Group {
             if let route {
                 NavigationLink(value: route) {
-                    label(showsChevron: true)
+                    heading(showsChevron: true)
                 }
                 .buttonStyle(.plain)
             } else {
-                label(showsChevron: false)
+                heading(showsChevron: false)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Theme.Spacing.margin)
     }
 
-    private func label(showsChevron: Bool) -> some View {
+    private func heading(showsChevron: Bool) -> some View {
         HStack(spacing: 6) {
-            Text(verbatim: title)
-                .font(Theme.Fonts.sectionHeader)
-                .foregroundStyle(.primary)
-                .lineLimit(1)
+            if let thumbnail {
+                Artwork(url: thumbnail, size: Theme.Size.rowArtwork, radius: Theme.Radius.rowArtwork, circular: roundThumbnail)
+                    .padding(.trailing, 4)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                if let label, !label.isEmpty {
+                    Text(verbatim: label)
+                        .font(Theme.Fonts.rowSubtitle)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Text(verbatim: title)
+                    .font(Theme.Fonts.sectionHeader)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
             if showsChevron {
                 Image(systemName: "chevron.right")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
         }
+        .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// A filter chip of Home and Search: Liquid Glass, tinted with the accent while selected, with a
+/// spinner while what it selects is on its way. Put a row of them in a `GlassEffectContainer`.
+struct GlassChipLabel: View {
+    let title: Text
+    let isSelected: Bool
+    var isLoading: Bool = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if isLoading {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(ink)
+            }
+            title
+                .font(Font.subheadline.weight(.semibold))
+                .foregroundStyle(ink)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 14.5)
+        .frame(minHeight: 34)
+        .glassEffect(isSelected ? Glass.regular.tint(Theme.accent).interactive() : Glass.regular.interactive(), in: .capsule)
+        .contentShape(Capsule())
+    }
+
+    private var ink: Color {
+        isSelected ? Color.white : Color.primary
     }
 }
 
@@ -394,6 +441,7 @@ struct SquareCard: View {
             ItemArtwork(item: item, size: size)
             VStack(alignment: isArtist ? .center : .leading, spacing: 2) {
                 HStack(spacing: 6) {
+                    DownloadMark(item: item)
                     Text(verbatim: item.title)
                         .font(Theme.Fonts.cardTitle)
                         .foregroundStyle(.primary)
@@ -505,6 +553,73 @@ extension View {
     }
 }
 
+extension EnvironmentValues {
+    /// Inside the downloads, where every row is downloaded: only rows on their way or failed carry a mark.
+    @Entry var hidesCompletedDownloadMark: Bool = false
+}
+
+/// A song's download state before its artist name; an album or playlist is marked once every song is downloaded.
+/// A song that is only cached, or not downloaded, has no mark.
+struct DownloadMark: View {
+    let item: Item
+
+    @Environment(\.hidesCompletedDownloadMark) private var hidesCompleted: Bool
+
+    private enum Mark {
+        case downloaded
+        case downloading
+        case queued
+        case failed
+    }
+
+    var body: some View {
+        if let mark: Mark = mark {
+            symbol(mark)
+                .font(Font.caption2.weight(.semibold))
+                .foregroundStyle(mark == Mark.failed ? Color.red : Color.secondary)
+                .accessibilityLabel(Text(label(mark)))
+        }
+    }
+
+    private var mark: Mark? {
+        let store: DetailDownloadStore = DetailDownloadStore.shared
+        if item.kind == ItemKind.song {
+            guard let state: DownloadState = store.state(item.id) else { return nil }
+            switch state {
+            case .completed: return hidesCompleted ? nil : Mark.downloaded
+            case .downloading: return Mark.downloading
+            case .queued: return Mark.queued
+            case .failed, .stopped: return Mark.failed
+            case .removing: return nil
+            }
+        }
+        if item.kind == ItemKind.album || item.kind == ItemKind.playlist {
+            return !hidesCompleted && store.isFullyDownloaded(item) ? Mark.downloaded : nil
+        }
+        return nil
+    }
+
+    @ViewBuilder
+    private func symbol(_ mark: Mark) -> some View {
+        switch mark {
+        case .downloaded: Image(systemName: "arrow.down.circle.fill")
+        // A ring: the repository reports no byte progress.
+        case .downloading: Image(systemName: "circle.dotted").symbolEffect(.rotate)
+        case .queued: Image(systemName: "arrow.down.circle.dotted")
+        case .failed: Image(systemName: "exclamationmark.circle")
+        }
+    }
+
+    private func label(_ mark: Mark) -> LocalizedStringKey {
+        switch mark {
+        case .downloaded: return "filter_downloaded"
+        case .downloading: return "downloading"
+        case .queued: return "download_mark_queued"
+        case .failed: return "download_mark_failed"
+        }
+    }
+}
+
 struct ItemRow: View {
     let item: Item
     var artworkSize: CGFloat = Theme.Size.rowArtwork
@@ -526,12 +641,18 @@ struct ItemRow: View {
                     if item.isExplicit {
                         ExplicitBadge()
                     }
+                    if (subtitle ?? item.subtitle) == nil {
+                        DownloadMark(item: item)
+                    }
                 }
                 if let line: String = subtitle ?? item.subtitle {
-                    Text(verbatim: line)
-                        .font(Theme.Fonts.rowSubtitle)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        DownloadMark(item: item)
+                        Text(verbatim: line)
+                            .font(Theme.Fonts.rowSubtitle)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
             }
             Spacer(minLength: 8)
@@ -893,7 +1014,7 @@ struct ItemMenu: View {
                 }
             }
         }
-        if showsDownload, !app.sampleMode, !isArtist, item.id != downloadedSongsID {
+        if showsDownload, !app.sampleMode, !isArtist, !isBuiltInPlaylist(item.id) || item.id == likedSongsID {
             Section {
                 downloadButton
             }
@@ -1096,7 +1217,13 @@ struct ShelfView: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.headerToContent) {
             // A shelf YouTube sends without a title (New releases' featured item) has no heading.
             if !shelf.title.isEmpty {
-                SectionHeader(title: shelf.title, route: shelf.moreEndpoint.map { (more: String) -> Route in Route.items(title: shelf.title, items: shelf.items, more: more) })
+                SectionHeader(
+                    title: shelf.title,
+                    route: shelf.moreEndpoint.map { (more: String) -> Route in Route.items(title: shelf.title, items: shelf.items, more: more) },
+                    label: shelf.label,
+                    thumbnail: shelf.thumbnail,
+                    roundThumbnail: shelf.isThumbnailRound
+                )
             }
             content
         }

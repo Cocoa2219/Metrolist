@@ -119,7 +119,13 @@ internal object SampleData {
             ),
             Shelf("Quick picks", songs.shuffled(Random(3)).take(12), ShelfStyle.SONGS),
             Shelf("Keep listening", listOf(sampleAlbums[2].item(), playlists[5].item(), sampleAlbums[6].item(), sampleAlbums[11].item(), playlists[2].item(), sampleAlbums[8].item(), sampleAlbums[5].item())),
-            Shelf("Similar to ${similarTo.name}", sampleArtists.filter { it !== similarTo }.map { it.item() }),
+            Shelf(
+                similarTo.name,
+                sampleArtists.filter { it !== similarTo }.map { it.item() },
+                label = "Similar to",
+                thumbnail = similarTo.picture,
+                isThumbnailRound = true,
+            ),
             Shelf("New releases", sampleAlbums.sortedByDescending { it.year }.take(8).map { it.item() }),
             Shelf("Charts", songs.take(12), ShelfStyle.SONGS),
             Shelf("Mixed for you", playlists.filter { it.author == EDITOR }.map { it.item() }),
@@ -243,9 +249,10 @@ internal object SampleData {
     private val palette = listOf<Long>(0xE8384F, 0x7A5AF8, 0x1F9D8B, 0xF2762E, 0x2D7FF9, 0xC2409F, 0x5E8C31, 0xD9A400, 0x3B4BA8, 0xB5483A, 0x0E8FA3, 0x8A5A44)
 
     fun categories(): List<BrowseCategory> {
-        val genres = sampleAlbums.map { it.genre }.distinct().map { "genre:$it" to it }
-        return (genres + moods.map { (title, _) -> "mood:$title" to title }).mapIndexed { index, (id, title) ->
-            BrowseCategory(id, title, palette[index % palette.size])
+        val moodRows = moods.map { (title, _) -> Triple("mood:$title", title, "Moods & moments") }
+        val genres = sampleAlbums.map { it.genre }.distinct().map { Triple("genre:$it", it, "Genres") }
+        return (moodRows + genres).mapIndexed { index, (id, title, section) ->
+            BrowseCategory(id, title, palette[index % palette.size], section)
         }
     }
 

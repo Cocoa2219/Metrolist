@@ -54,9 +54,10 @@ struct PodcastsView: View {
     }
 }
 
-/// The Moods and genres sidebar destination: the browse categories, each opening its page.
+/// The Moods and genres sidebar destination: the Search tiles under their section titles, each opening its page.
 struct MoodsView: View {
     @Environment(AppModel.self) private var app: AppModel
+    @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
 
     var body: some View {
         Loader {
@@ -67,10 +68,8 @@ struct MoodsView: View {
                     Label(AppTab.moods.titleKey, systemImage: AppTab.moods.symbol)
                 }
             } else {
-                List(categories, id: \.id) { (category: BrowseCategory) in
-                    NavigationLink(value: Route.category(id: category.id, title: category.title)) {
-                        Text(verbatim: category.title)
-                    }
+                ScrollView {
+                    SearchCategoriesView(categories: categories, margin: sizeClass == .regular ? Theme.Spacing.padMargin : Theme.Spacing.listMargin)
                 }
             }
         }

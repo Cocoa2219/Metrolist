@@ -10,6 +10,7 @@ import com.metrolist.music.constants.ContentCountryKey
 import com.metrolist.music.constants.ContentLanguageKey
 import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.localizedString
+import com.metrolist.music.db.entities.Artist
 import com.metrolist.music.playback.SampleMode
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.viewmodels.HomeStateHolder
@@ -40,6 +41,8 @@ data class HomeState(
     /** The titles of the feed's filters; none with SampleMode on. */
     val chips: List<String> = emptyList(),
     val selectedChip: String? = null,
+    /** The filter whose feed is on its way; the shelves on screen are still the previous ones. */
+    val loadingChip: String? = null,
 )
 
 /** The Home tab: the sections of Android's home screen as shelves, or the sample home with SampleMode on. */
@@ -109,8 +112,8 @@ class HomeModel : ScreenModel() {
         scope.launch {
             combine(
                 holder.shelves(randomOrder()), holder.homePage, loaded, holder.isRefreshing, holder.selectedChip,
-            ) { shelves, home, isLoaded, isRefreshing, selectedChip ->
-                HomeState(
+            ) { (shelves, shelvesChip), home, isLoaded, isRefreshing, selectedChip ->
+                shelvesChip to HomeState(
                     shelves = shelves,
                     isLoading = !isLoaded && shelves.isEmpty(),
                     isRefreshing = isRefreshing,
@@ -125,6 +128,9 @@ class HomeModel : ScreenModel() {
                     chips = home?.chips.orEmpty().map { it.title },
                     selectedChip = selectedChip?.title,
                 )
+            }.combine(holder.loadingChip) { (shelvesChip, state), loading ->
+                // The holder clears its flag as soon as the feed is in; the shelves are rebuilt a moment later.
+                state.copy(loadingChip = loading?.title ?: state.selectedChip?.takeIf { it != shelvesChip })
             }.collect { _state.value = it }
         }
         holder.loadHomeData()
@@ -173,8 +179,9 @@ private val PODCAST_SECTIONS_SHOWN_APART = listOf("your shows", "episodes for la
 /**
  * In the order of Android's home screen; a section with nothing in it is left out. With a filter
  * selected only the feed's sections are shown, under the user's shows and saved episodes for the podcasts one.
+ * Paired with the title of the filter they were built for.
  */
-private fun HomeStateHolder.shelves(randomOrder: Flow<Long?>): Flow<List<Shelf>> =
+private fun HomeStateHolder.shelves(randomOrder: Flow<Long?>): Flow<Pair<List<Shelf>, String?>> =
     combine(
         combine(quickPicks, keepListening, accountPlaylists, forgottenFavorites) { quickPicks, keepListening, playlists, forgotten ->
             listOf(
@@ -198,9 +205,16 @@ private fun HomeStateHolder.shelves(randomOrder: Flow<Long?>): Flow<List<Shelf>>
             buildList {
                 if (chip.selected == null) {
                     addAll(local)
-                    similar?.forEach { add(shelf("$similarTo ${it.title.title}", it.items.toItems()) to Tier.BOTTOM) }
+                    similar?.forEach {
+                        val items = it.items.toItems()
+                        add(Shelf(it.title.title, items, items.shelfStyle(), label = similarTo, thumbnail = it.title.thumbnailUrl, isThumbnailRound = it.title is Artist) to Tier.BOTTOM)
+                    }
                 }
-                sections.forEach { add(shelf(it.title, it.items.toItems()) to Tier.BOTTOM) }
+                sections.forEach {
+                    val items = it.items.toItems()
+                    val shelf = Shelf(it.title, items, items.shelfStyle(), label = it.label, thumbnail = it.thumbnail, isThumbnailRound = it.endpoint?.isArtistEndpoint == true)
+                    add(shelf to Tier.BOTTOM)
+                }
                 if (chip.selected == null) {
                     explore?.let { add(Shelf(localizedString("new_release_albums"), it.newReleaseAlbums.toItems()) to Tier.BOTTOM) }
                 }
@@ -215,7 +229,7 @@ private fun HomeStateHolder.shelves(randomOrder: Flow<Long?>): Flow<List<Shelf>>
                 }
             }
         val pinned = if (chip.isPodcasts) podcastShelves(chip, home).mapNotNull { it.distinctOrNull() } else emptyList()
-        pinned + ordered.map { it.first }
+        (pinned + ordered.map { it.first }) to chip.selected?.title
     }
 
 private fun Shelf.distinctOrNull(): Shelf? = items.distinctBy { it.id }.takeIf { it.isNotEmpty() }?.let { copy(items = it) }

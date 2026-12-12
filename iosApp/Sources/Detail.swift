@@ -140,6 +140,20 @@ private struct DetailObserver<Content: View>: View {
     }
 }
 
+/// The pull-down search field of a track list, where the page has one.
+private struct DetailSearch: ViewModifier {
+    let enabled: Bool
+    @Binding var query: String
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: Text("search"))
+        } else {
+            content
+        }
+    }
+}
+
 /// A failed refresh or page, shown in line with the content it could not update.
 struct DetailErrorRow: View {
     let message: String
@@ -183,6 +197,8 @@ enum DetailMetrics {
     static let latestRadius: CGFloat = 20
     static let latestMaxWidth: CGFloat = 420
     static let songsPerColumn: Int = 4
+    /// From this many tracks an album gets the search field.
+    static let searchableAlbumLength: Int = 30
 }
 
 /// The colours of a tinted page, derived from the artwork and the colour scheme.
@@ -271,6 +287,7 @@ final class DetailDownloadStore {
     }
 
     private var states: [String: DownloadState] = [:]
+    private var downloadedCollections: Set<String> = []
     private var sampleFinished: Set<String> = []
     private var sampleRunning: Set<String> = []
 
@@ -283,6 +300,22 @@ final class DetailDownloadStore {
 
     func isDownloaded(_ id: String) -> Bool {
         states[id] == DownloadState.completed
+    }
+
+    /// The state of one song's download; nil for a song that is not downloaded or on its way.
+    func state(_ id: String) -> DownloadState? {
+        states[id]
+    }
+
+    /// Follows the albums and library playlists whose every song is downloaded.
+    func observeCollections() async {
+        for await ids in DownloadsKt.downloadedCollectionIds() {
+            downloadedCollections = Set<String>(ids)
+        }
+    }
+
+    func isFullyDownloaded(_ item: Item) -> Bool {
+        downloadedCollections.contains(item.id)
     }
 
     /// `key` names the button in sample mode; `ids` are the songs it stands for.
@@ -379,6 +412,7 @@ struct DetailPage: View {
     /// The playlist places of the rows while editing, in the order shown: a moved row takes the place of the row it lands on.
     @State private var slots: [Int] = []
     @State private var selection: Set<String> = []
+    @State private var query: String = ""
     @Environment(\.dismiss) private var dismiss: DismissAction
     @Environment(\.colorScheme) private var colorScheme: ColorScheme
     @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
@@ -404,6 +438,14 @@ struct DetailPage: View {
             }
         }
         .background(tint.background.ignoresSafeArea())
+        .modifier(DetailSearch(enabled: isSearchable && !editMode.isEditing, query: $query))
+        .onChange(of: needle.isEmpty) {
+            // The search covers the whole playlist, so the pages not yet loaded are fetched.
+            if !needle.isEmpty {
+                loadMore()
+            }
+        }
+        .environment(\.hidesCompletedDownloadMark, detail.id == downloadedSongsID)
         .navigationTitle(Text(verbatim: showsTitle || editMode.isEditing ? detail.title : ""))
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if editMode.isEditing {
@@ -440,9 +482,9 @@ struct DetailPage: View {
 
     @ViewBuilder
     private var pageButtons: some View {
-        if isBuiltIn {
+        if detail.id == likedSongsID || detail.id == downloadedSongsID {
             sortMenu
-        } else {
+        } else if !isBuiltIn {
             libraryButton
         }
         if canEditSongs {
@@ -451,7 +493,8 @@ struct DetailPage: View {
             } label: {
                 Text("edit")
             }
-            .disabled(detail.tracks.isEmpty)
+            // No reordering while the rows are filtered.
+            .disabled(detail.tracks.isEmpty || !needle.isEmpty)
         }
         DetailMoreMenu(
             detail: detail,
@@ -641,9 +684,11 @@ struct DetailPage: View {
     }
 
     private func content(_ tint: DetailTint) -> some View {
-        VStack(spacing: 0) {
-            DetailHeader(detail: detail, tint: tint, wide: isWide, showsAbout: $showsAbout)
-            trackList(tint)
+        let shown: [(offset: Int, element: Item)] = shownTracks
+        let tracks: [Item] = shown.map { (row: (offset: Int, element: Item)) -> Item in row.element }
+        return VStack(spacing: 0) {
+            DetailHeader(detail: detail, tracks: tracks, tint: tint, wide: isWide, showsAbout: $showsAbout)
+            trackList(tint, shown: shown, tracks: tracks)
             footer
             shelves(tint)
         }
@@ -651,8 +696,23 @@ struct DetailPage: View {
         .foregroundStyle(Color.primary, tint.secondary, tint.secondary.opacity(0.6))
     }
 
-    /// The liked and downloaded songs: always in the library, ordered by the shared song sort.
-    private var isBuiltIn: Bool { detail.id == likedSongsID || detail.id == downloadedSongsID }
+    /// The built-in playlists: always in the library; Liked and Downloaded are ordered by the shared song sort.
+    private var isBuiltIn: Bool { isBuiltInPlaylist(detail.id) }
+
+    /// Playlists and long albums can be searched.
+    private var isSearchable: Bool {
+        detail.kind == ItemKind.playlist || detail.tracks.count >= DetailMetrics.searchableAlbumLength
+    }
+
+    private var needle: String { query.trimmingCharacters(in: .whitespaces) }
+
+    /// The tracks that match the search, with their places on the page.
+    private var shownTracks: [(offset: Int, element: Item)] {
+        let all: [(offset: Int, element: Item)] = Array(detail.tracks.enumerated())
+        let text: String = needle
+        guard !text.isEmpty else { return all }
+        return all.filter { (row: (offset: Int, element: Item)) -> Bool in row.element.matches(text) }
+    }
 
     /// The songs come from the database already in this order, so playing a row follows what is shown.
     private var sortMenu: some View {
@@ -692,8 +752,7 @@ struct DetailPage: View {
         .accessibilityLabel(Text(label))
     }
 
-    private func trackList(_ tint: DetailTint) -> some View {
-        let tracks: [Item] = detail.tracks
+    private func trackList(_ tint: DetailTint, shown: [(offset: Int, element: Item)], tracks: [Item]) -> some View {
         let inset: CGFloat = isWide ? DetailMetrics.padRowInset : 0
         return LazyVStack(spacing: 0) {
             if numbered && !isWide {
@@ -702,10 +761,11 @@ struct DetailPage: View {
                     .frame(height: 1)
                     .padding(.horizontal, margin)
             }
-            ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
+            ForEach(Array(shown.enumerated()), id: \.element.offset) { index, row in
+                let track: Item = row.element
                 DetailTrackRow(
                     item: track,
-                    number: numbered ? index + 1 : nil,
+                    number: numbered ? row.offset + 1 : nil,
                     subtitle: rowSubtitle(track),
                     tint: tint,
                     leadingInset: inset,
@@ -715,6 +775,9 @@ struct DetailPage: View {
                 ) {
                     ItemActions.play(tracks, at: index)
                 }
+            }
+            if tracks.isEmpty && !needle.isEmpty {
+                ContentUnavailableView.search(text: needle)
             }
             if state.isLoadingMore {
                 ProgressView()
@@ -726,7 +789,8 @@ struct DetailPage: View {
             }
             Color.clear
                 .frame(height: 1)
-                .task(id: tracks.count) {
+                // On the whole page's count: a page that adds no match must still ask for the next.
+                .task(id: detail.tracks.count) {
                     loadMore()
                 }
         }
@@ -777,6 +841,8 @@ struct DetailPage: View {
 /// Artwork, title, artist, meta line, buttons and description: stacked on compact width, side by side on iPad.
 struct DetailHeader: View {
     let detail: Detail
+    /// What Play and Shuffle play: the tracks that match the search.
+    let tracks: [Item]
     let tint: DetailTint
     let wide: Bool
     @Binding var showsAbout: Bool
@@ -808,7 +874,7 @@ struct DetailHeader: View {
                 .padding(.top, DetailHeader.artworkTop(wide: wide, playlist: isPlaylist))
             titleBlock(centered: true)
                 .padding(.top, isPlaylist ? 16 : 34)
-            DetailPlayButtons(detail: detail, tint: tint)
+            DetailPlayButtons(detail: detail, tracks: tracks, tint: tint)
                 .padding(.top, 17)
             if let about: String = aboutText {
                 DetailDescription(text: about, tint: tint, showsAbout: $showsAbout)
@@ -829,7 +895,7 @@ struct DetailHeader: View {
                     DetailDescription(text: about, tint: tint, showsAbout: $showsAbout)
                         .padding(.top, 10)
                 }
-                DetailPlayButtons(detail: detail, tint: tint)
+                DetailPlayButtons(detail: detail, tracks: tracks, tint: tint)
                     .padding(.top, 16)
             }
             Spacer(minLength: 0)
@@ -923,21 +989,25 @@ struct DetailHeader: View {
 /// Shuffle, Play and Download in one row.
 struct DetailPlayButtons: View {
     let detail: Detail
+    let tracks: [Item]
     let tint: DetailTint
 
     var body: some View {
         HStack(spacing: Theme.Spacing.buttonGap) {
             DetailRoundButton(systemImage: "shuffle", label: "shuffle", tint: tint) {
-                ItemActions.play(detail.tracks, shuffled: true)
+                ItemActions.play(tracks, shuffled: true)
             }
             playButton
-            DetailDownloadButton(detail: detail, tint: tint)
+            // Of the built-in playlists only Liked can be downloaded; Downloaded keeps its button to remove them all.
+            if !isBuiltInPlaylist(detail.id) || detail.id == likedSongsID || detail.id == downloadedSongsID {
+                DetailDownloadButton(detail: detail, tint: tint)
+            }
         }
     }
 
     private var playButton: some View {
         Button {
-            ItemActions.play(detail.tracks, shuffled: false)
+            ItemActions.play(tracks, shuffled: false)
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "play.fill")
@@ -1104,7 +1174,7 @@ struct DetailMoreMenu: View {
         return Menu {
             ItemMenu(item: detail.asItem(), app: app, player: player, showsDownload: false, isOnOwnPage: true)
             Section {
-                if !isArtist && detail.id != downloadedSongsID {
+                if !isArtist && (!isBuiltInPlaylist(detail.id) || detail.id == likedSongsID) {
                     Button {
                         if downloaded {
                             removingDownload = true
@@ -1305,12 +1375,18 @@ struct DetailTrackRow: View {
                 if item.isExplicit {
                     ExplicitBadge()
                 }
+                if subtitle == nil {
+                    DownloadMark(item: item)
+                }
             }
             if let subtitle: String = subtitle {
-                Text(verbatim: subtitle)
-                    .font(artistStyle ? Theme.Fonts.footnote : Theme.Fonts.rowSubtitle)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    DownloadMark(item: item)
+                    Text(verbatim: subtitle)
+                        .font(artistStyle ? Theme.Fonts.footnote : Theme.Fonts.rowSubtitle)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
         }
     }

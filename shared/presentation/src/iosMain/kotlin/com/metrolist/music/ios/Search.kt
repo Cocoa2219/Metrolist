@@ -69,6 +69,7 @@ data class SearchState(
     val filtered: List<Item> = emptyList(),
     /** [SearchModel.loadMore] has another page of [filtered] to fetch. */
     val hasMore: Boolean = false,
+    /** The library's matches; while typing only the first few, next to the completions. */
     val libraryHits: List<Item> = emptyList(),
     /** The lists are still those of the request before this one. */
     val isLoading: Boolean = false,
@@ -89,8 +90,12 @@ class SearchModel : ScreenModel() {
 
     private val context get() = PlatformContext.INSTANCE
     private val suggestionHolder by lazy { OnlineSearchSuggestionStateHolder(scope, context, SharedDependencies.database) }
+
     private var online: Online? = null
     private var local: List<LocalSearchStateHolder>? = null
+
+    /** The library matches shown while typing, apart from [local], which only the library scope uses. */
+    private var typingLibrary: LocalSearchStateHolder? = null
     private var previous = SearchRequest()
 
     init {
@@ -135,6 +140,7 @@ class SearchModel : ScreenModel() {
         val before = previous
         previous = request
         if (!request.inLibrary || request.text.isEmpty()) local?.forEach { it.query.value = "" }
+        if (request.inLibrary || request.isCommitted || request.text.isEmpty()) typingLibrary?.query?.value = ""
         if (request.text.isEmpty()) {
             _state.value = SearchState()
             return
@@ -160,27 +166,50 @@ class SearchModel : ScreenModel() {
         }
         if (!request.isCommitted) {
             delay(SAMPLE_SUGGESTION_PAUSE)
-            _state.update { it.copy(suggestions = SampleData.searchSuggestions(request.text)) }
+            _state.update {
+                it.copy(
+                    suggestions = SampleData.searchSuggestions(request.text),
+                    libraryHits = SampleData.searchLibrary(request.text).take(TYPING_LIBRARY_HITS),
+                )
+            }
         }
         if (!isFilterChange) delay(SAMPLE_PAUSE)
         val shelves = SampleData.search(request.text)
         val filtered =
             request.filter?.let { filter -> shelves.flatMap { it.items }.filter { filter.accepts(it) }.distinctBy { it.id } }.orEmpty()
-        _state.update { SearchState(request, suggestions = it.suggestions, shelves = shelves, filtered = filtered) }
+        _state.update {
+            SearchState(
+                request,
+                suggestions = it.suggestions,
+                shelves = shelves,
+                filtered = filtered,
+                libraryHits = if (request.isCommitted) emptyList() else it.libraryHits,
+            )
+        }
     }
 
     private suspend fun completions(request: SearchRequest) {
         delay(TYPING_PAUSE)
         suggestionHolder.query.value = request.text
-        suggestionHolder.viewState.filter { it.query == request.text }.collect { view ->
-            _state.value =
+        val typing = typingLibrary ?: LocalSearchStateHolder(scope, context, SharedDependencies.database).also { typingLibrary = it }
+        typing.query.value = request.text
+        // The library answers at once; the completions, from the network, do not hold it back.
+        combine(suggestionHolder.viewState, typing.result) { view, library ->
+            val hits =
+                library.takeIf { it.query == request.text }?.map?.values?.flatten()?.take(TYPING_LIBRARY_HITS)?.map { it.toItem() }
+            val current = _state.value
+            if (view.query == request.text) {
                 SearchState(
                     request = request,
                     suggestions = view.suggestions,
                     history = view.history.map { it.query },
                     suggestedItems = view.items.toItems(),
+                    libraryHits = hits ?: current.libraryHits,
                 )
-        }
+            } else {
+                current.copy(libraryHits = hits ?: current.libraryHits)
+            }
+        }.collect { _state.value = it }
     }
 
     private suspend fun results(request: SearchRequest) {
@@ -252,6 +281,7 @@ class SearchModel : ScreenModel() {
 
         /** The rows are not lazy on screen. */
         const val LIBRARY_HITS_PER_TYPE = 50
+        const val TYPING_LIBRARY_HITS = 3
     }
 }
 
@@ -302,6 +332,16 @@ fun rememberSearch(item: Item) {
         @Suppress("CAST_NEVER_SUCCEEDS")
         (recentsJson.encodeToString(items) as NSString).writeToFile(recentsPath, atomically = true, encoding = NSUTF8StringEncoding, error = null)
     }.onFailure { Logger.e(it, "Search") { "The opened item could not be stored" } }
+}
+
+/** Forgets one earlier query; the completions that list it update by themselves. */
+fun forgetSearch(query: String) {
+    if (SampleMode.isEnabled) return
+    runCatching {
+        SharedDependencies.database.query {
+            searchHistory(query).first().filter { it.query == query }.forEach { delete(it) }
+        }
+    }.onFailure { Logger.e(it, "Search") { "The query could not be forgotten" } }
 }
 
 /** Also forgets the stored queries. */

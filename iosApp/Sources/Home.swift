@@ -5,6 +5,9 @@ import SwiftUI
 struct HomeView: View {
     @State private var box: ScreenBox<HomeModel> = ScreenBox<HomeModel> { HomeModel() }
     @State private var state: HomeState?
+    /// Moods and genres, offered when the home has nothing else; nil until asked for.
+    @State private var categories: [BrowseCategory]?
+    @Environment(AppModel.self) private var app: AppModel
     @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
     @AppStorage("home.signInCardDismissed") private var signInCardDismissed: Bool = false
 
@@ -13,7 +16,7 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 0) {
                 SignInCard(compact: false, margin: metrics.margin, spaceBelow: HomeMetrics.chipsToContent, dismissed: $signInCardDismissed)
                 if let state, !state.chips.isEmpty {
-                    HomeChipsBar(chips: state.chips, selected: state.selectedChip, margin: metrics.margin) { (chip: String) in
+                    HomeChipsBar(chips: state.chips, selected: state.selectedChip, loading: state.loadingChip, margin: metrics.margin) { (chip: String) in
                         box.model.toggleChip(title: chip)
                     }
                     .padding(.bottom, HomeMetrics.chipsToContent)
@@ -39,7 +42,8 @@ struct HomeView: View {
 
     @ViewBuilder
     private var content: some View {
-        if let state, !state.isLoading {
+        // While a filter's feed loads, the shelves on screen are the previous feed's: grey shapes instead.
+        if let state, !state.isLoading, state.loadingChip == nil {
             if let failure: String = state.error {
                 HomeStatusView(
                     title: String(localized: "error_title"),
@@ -48,12 +52,22 @@ struct HomeView: View {
                     retry: { retry() }
                 )
             } else if state.shelves.isEmpty {
-                HomeStatusView(
-                    title: "Nothing to show yet",
-                    message: "Pull down to refresh.",
-                    systemImage: "music.note.house",
-                    retry: { retry() }
-                )
+                // Under a filter the tiles would read as its result.
+                if state.selectedChip == nil, let categories, !categories.isEmpty {
+                    SearchCategoriesView(categories: categories, margin: metrics.margin)
+                } else {
+                    HomeStatusView(
+                        title: String(localized: "home_empty_title"),
+                        message: String(localized: "home_empty_desc"),
+                        systemImage: "music.note.house",
+                        retry: { retry() }
+                    )
+                    .task(id: state.selectedChip == nil) {
+                        if state.selectedChip == nil {
+                            await loadCategories()
+                        }
+                    }
+                }
             } else {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(state.shelves.enumerated()), id: \.offset) { _, shelf in
@@ -80,7 +94,15 @@ struct HomeView: View {
     private func retry() {
         Task {
             await refresh()
+            if state?.shelves.isEmpty == true, state?.selectedChip == nil {
+                await loadCategories()
+            }
         }
+    }
+
+    private func loadCategories() async {
+        guard categories?.isEmpty ?? true else { return }
+        categories = try? await app.browseCategories()
     }
 
     private func refresh() async {
@@ -95,8 +117,6 @@ struct HomeMetrics {
 
     static let rankWidth: CGFloat = 24
     static let titleToContent: CGFloat = 9
-    static let chipHeight: CGFloat = 34
-    static let chipPadding: CGFloat = 14.5
     static let chipGap: CGFloat = 8
     static let chipsToContent: CGFloat = 16
 
@@ -109,21 +129,24 @@ struct HomeMetrics {
 struct HomeChipsBar: View {
     let chips: [String]
     let selected: String?
+    /// The chip whose feed is on its way.
+    let loading: String?
     let margin: CGFloat
     let toggle: (String) -> Void
 
-    @Environment(\.colorScheme) private var colorScheme: ColorScheme
-
     var body: some View {
         ScrollView(.horizontal) {
-            HStack(spacing: HomeMetrics.chipGap) {
-                ForEach(chips, id: \.self) { (chip: String) in
-                    button(chip)
+            GlassEffectContainer(spacing: HomeMetrics.chipGap) {
+                HStack(spacing: HomeMetrics.chipGap) {
+                    ForEach(chips, id: \.self) { (chip: String) in
+                        button(chip)
+                    }
                 }
             }
         }
         .contentMargins(.horizontal, margin, for: .scrollContent)
         .scrollIndicators(.hidden)
+        .scrollClipDisabled()
     }
 
     private func button(_ chip: String) -> some View {
@@ -131,22 +154,10 @@ struct HomeChipsBar: View {
         return Button {
             toggle(chip)
         } label: {
-            Text(verbatim: chip)
-                .font(Font.subheadline.weight(.semibold))
-                .foregroundStyle(isSelected ? Color.white : Color.primary)
-                .lineLimit(1)
-                .padding(.horizontal, HomeMetrics.chipPadding)
-                .frame(minHeight: HomeMetrics.chipHeight)
-                .background(isSelected ? Theme.accent : fill, in: Capsule())
-                .contentShape(Capsule())
+            GlassChipLabel(title: Text(verbatim: chip), isSelected: isSelected, isLoading: chip == loading)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? AccessibilityTraits.isSelected : AccessibilityTraits())
-    }
-
-    /// The flat capsule fill of the Library's Play and Shuffle buttons.
-    private var fill: Color {
-        Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.065)
     }
 }
 
@@ -158,7 +169,7 @@ struct HomeShelfSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: headerGap) {
             // No "see all" link: a home shelf already shows all of its items.
-            SectionHeader(title: shelf.title)
+            SectionHeader(title: shelf.title, label: shelf.label, thumbnail: shelf.thumbnail, roundThumbnail: shelf.isThumbnailRound)
                 // SectionHeader brings the compact margin itself.
                 .padding(.horizontal, metrics.margin - Theme.Spacing.margin)
             carousel

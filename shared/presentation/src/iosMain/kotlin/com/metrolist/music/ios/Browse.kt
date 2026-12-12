@@ -73,6 +73,11 @@ data class Shelf(
     val style: ShelfStyle = ShelfStyle.CARDS,
     /** Where "see all" continues past [items], as [ArtistItemsModel] takes it; null when [items] is everything. */
     val moreEndpoint: String? = null,
+    /** The small line above the title ("Similar to"), when there is one. */
+    val label: String? = null,
+    /** The picture beside the title, when there is one; round for an artist. */
+    val thumbnail: String? = null,
+    val isThumbnailRound: Boolean = false,
 )
 
 data class Detail(
@@ -135,7 +140,8 @@ data class LyricLine(
     val romanization: String? = null,
 )
 
-data class BrowseCategory(val id: String, val title: String, val colorHex: Long)
+/** [section] is the title of the group it is listed under ("Moods & moments", "Genres"). */
+data class BrowseCategory(val id: String, val title: String, val colorHex: Long, val section: String = "")
 
 /** The playlist id of the user's liked songs; it has no artwork of its own. */
 const val LIKED_SONGS_ID = "liked"

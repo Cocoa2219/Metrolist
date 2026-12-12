@@ -1,3 +1,5 @@
+@file:OptIn(FlowPreview::class)
+
 package com.metrolist.music.ios
 
 import co.touchlab.kermit.Logger
@@ -9,9 +11,12 @@ import com.metrolist.music.utils.dataStore
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -33,6 +38,17 @@ fun downloadStates(): Flow<Map<String, DownloadState>> =
         .catch {
             Logger.e(it, "Downloads") { "The downloads could not be read" }
             emit(emptyMap())
+        }
+
+/** The albums and library playlists whose every song is downloaded, by id. */
+fun downloadedCollectionIds(): Flow<List<String>> =
+    flow { emitAll(SharedDependencies.database.fullyDownloadedCollectionIds()) }
+        // The query runs again on every write to the songs; a bulk download writes once per song.
+        .debounce(1000L)
+        .distinctUntilChanged()
+        .catch {
+            Logger.e(it, "Downloads") { "The downloaded albums and playlists could not be read" }
+            emit(emptyList())
         }
 
 /** Downloads the songs [items] stand for: an album or a playlist is all of its tracks. */

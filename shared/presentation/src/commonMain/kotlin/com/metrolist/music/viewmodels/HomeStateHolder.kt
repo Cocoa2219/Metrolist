@@ -106,6 +106,9 @@ class HomeStateHolder(
     val explorePage = MutableStateFlow<ExplorePage?>(null)
     val communityPlaylists = MutableStateFlow<List<CommunityPlaylistItem>?>(null)
     val selectedChip = MutableStateFlow<HomePage.Chip?>(null)
+
+    /** The chip whose feed is being fetched; null once it is in or the fetch has failed. */
+    val loadingChip = MutableStateFlow<HomePage.Chip?>(null)
     private val previousHomePage = MutableStateFlow<HomePage?>(null)
 
     // Official API data for podcast sections
@@ -582,6 +585,7 @@ class HomeStateHolder(
             homePage.value = previousHomePage.value
             previousHomePage.value = null
             selectedChip.value = null
+            loadingChip.value = null
             return
         }
 
@@ -589,19 +593,24 @@ class HomeStateHolder(
             previousHomePage.value = homePage.value
         }
 
+        loadingChip.value = chip
         scope.launch(ioDispatcher) {
-            val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-            val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
-            val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
-            val nextSections = YouTube.home(params = chip.endpoint?.params).getOrNull() ?: return@launch
+            try {
+                val hideExplicit = context.dataStore.get(HideExplicitKey, false)
+                val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
+                val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
+                val nextSections = YouTube.home(params = chip.endpoint?.params).getOrNull() ?: return@launch
 
-            homePage.value = nextSections.copy(
-                chips = homePage.value?.chips,
-                sections = nextSections.sections.mapNotNull { section ->
-                    section.copy(items = section.items.filterOutNulls().filterExplicit(hideExplicit).filterVideoSongs(hideVideoSongs).filterYoutubeShorts(hideYoutubeShorts))
-                }
-            )
-            selectedChip.value = chip
+                homePage.value = nextSections.copy(
+                    chips = homePage.value?.chips,
+                    sections = nextSections.sections.mapNotNull { section ->
+                        section.copy(items = section.items.filterOutNulls().filterExplicit(hideExplicit).filterVideoSongs(hideVideoSongs).filterYoutubeShorts(hideYoutubeShorts))
+                    }
+                )
+                selectedChip.value = chip
+            } finally {
+                loadingChip.compareAndSet(chip, null)
+            }
 
             // Fetch podcast-specific data when podcasts chip is selected
             if (chip.title.contains("Podcast", ignoreCase = true)) {

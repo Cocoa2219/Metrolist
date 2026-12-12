@@ -472,6 +472,8 @@ private struct AppearanceSettingsPage: View {
         Section {
             SettingsToggle("show_liked_playlist", isOn: settings.binding(BoolSetting.showLikedPlaylist))
             SettingsToggle("show_downloaded_playlist", isOn: settings.binding(BoolSetting.showDownloadedPlaylist))
+            SettingsToggle("show_cached_playlist", isOn: settings.binding(BoolSetting.showCachedPlaylist))
+            SettingsToggle("show_top_playlist", isOn: settings.binding(BoolSetting.showTopPlaylist))
         } header: {
             Text("auto_playlists")
         }
