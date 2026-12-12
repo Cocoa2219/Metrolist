@@ -85,6 +85,13 @@ internal fun PlayerState.withRemoved(at: Int): PlayerState {
     return copy(queue = remaining, index = newIndex)
 }
 
+/** Puts [track] back at [at], undoing a [withRemoved]; the current track stays current. */
+internal fun PlayerState.withInserted(at: Int, track: PlayerTrack): PlayerState {
+    val position = at.coerceIn(0, queue.size)
+    val inserted = queue.toMutableList().apply { add(position, track) }
+    return copy(queue = inserted, index = if (position <= index) index + 1 else index)
+}
+
 internal fun PlayerState.withUpcomingCleared(): PlayerState = copy(queue = queue.take(index + 1))
 
 internal fun PlayerState.withAutoplayAppended(): PlayerState =

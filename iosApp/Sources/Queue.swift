@@ -111,7 +111,7 @@ struct QueueView: View {
                 IosPlayer.shared.moveQueueItem(from: index, to: IosPlayer.shared.state.value.index)
             },
             removal: ItemRemoval(title: "remove_from_queue") {
-                IosPlayer.shared.removeQueueItem(index: index)
+                removeFromQueue(at: index, track: entry.track)
             }
         )
     }
@@ -140,8 +140,7 @@ struct QueueView: View {
             player.moveUpcoming(fromOffsets: source, toOffset: destination)
         }
         .onDelete { offsets in
-            upcoming.remove(atOffsets: offsets)
-            player.removeUpcoming(at: offsets)
+            removeUpcoming(offsets)
         }
     }
 
@@ -158,10 +157,38 @@ struct QueueView: View {
                 player.moveUpcoming(fromOffsets: offsets, toOffset: 0)
             },
             removal: ItemRemoval(title: "remove_from_queue") {
-                upcoming.remove(atOffsets: offsets)
-                player.removeUpcoming(at: offsets)
+                removeUpcoming(offsets)
             }
         )
+    }
+
+    private func removeUpcoming(_ offsets: IndexSet) {
+        let base: Int32 = player.state.index + 1
+        let removedTracks: [(Int32, PlayerTrack)] = offsets.sorted().compactMap { (offset: Int) -> (Int32, PlayerTrack)? in
+            offset < upcoming.count ? (base + Int32(offset), upcoming[offset]) : nil
+        }
+        upcoming.remove(atOffsets: offsets)
+        player.removeUpcoming(at: offsets)
+        // One undo group per event, undone in reverse: the highest goes in first so it comes back last.
+        for (index, track) in removedTracks.reversed() {
+            registerQueueUndo(index: index, track: track)
+        }
+    }
+
+    private func removeFromQueue(at index: Int32, track: PlayerTrack) {
+        IosPlayer.shared.removeQueueItem(index: index)
+        registerQueueUndo(index: index, track: track)
+    }
+
+    private func registerQueueUndo(index: Int32, track: PlayerTrack) {
+        NoticeCenter.shared.removed(track.title, action: String(localized: "remove_from_queue")) {
+            IosPlayer.shared.insertQueueItem(index: index, track: track)
+        } remove: {
+            let queue: [PlayerTrack] = IosPlayer.shared.state.value.queue
+            if index < queue.count, queue[Int(index)].id == track.id {
+                IosPlayer.shared.removeQueueItem(index: index)
+            }
+        }
     }
 
     @ViewBuilder

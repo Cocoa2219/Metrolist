@@ -38,6 +38,16 @@ class PlayerStateTest {
     }
 
     @Test
+    fun insertingUndoesRemoving() {
+        for (at in 0..3) {
+            val before = state("abcd", 2)
+            val after = before.withRemoved(at).withInserted(at, before.queue[at])
+            assertEquals("abcd", after.ids)
+            assertEquals(if (at == 2) "d" else "c", after.current?.id)
+        }
+    }
+
+    @Test
     fun nextIndexFollowsRepeatMode() {
         assertEquals(1, state("ab", 0).nextIndex(userInitiated = false))
         assertNull(state("ab", 1).nextIndex(userInitiated = false))

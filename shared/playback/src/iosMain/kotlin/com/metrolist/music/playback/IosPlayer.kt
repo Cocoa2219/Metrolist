@@ -687,6 +687,11 @@ object IosPlayer {
         if (state.value.current == null) stop() else load(state.value.index)
     }
 
+    /** Puts an entry taken out with [removeQueueItem] back at [index]. */
+    fun insertQueueItem(index: Int, track: PlayerTrack) {
+        if (state.value.current == null) play(listOf(track), 0, emptyList()) else mutate { it.withInserted(index, track) }
+    }
+
     fun clearUpcoming() = mutate { it.withUpcomingCleared() }
 
     fun toggleShuffle() = mutate { it.withShuffle(!it.shuffle) }

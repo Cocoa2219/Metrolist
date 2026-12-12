@@ -888,13 +888,33 @@ struct LibraryListView: View {
     private func remove(_ offsets: IndexSet, from group: [Item]) {
         for offset in offsets where offset < group.count {
             let item: Item = group[offset]
-            if app.sampleMode && isLikedSongs && player.isFavourite(item.id) {
-                player.toggleFavourite(item)
+            removeOne(item)
+            // A removed download is gone for good.
+            guard kind != LibraryKind.downloaded else { continue }
+            let action: String = kind == LibraryKind.history
+                ? String(localized: "remove_from_history")
+                : String(localized: "remove_from_library")
+            NoticeCenter.shared.removed(item.title, action: action) {
+                withAnimation {
+                    if removed.remove(item.id) == nil {
+                        LibraryActionsKt.restoreToLibrary(kind: kind, item: item)
+                    }
+                }
+            } remove: {
+                withAnimation {
+                    removeOne(item)
+                }
             }
-            // What the library can take out for good leaves the list with its next answer.
-            if !LibraryActionsKt.removeFromLibrary(kind: kind, item: item) {
-                removed.insert(item.id)
-            }
+        }
+    }
+
+    private func removeOne(_ item: Item) {
+        if app.sampleMode && isLikedSongs && player.isFavourite(item.id) {
+            player.toggleFavourite(item)
+        }
+        // What the library can take out for good leaves the list with its next answer.
+        if !LibraryActionsKt.removeFromLibrary(kind: kind, item: item) {
+            removed.insert(item.id)
         }
     }
 

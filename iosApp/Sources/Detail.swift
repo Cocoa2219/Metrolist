@@ -446,8 +446,17 @@ struct DetailPage: View {
         guard detail.isEditable, !app.sampleMode else { return nil }
         let playlistId: String = detail.id
         return {
-            Task {
-                try? await DetailKt.removeSongFromPlaylist(playlistId: playlistId, songId: track.id)
+            Task { @MainActor in
+                guard let position: KotlinInt = try? await DetailKt.removeSongFromPlaylist(playlistId: playlistId, songId: track.id)
+                else { return }
+                // A redo removes the first entry again, which is the restored one unless the song was in twice.
+                NoticeCenter.shared.removed(track.title, action: String(localized: "remove_from_playlist")) {
+                    LibraryActionsKt.restoreSongToPlaylist(playlistId: playlistId, item: track, position: position.int32Value)
+                } remove: {
+                    Task {
+                        _ = try? await DetailKt.removeSongFromPlaylist(playlistId: playlistId, songId: track.id)
+                    }
+                }
             }
         }
     }

@@ -8,6 +8,20 @@ struct Notice: Identifiable {
     let undo: (@MainActor () -> Void)?
 }
 
+private struct Removal {
+    static let lifetime: TimeInterval = 600
+
+    let title: String
+    let action: String
+    let restore: @MainActor () -> Void
+    let remove: @MainActor () -> Void
+    let at: Date
+
+    func renewed() -> Removal {
+        Removal(title: title, action: action, restore: restore, remove: remove, at: Date.now)
+    }
+}
+
 /// The one notice on screen; a new one replaces it.
 @MainActor
 @Observable
@@ -16,6 +30,51 @@ final class NoticeCenter {
 
     private(set) var current: Notice?
     @ObservationIgnored private var dismissal: Task<Void, Never>?
+    /// The undo manager of the window showing the banner.
+    // ponytail: one for the app; with two iPad windows the last one to show a banner holds it.
+    @ObservationIgnored weak var undoManager: UndoManager?
+
+    /// A removal the notice and the undo manager (shake, three-finger swipe, Cmd-Z) can take back and redo,
+    /// each for 10 minutes. `restore` and `remove` do nothing when their target is gone.
+    func removed(
+        _ title: String,
+        action: String,
+        restore: @escaping @MainActor () -> Void,
+        remove: @escaping @MainActor () -> Void
+    ) {
+        let removal: Removal = Removal(title: title, action: action, restore: restore, remove: remove, at: Date.now)
+        registerUndo(removal)
+        show(String(format: String(localized: "removed_notice"), title), symbol: "trash") { [weak self] in
+            guard let self else { return }
+            if let manager: UndoManager = undoManager, manager.canUndo {
+                manager.undo()
+            } else {
+                undo(removal)
+            }
+        }
+    }
+
+    private func registerUndo(_ removal: Removal) {
+        undoManager?.registerUndo(withTarget: self) { (center: NoticeCenter) in
+            MainActor.assumeIsolated { center.undo(removal) }
+        }
+        undoManager?.setActionName(removal.action)
+    }
+
+    private func undo(_ removal: Removal) {
+        guard Date.now.timeIntervalSince(removal.at) < Removal.lifetime else { return }
+        removal.restore()
+        show(String(format: String(localized: "restored_notice"), removal.title), symbol: "arrow.uturn.backward")
+        // Registered while undoing, so it is the redo.
+        undoManager?.registerUndo(withTarget: self) { (center: NoticeCenter) in
+            MainActor.assumeIsolated {
+                removal.remove()
+                center.registerUndo(removal.renewed())
+                center.show(String(format: String(localized: "removed_notice"), removal.title), symbol: "trash")
+            }
+        }
+        undoManager?.setActionName(removal.action)
+    }
 
     func show(_ text: String, symbol: String, undo: (@MainActor () -> Void)? = nil) {
         let notice: Notice = Notice(text: text, symbol: symbol, undo: undo)
@@ -41,6 +100,7 @@ final class NoticeCenter {
 /// Shows the current notice as a glass capsule; place it just above the mini player.
 struct NoticeBanner: View {
     private let center: NoticeCenter = NoticeCenter.shared
+    @Environment(\.undoManager) private var undoManager: UndoManager?
 
     var body: some View {
         ZStack {
@@ -72,5 +132,11 @@ struct NoticeBanner: View {
         }
         .animation(.snappy, value: center.current?.id)
         .frame(maxWidth: .infinity)
+        .onAppear {
+            center.undoManager = undoManager
+        }
+        .onChange(of: undoManager) {
+            center.undoManager = undoManager
+        }
     }
 }

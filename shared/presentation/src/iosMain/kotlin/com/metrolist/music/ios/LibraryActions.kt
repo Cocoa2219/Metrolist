@@ -210,6 +210,24 @@ fun removeFromLibrary(kind: LibraryKind, item: Item): Boolean {
     return true
 }
 
+/** Undoes what [removeFromLibrary] took out for good; an item that is back already stays as it is. */
+fun restoreToLibrary(kind: LibraryKind, item: Item) {
+    if (sampleMode) return
+    act {
+        when (kind) {
+            LibraryKind.SONGS ->
+                if (database.songEntity(item.id)?.inLibrary == null) IosPlayerController.toggleLibrary(item.toMediaMetadata())
+            LibraryKind.ALBUMS -> if (database.albumEntity(item.id)?.bookmarkedAt == null) toggleAlbum(item.id)
+            LibraryKind.ARTISTS -> if (database.artistEntity(item.id)?.bookmarkedAt == null) toggleArtist(item)
+            LibraryKind.PLAYLISTS ->
+                if (database.playlistBlocking(item.id)?.playlist?.let { !it.isEditable && it.bookmarkedAt == null } == true) {
+                    togglePlaylist(item.id)
+                }
+            else -> Unit
+        }
+    }
+}
+
 /** A playlist of someone else's that is saved to the library: the only kind that unsaving removes. */
 private suspend fun savedPlaylist(id: String): Boolean =
     database.playlistBlocking(id)?.playlist?.let { !it.isEditable && it.bookmarkedAt != null } == true
@@ -304,6 +322,20 @@ fun removeFromPlaylist(playlistId: String, position: Int) {
             delete(map.copy(position = Int.MAX_VALUE))
         }
         playlist.browseId?.let { syncUtils.scheduleRemoveFromPlaylist(it, map.songId, playlistId) { map.setVideoId } }
+    }
+}
+
+/** Undoes [removeFromPlaylist]: the song goes back at [position]; nothing when the playlist is gone. */
+fun restoreSongToPlaylist(playlistId: String, item: Item, position: Int) {
+    if (sampleMode) return
+    act {
+        val playlist = database.playlistBlocking(playlistId)?.takeIf { it.playlist.isEditable } ?: return@act
+        database.withTransaction { insert(item.toMediaMetadata()) }
+        database.addSongsToPlaylist(playlist, listOf(item.id to null))
+        val last = database.playlistSongMaps(playlistId, 0).lastOrNull()?.position ?: return@act
+        database.withTransaction { move(playlistId, last, position.coerceAtMost(last)) }
+        // ponytail: YouTube gets the song back at the end; its place there needs the setVideoId the sync brings.
+        playlist.playlist.browseId?.let { syncUtils.scheduleAddToPlaylist(it, playlistId, listOf(item.id)) }
     }
 }
 
