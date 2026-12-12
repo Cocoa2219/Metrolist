@@ -18,9 +18,11 @@ import com.metrolist.music.constants.CrossfadeDurationKey
 import com.metrolist.music.constants.CrossfadeEnabledKey
 import com.metrolist.music.constants.CrossfadeGaplessKey
 import com.metrolist.music.constants.DisableLoadMoreWhenRepeatAllKey
+import com.metrolist.music.constants.EnableSongCacheKey
 import com.metrolist.music.constants.HistoryDuration
 import com.metrolist.music.constants.LoudnessLevel
 import com.metrolist.music.constants.LoudnessLevelKey
+import com.metrolist.music.constants.MaxSongCacheSizeKey
 import com.metrolist.music.constants.PauseListenHistoryKey
 import com.metrolist.music.constants.PersistentQueueKey
 import com.metrolist.music.constants.RememberShuffleAndRepeatKey
@@ -736,6 +738,7 @@ object IosPlayer {
                             // The URL may be a cached one that has stopped working: resolve a fresh one, once.
                             Logger.w("Stream of ${track.id} did not open, resolving it again", e, TAG)
                             streamResolver.cache.invalidate(track.id)
+                            IosSongCache.discard(track.id)
                             // Without an item a seek made meanwhile moves the start again.
                             player.replaceCurrentItemWithPlayerItem(null)
                             open(announcedStreamAsset(track))
@@ -1132,12 +1135,19 @@ object IosPlayer {
 
     /** The asset to play [track] from, with the name of the client its stream was resolved with. */
     private suspend fun streamAsset(track: PlayerTrack): Pair<AVURLAsset, String?> {
+        val caches = setting(EnableSongCacheKey, true)
+        if (caches) IosSongCache.file(track.id)?.let { return AVURLAsset.URLAssetWithURL(it, options = null) to null }
         val stream =
             streamResolver.cache[track.id] ?: run {
                 val generation = streamResolver.cache.generation(track.id)
-                val playback =
-                    streamResolver.resolve(track.id, AudioQuality.AUTO, isMetered = connectivity?.isMetered == true).getOrThrow()
+                val metered = connectivity?.isMetered == true
+                val playback = streamResolver.resolve(track.id, AudioQuality.AUTO, isMetered = metered).getOrThrow()
                 record(track, playback)
+                // Storing a song fetches it a second time, which is kept off mobile data.
+                if (caches && !metered) {
+                    val megabytes = setting(MaxSongCacheSizeKey, 1024)
+                    IosSongCache.store(track.id, playback, megabytes.takeIf { it >= 0 }?.let { it * 1024L * 1024L })
+                }
                 streamResolver.remember(track.id, playback, generation)
             }
         val url = requireNotNull(NSURL.URLWithString(stream.url)) { "Invalid stream URL" }
