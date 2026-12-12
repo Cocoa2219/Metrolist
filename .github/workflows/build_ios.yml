@@ -70,3 +70,11 @@ jobs:
 
       - name: Test shared code on the simulator
         run: ./gradlew --console=plain --continue :shared:core:iosSimulatorArm64Test :shared:data:iosSimulatorArm64Test :shared:playback:iosSimulatorArm64Test
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-test-reports
+          path: shared/*/build/test-results/iosSimulatorArm64Test/
+          if-no-files-found: ignore
