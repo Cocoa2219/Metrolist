@@ -18,7 +18,7 @@ private const val LARGE_IMAGE_PX = 544
 
 /**
  * Video thumbnails from YouTube are at most 480x360 (letterboxed) and look blurry when displayed
- * large. maxresdefault/sddefault are sharper but not published for every video, so try them in
+ * large. maxresdefault/hq720 are sharper but not published for every video, so try them in
  * order and fall back to the original URL. Variants that returned 404 are remembered so they
  * aren't requested again during this process.
  */
