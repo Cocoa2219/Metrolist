@@ -264,6 +264,13 @@ struct TabRoot: View {
         }
         // A different account or data source invalidates everything that was loaded.
         .id(app.reloadKey)
+        // On Phone the tab's safe area already ends above the tab bar and its mini player.
+        .overlay(alignment: .bottom) {
+            if !showsPadMiniPlayer {
+                NoticeBanner()
+                    .padding(.bottom, 10)
+            }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if showsPadMiniPlayer {
                 // Only the room for the mini player: the player itself is in the overlay below.
@@ -274,8 +281,9 @@ struct TabRoot: View {
         }
         .overlay {
             if showsPadMiniPlayer {
-                VStack(spacing: 0) {
+                VStack(spacing: 10) {
                     Spacer(minLength: 0)
+                    NoticeBanner()
                     PadMiniPlayer(tab: tab)
                         .padding(.horizontal, Theme.Spacing.padMargin)
                         .padding(.bottom, 14)

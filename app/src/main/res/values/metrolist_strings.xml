@@ -1144,4 +1144,7 @@
     <string name="recognition_microphone_denied">Allow microphone access in Settings to recognize music</string>
     <string name="new_releases">New releases</string>
     <string name="new_releases_unavailable">New releases aren\'t available right now</string>
+    <string name="added_to_queue_notice">Added to queue</string>
+    <string name="playing_next_notice">Playing next</string>
+    <string name="queue_failed_notice">Couldn\'t add to the queue</string>
 </resources>

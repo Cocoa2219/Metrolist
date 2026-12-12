@@ -627,14 +627,24 @@ enum ItemActions {
     static func playNext(_ item: Item) {
         Task {
             let songs: [Item] = (try? await DetailKt.tracksOf(item: item)) ?? []
+            guard !songs.isEmpty else {
+                NoticeCenter.shared.show(String(localized: "queue_failed_notice"), symbol: "exclamationmark.triangle")
+                return
+            }
             PlaybackKt.playItemsNext(items: songs)
+            NoticeCenter.shared.show(String(localized: "playing_next_notice"), symbol: "text.line.first.and.arrowtriangle.forward")
         }
     }
 
     static func addToQueue(_ item: Item) {
         Task {
             let songs: [Item] = (try? await DetailKt.tracksOf(item: item)) ?? []
+            guard !songs.isEmpty else {
+                NoticeCenter.shared.show(String(localized: "queue_failed_notice"), symbol: "exclamationmark.triangle")
+                return
+            }
             PlaybackKt.addItemsToQueue(items: songs)
+            NoticeCenter.shared.show(String(localized: "added_to_queue_notice"), symbol: "text.line.last.and.arrowtriangle.forward")
         }
     }
 
