@@ -1700,118 +1700,122 @@ object YouTube {
             // Use authentication for library endpoints
             val needsLogin = browseId.startsWith("FEmusic_library") || browseId == "VLSE" || browseId == "VLRDPN"
             val response = innerTube.browse(WEB_REMIX, browseId = browseId, params = params, setLogin = needsLogin).body<BrowseResponse>()
-            val sectionContents =
-                response.contents
-                    ?.singleColumnBrowseResultsRenderer
-                    ?.tabs
-                    ?.firstOrNull()
-                    ?.tabRenderer
-                    ?.content
-                    ?.sectionListRenderer
-                    ?.contents
-            BrowseResult(
-                title =
-                    response.header
-                        ?.musicHeaderRenderer
-                        ?.title
-                        ?.runs
-                        ?.firstOrNull()
-                        ?.text,
-                items =
-                    sectionContents
-                        ?.mapNotNull { content ->
-                            when {
-                                content.gridRenderer != null -> {
-                                    BrowseResult.Item(
-                                        title =
-                                            content.gridRenderer.header
-                                                ?.gridHeaderRenderer
-                                                ?.title
-                                                ?.runs
-                                                ?.firstOrNull()
-                                                ?.text,
-                                        items =
-                                            content.gridRenderer.items
-                                                .mapNotNull(GridRenderer.Item::musicTwoRowItemRenderer)
-                                                .mapNotNull { renderer ->
-                                                    // Try LibraryPage first (more lenient for library endpoints), fall back to RelatedPage
-                                                    LibraryPage.fromMusicTwoRowItemRenderer(renderer)
-                                                        ?: RelatedPage.fromMusicTwoRowItemRenderer(renderer)
-                                                },
-                                    )
-                                }
-
-                                content.musicCarouselShelfRenderer != null -> {
-                                    val carouselItems = mutableListOf<YTItem>()
-                                    for (carouselContent in content.musicCarouselShelfRenderer.contents) {
-                                        val item = carouselContent.musicTwoRowItemRenderer?.let { renderer ->
-                                            LibraryPage.fromMusicTwoRowItemRenderer(renderer)
-                                                ?: RelatedPage.fromMusicTwoRowItemRenderer(renderer)
-                                        } ?: carouselContent.musicMultiRowListItemRenderer?.let { renderer ->
-                                            PodcastPage.fromMusicMultiRowListItemRenderer(renderer)
-                                        } ?: carouselContent.musicResponsiveListItemRenderer?.let { renderer ->
-                                            LibraryPage.fromMusicResponsiveListItemRenderer(renderer)
-                                                ?: RelatedPage.fromMusicResponsiveListItemRenderer(renderer)
-                                        }
-                                        if (item != null) {
-                                            carouselItems.add(item)
-                                        }
-                                    }
-                                    BrowseResult.Item(
-                                        title =
-                                            content.musicCarouselShelfRenderer.header
-                                                ?.musicCarouselShelfBasicHeaderRenderer
-                                                ?.title
-                                                ?.runs
-                                                ?.firstOrNull()
-                                                ?.text,
-                                        items =
-                                            content.musicCarouselShelfRenderer.contents.mapNotNull { content ->
-                                                content.musicTwoRowItemRenderer?.let { renderer ->
-                                                    LibraryPage.fromMusicTwoRowItemRenderer(renderer)
-                                                        ?: RelatedPage.fromMusicTwoRowItemRenderer(renderer)
-                                                } ?: content.musicMultiRowListItemRenderer?.let { renderer ->
-                                                    PodcastPage.fromMusicMultiRowListItemRenderer(renderer)
-                                                } ?: content.musicResponsiveListItemRenderer?.let { renderer ->
-                                                    LibraryPage.fromMusicResponsiveListItemRenderer(renderer)
-                                                        ?: RelatedPage.fromMusicResponsiveListItemRenderer(renderer)
-                                                }
-                                            },
-                                    )
-                                }
-
-                                content.musicShelfRenderer != null -> {
-                                    BrowseResult.Item(
-                                        title =
-                                            content.musicShelfRenderer.title
-                                                ?.runs
-                                                ?.firstOrNull()
-                                                ?.text,
-                                        items =
-                                            content.musicShelfRenderer.contents
-                                                ?.mapNotNull(MusicShelfRenderer.Content::musicResponsiveListItemRenderer)
-                                                ?.mapNotNull { LibraryPage.fromMusicResponsiveListItemRenderer(it) }
-                                                ?: emptyList(),
-                                    )
-                                }
-
-                                content.musicPlaylistShelfRenderer != null -> {
-                                    BrowseResult.Item(
-                                        title = null, // MusicPlaylistShelfRenderer doesn't have a title
-                                        items =
-                                            content.musicPlaylistShelfRenderer.contents
-                                                .getItems()
-                                                .mapNotNull { LibraryPage.fromMusicResponsiveListItemRenderer(it) },
-                                    )
-                                }
-
-                                else -> {
-                                    null
-                                }
-                            }
-                        }.orEmpty(),
-            )
+            browseResultOf(response)
         }
+
+    internal fun browseResultOf(response: BrowseResponse): BrowseResult {
+        val sectionContents =
+            response.contents
+                ?.singleColumnBrowseResultsRenderer
+                ?.tabs
+                ?.firstOrNull()
+                ?.tabRenderer
+                ?.content
+                ?.sectionListRenderer
+                ?.contents
+        return BrowseResult(
+            title =
+                response.header
+                    ?.musicHeaderRenderer
+                    ?.title
+                    ?.runs
+                    ?.firstOrNull()
+                    ?.text,
+            items =
+                sectionContents
+                    ?.mapNotNull { content ->
+                        when {
+                            content.gridRenderer != null -> {
+                                BrowseResult.Item(
+                                    title =
+                                        content.gridRenderer.header
+                                            ?.gridHeaderRenderer
+                                            ?.title
+                                            ?.runs
+                                            ?.firstOrNull()
+                                            ?.text,
+                                    items =
+                                        content.gridRenderer.items
+                                            .mapNotNull(GridRenderer.Item::musicTwoRowItemRenderer)
+                                            .mapNotNull { renderer ->
+                                                // Try LibraryPage first (more lenient for library endpoints), fall back to RelatedPage
+                                                LibraryPage.fromMusicTwoRowItemRenderer(renderer)
+                                                    ?: RelatedPage.fromMusicTwoRowItemRenderer(renderer)
+                                            },
+                                )
+                            }
+
+                            content.musicCarouselShelfRenderer != null -> {
+                                val carouselItems = mutableListOf<YTItem>()
+                                for (carouselContent in content.musicCarouselShelfRenderer.contents) {
+                                    val item = carouselContent.musicTwoRowItemRenderer?.let { renderer ->
+                                        LibraryPage.fromMusicTwoRowItemRenderer(renderer)
+                                            ?: RelatedPage.fromMusicTwoRowItemRenderer(renderer)
+                                    } ?: carouselContent.musicMultiRowListItemRenderer?.let { renderer ->
+                                        PodcastPage.fromMusicMultiRowListItemRenderer(renderer)
+                                    } ?: carouselContent.musicResponsiveListItemRenderer?.let { renderer ->
+                                        LibraryPage.fromMusicResponsiveListItemRenderer(renderer)
+                                            ?: RelatedPage.fromMusicResponsiveListItemRenderer(renderer)
+                                    }
+                                    if (item != null) {
+                                        carouselItems.add(item)
+                                    }
+                                }
+                                BrowseResult.Item(
+                                    title =
+                                        content.musicCarouselShelfRenderer.header
+                                            ?.musicCarouselShelfBasicHeaderRenderer
+                                            ?.title
+                                            ?.runs
+                                            ?.firstOrNull()
+                                            ?.text,
+                                    items =
+                                        content.musicCarouselShelfRenderer.contents.mapNotNull { content ->
+                                            content.musicTwoRowItemRenderer?.let { renderer ->
+                                                LibraryPage.fromMusicTwoRowItemRenderer(renderer)
+                                                    ?: RelatedPage.fromMusicTwoRowItemRenderer(renderer)
+                                            } ?: content.musicMultiRowListItemRenderer?.let { renderer ->
+                                                PodcastPage.fromMusicMultiRowListItemRenderer(renderer)
+                                            } ?: content.musicResponsiveListItemRenderer?.let { renderer ->
+                                                LibraryPage.fromMusicResponsiveListItemRenderer(renderer)
+                                                    ?: RelatedPage.fromMusicResponsiveListItemRenderer(renderer)
+                                            }
+                                        },
+                                )
+                            }
+
+                            content.musicShelfRenderer != null -> {
+                                BrowseResult.Item(
+                                    title =
+                                        content.musicShelfRenderer.title
+                                            ?.runs
+                                            ?.firstOrNull()
+                                            ?.text,
+                                    items =
+                                        content.musicShelfRenderer.contents
+                                            ?.mapNotNull(MusicShelfRenderer.Content::musicResponsiveListItemRenderer)
+                                            ?.mapNotNull { LibraryPage.fromMusicResponsiveListItemRenderer(it) }
+                                            ?: emptyList(),
+                                )
+                            }
+
+                            content.musicPlaylistShelfRenderer != null -> {
+                                BrowseResult.Item(
+                                    title = null, // MusicPlaylistShelfRenderer doesn't have a title
+                                    items =
+                                        content.musicPlaylistShelfRenderer.contents
+                                            .getItems()
+                                            .mapNotNull { LibraryPage.fromMusicResponsiveListItemRenderer(it) },
+                                )
+                            }
+
+                            else -> {
+                                null
+                            }
+                        }
+                    }.orEmpty(),
+        )
+    }
 
     suspend fun library(
         browseId: String,
