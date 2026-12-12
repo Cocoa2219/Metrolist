@@ -1949,97 +1949,100 @@ object YouTube {
                         params = "ggMGCgQIgAQ%3D",
                         continuation = continuation,
                     ).body<BrowseResponse>()
+            chartsPageOf(response)
+        }
 
-            val sections = mutableListOf<ChartsPage.ChartSection>()
+    internal fun chartsPageOf(response: BrowseResponse): ChartsPage {
+        val sections = mutableListOf<ChartsPage.ChartSection>()
 
-            response.contents
-                ?.singleColumnBrowseResultsRenderer
-                ?.tabs
-                ?.firstOrNull()
-                ?.tabRenderer
-                ?.content
-                ?.sectionListRenderer
-                ?.contents
-                ?.forEach { content ->
+        response.contents
+            ?.singleColumnBrowseResultsRenderer
+            ?.tabs
+            ?.firstOrNull()
+            ?.tabRenderer
+            ?.content
+            ?.sectionListRenderer
+            ?.contents
+            ?.forEach { content ->
 
-                    content.musicCarouselShelfRenderer?.let { renderer ->
-                        val title =
-                            renderer.header
-                                ?.musicCarouselShelfBasicHeaderRenderer
-                                ?.title
-                                ?.runs
-                                ?.firstOrNull()
-                                ?.text
-                                ?: return@forEach
+                content.musicCarouselShelfRenderer?.let { renderer ->
+                    val title =
+                        renderer.header
+                            ?.musicCarouselShelfBasicHeaderRenderer
+                            ?.title
+                            ?.runs
+                            ?.firstOrNull()
+                            ?.text
+                            ?: return@forEach
 
-                        val items =
-                            renderer.contents
-                                .mapNotNull { item ->
-                                    when {
-                                        item.musicResponsiveListItemRenderer != null -> {
-                                            convertToChartItem(item.musicResponsiveListItemRenderer)
-                                        }
-
-                                        item.musicTwoRowItemRenderer != null -> {
-                                            convertMusicTwoRowItem(item.musicTwoRowItemRenderer)
-                                        }
-
-                                        else -> {
-                                            null
-                                        }
+                    val items =
+                        renderer.contents
+                            .mapNotNull { item ->
+                                when {
+                                    item.musicResponsiveListItemRenderer != null -> {
+                                        convertToChartItem(item.musicResponsiveListItemRenderer)
                                     }
-                                }.filterNotNull()
 
-                        if (items.isNotEmpty()) {
-                            sections.add(
-                                ChartsPage.ChartSection(
-                                    title = title,
-                                    items = items,
-                                    chartType = determineChartType(title),
-                                ),
-                            )
-                        }
-                    }
-
-                    content.gridRenderer?.let { renderer ->
-                        val title =
-                            renderer.header
-                                ?.gridHeaderRenderer
-                                ?.title
-                                ?.runs
-                                ?.firstOrNull()
-                                ?.text
-                                ?: return@let
-
-                        val items =
-                            renderer.items
-                                .mapNotNull { item ->
-                                    item.musicTwoRowItemRenderer?.let { renderer ->
-                                        convertMusicTwoRowItem(renderer)
+                                    item.musicTwoRowItemRenderer != null -> {
+                                        convertMusicTwoRowItem(item.musicTwoRowItemRenderer)
                                     }
-                                }.filterNotNull()
 
-                        if (items.isNotEmpty()) {
-                            sections.add(
-                                ChartsPage.ChartSection(
-                                    title = title,
-                                    items = items,
-                                    chartType = ChartsPage.ChartType.NEW_RELEASES,
-                                ),
-                            )
-                        }
+                                    else -> {
+                                        null
+                                    }
+                                }
+                            }.filterNotNull()
+
+                    if (items.isNotEmpty()) {
+                        sections.add(
+                            ChartsPage.ChartSection(
+                                title = title,
+                                items = items,
+                                chartType = determineChartType(title),
+                            ),
+                        )
                     }
                 }
 
-            ChartsPage(
-                sections = sections,
-                continuation =
-                    response.continuationContents
-                        ?.sectionListContinuation
-                        ?.continuations
-                        ?.getContinuation(),
-            )
-        }
+                content.gridRenderer?.let { renderer ->
+                    val title =
+                        renderer.header
+                            ?.gridHeaderRenderer
+                            ?.title
+                            ?.runs
+                            ?.firstOrNull()
+                            ?.text
+                            ?: return@let
+
+                    val items =
+                        renderer.items
+                            .mapNotNull { item ->
+                                item.musicTwoRowItemRenderer?.let { renderer ->
+                                    convertMusicTwoRowItem(renderer)
+                                }
+                            }.filterNotNull()
+
+                    if (items.isNotEmpty()) {
+                        sections.add(
+                            ChartsPage.ChartSection(
+                                title = title,
+                                items = items,
+                                chartType = ChartsPage.ChartType.NEW_RELEASES,
+                            ),
+                        )
+                    }
+                }
+            }
+
+        return ChartsPage(
+            sections = sections,
+            continuation =
+                response.continuationContents
+                    ?.sectionListContinuation
+                    ?.continuations
+                    ?.getContinuation(),
+        )
+    }
 
     private fun determineChartType(title: String): ChartsPage.ChartType =
         when {
@@ -2051,6 +2054,25 @@ object YouTube {
     private fun convertToChartItem(renderer: MusicResponsiveListItemRenderer): YTItem? {
         return try {
             when {
+                // "Top artists": a name and a subscriber count, opening the artist page.
+                renderer.isArtist -> {
+                    ArtistItem(
+                        id = renderer.navigationEndpoint?.browseEndpoint?.browseId ?: return null,
+                        title =
+                            renderer.flexColumns
+                                .firstOrNull()
+                                ?.musicResponsiveListItemFlexColumnRenderer
+                                ?.text
+                                ?.runs
+                                ?.firstOrNull()
+                                ?.text
+                                ?.takeIf { it.isNotBlank() } ?: return null,
+                        thumbnail = renderer.thumbnail?.getThumbnailUrl(),
+                        shuffleEndpoint = null,
+                        radioEndpoint = null,
+                    )
+                }
+
                 renderer.flexColumns.size >= 3 && renderer.videoId != null -> {
                     val firstColumn =
                         renderer.flexColumns
@@ -2132,6 +2154,26 @@ object YouTube {
                             renderer.subtitleBadges?.any {
                                 it.musicInlineBadgeRenderer?.icon?.iconType == "MUSIC_EXPLICIT_BADGE"
                             } == true,
+                    )
+                }
+
+                // The chart playlists ("Video charts", "Genres").
+                renderer.isPlaylist -> {
+                    PlaylistItem(
+                        id = renderer.navigationEndpoint.browseEndpoint?.browseId?.removePrefix("VL") ?: return null,
+                        title = renderer.title.runs?.firstOrNull()?.text ?: return null,
+                        author = null,
+                        songCountText = null,
+                        thumbnail = renderer.thumbnailRenderer.getThumbnailUrl() ?: return null,
+                        playEndpoint =
+                            renderer.thumbnailOverlay
+                                ?.musicItemThumbnailOverlayRenderer
+                                ?.content
+                                ?.musicPlayButtonRenderer
+                                ?.playNavigationEndpoint
+                                ?.watchPlaylistEndpoint,
+                        shuffleEndpoint = null,
+                        radioEndpoint = null,
                     )
                 }
 

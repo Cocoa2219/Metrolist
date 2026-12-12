@@ -217,7 +217,7 @@ fun ChartsScreen(
                             .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
                             .asPaddingValues(),
                 ) {
-                    chartsPage?.sections?.filter { it.title != "Top music videos" }?.forEach { section ->
+                    chartsPage?.sections?.filter { it.title != "Top music videos" && it.items.any { item -> item is SongItem } }?.forEach { section ->
                         item(key = "section_title_${section.title}") {
                             NavigationTitle(
                                 title =
