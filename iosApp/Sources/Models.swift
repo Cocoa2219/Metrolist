@@ -393,6 +393,8 @@ final class AppModel {
 final class PlayerModel {
     private(set) var state: PlayerState = IosPlayer.shared.state.value
     private(set) var current: PlayerTrack?
+    /// Whether the current track's cover is a 16:9 video frame.
+    private(set) var currentHasVideoFrame: Bool = false
     private(set) var isPlaying: Bool = false
     private(set) var isLoading: Bool = false
     private(set) var shuffle: Bool = false
@@ -429,6 +431,9 @@ final class PlayerModel {
         if track != current {
             current = track
             hasTrack = track != nil
+        }
+        if new.currentHasVideoFrame != currentHasVideoFrame {
+            currentHasVideoFrame = new.currentHasVideoFrame
         }
         let next: Bool = track != nil && (
             Int(new.index) + 1 < new.queue.count

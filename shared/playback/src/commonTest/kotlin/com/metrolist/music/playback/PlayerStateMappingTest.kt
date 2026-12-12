@@ -102,4 +102,17 @@ class PlayerStateMappingTest {
         assertEquals(listOf(0, 2, 1), RepeatMode.entries.map { it.persisted })
         assertEquals(listOf(1, 2, 3, 4), PlaybackState.entries.map { it.persisted })
     }
+
+    @Test
+    fun whatIsKnownAboutASongDecidesItsVideoFrame() {
+        val frame = "https://i.ytimg.com/vi/a/hq720.jpg"
+        val untyped = PlayerState(queue = listOf(metadata.copy(thumbnailUrl = frame).toPlayerTrack()), index = 0)
+        val typed = PlayerState(queue = listOf(metadata.copy(thumbnailUrl = frame, musicVideoType = "MUSIC_VIDEO_TYPE_OMV").toPlayerTrack()), index = 0)
+
+        assertEquals(false, untyped.currentHasVideoFrame)
+        assertEquals(true, untyped.copy(knownVideo = mapOf("a" to true)).currentHasVideoFrame)
+        assertEquals(true, typed.currentHasVideoFrame)
+        assertEquals(false, typed.copy(knownVideo = mapOf("a" to false)).currentHasVideoFrame)
+        assertEquals(false, PlayerState(queue = listOf(metadata.toPlayerTrack()), index = 0, knownVideo = mapOf("a" to true)).currentHasVideoFrame)
+    }
 }

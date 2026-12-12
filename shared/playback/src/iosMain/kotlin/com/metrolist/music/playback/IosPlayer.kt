@@ -472,6 +472,7 @@ object IosPlayer {
                     autoplay = old.autoplay,
                     autoplayQueue = autoplayTracks,
                     favouriteIds = old.favouriteIds,
+                    knownVideo = old.knownVideo,
                 )
             if (old.shuffle) fresh.withShuffle(true) else fresh
         }
@@ -1184,6 +1185,8 @@ object IosPlayer {
 
     /** The asset to play [track] from, with the name of the client its stream was resolved with. */
     private suspend fun streamAsset(track: PlayerTrack): Pair<AVURLAsset, String?> {
+        // The row is only trusted when it says video: an untyped first play leaves it unset.
+        if (!track.isVideo && database.value?.getSongById(track.id)?.song?.isVideo == true) knowVideo(track, true)
         downloadedFile(track.id)?.let { return AVURLAsset.URLAssetWithURL(it, options = null) to null }
         val caches = setting(EnableSongCacheKey, true)
         if (caches) IosSongCache.file(track.id)?.let { return AVURLAsset.URLAssetWithURL(it, options = null) to null }
@@ -1193,6 +1196,7 @@ object IosPlayer {
                 val metered = connectivity?.isMetered == true
                 val playback = streamResolver.resolve(track.id, AudioQuality.AUTO, isMetered = metered).getOrThrow()
                 record(track, playback)
+                resolvedIsVideo(playback.videoDetails?.musicVideoType)?.let { knowVideo(track, it) }
                 // Storing a song fetches it a second time, which is kept off mobile data.
                 if (caches && !metered) {
                     val megabytes = setting(MaxSongCacheSizeKey, 1024)
@@ -1205,6 +1209,10 @@ object IosPlayer {
         return asset to stream.clientName
     }
 
+    private fun knowVideo(track: PlayerTrack, isVideo: Boolean) {
+        if (track.metadata?.isEpisode != true) mutate { it.copy(knownVideo = it.knownVideo + (track.id to isVideo)) }
+    }
+
     /** Leaves the song row and the stream's format in the library, as Android does when it resolves a stream. */
     private fun record(track: PlayerTrack, playback: InnerTubeXPlayer.PlaybackData) {
         val database = database.value ?: return
@@ -1213,7 +1221,12 @@ object IosPlayer {
         val metadata = track.toMediaMetadata().let { if (it.duration <= 0) it.copy(duration = -1) else it }
         database.query {
             try {
-                recordResolvedSong(this, metadata, playback.videoDetails?.lengthSeconds?.toIntOrNull())
+                recordResolvedSong(
+                    this,
+                    metadata,
+                    playback.videoDetails?.lengthSeconds?.toIntOrNull(),
+                    playback.videoDetails?.musicVideoType,
+                )
                 playback.format.contentLength?.let { upsert(playback.toFormatEntity(track.id, it)) }
                 recordRelatedSongs(this, track.id)
             } catch (e: CancellationException) {

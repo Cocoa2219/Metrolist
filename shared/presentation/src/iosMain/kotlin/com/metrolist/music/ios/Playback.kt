@@ -11,8 +11,12 @@ import com.metrolist.music.playback.toMediaMetadata
 
 // Queue entry points that take browse items, so Swift never builds a PlayerTrack itself.
 
-private fun Item.toTrack() =
-    PlayerTrack(id, title, artist ?: subtitle, thumbnail, durationSeconds.toDouble(), artistId, album, albumId, isExplicit, metadata)
+private fun Item.toTrack(): PlayerTrack {
+    val track = PlayerTrack(id, title, artist ?: subtitle, thumbnail, durationSeconds.toDouble(), artistId, album, albumId, isExplicit, metadata)
+    // A stored item (a recent search) has lost its metadata and keeps only the flag.
+    if (metadata != null || !isVideo) return track
+    return track.copy(metadata = track.toMediaMetadata().copy(musicVideoType = "MUSIC_VIDEO_TYPE_OMV"))
+}
 
 /** The item's own metadata when it came from the live service, else what its fields say. */
 internal fun Item.toMediaMetadata() = toTrack().toMediaMetadata()

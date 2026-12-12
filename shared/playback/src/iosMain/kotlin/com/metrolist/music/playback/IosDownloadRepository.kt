@@ -199,6 +199,7 @@ class IosDownloadRepository(
             database,
             if (metadata.duration <= 0) metadata.copy(duration = -1) else metadata,
             playback.videoDetails?.lengthSeconds?.toIntOrNull(),
+            playback.videoDetails?.musicVideoType,
         )
         database.upsert(playback.toFormatEntity(id, written))
         database.updateDownloadedInfo(id, true, nowLocalDateTime())

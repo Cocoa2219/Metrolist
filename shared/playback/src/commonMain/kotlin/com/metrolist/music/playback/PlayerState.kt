@@ -19,7 +19,9 @@ data class PlayerTrack(
     val isVideo: Boolean get() = metadata?.isVideoSong == true
 
     /** True when the artwork is a 16:9 video frame; other video-typed tracks (uploads) carry a square cover. */
-    val hasVideoFrame: Boolean get() = isVideo && artworkUrl?.contains("ytimg.com/vi") == true
+    val hasVideoFrame: Boolean get() = isVideo && hasFrameArtwork
+
+    internal val hasFrameArtwork: Boolean get() = artworkUrl?.contains("ytimg.com/vi") == true
 }
 
 enum class RepeatMode { OFF, ALL, ONE }
@@ -40,11 +42,20 @@ data class PlayerState(
     val favouriteIds: Set<String> = emptySet(),
     /** The queue order from before shuffle was turned on. */
     val unshuffledQueue: List<PlayerTrack> = emptyList(),
+    /**
+     * Whether a song is a music video, by id, as its library row or its resolved stream says. Many
+     * sources queue a track without its video type, so this outranks what the track carries.
+     */
+    val knownVideo: Map<String, Boolean> = emptyMap(),
 ) {
     val current: PlayerTrack? get() = queue.getOrNull(index)
     val history: List<PlayerTrack> get() = queue.take(index.coerceAtLeast(0))
     val upcoming: List<PlayerTrack> get() = queue.drop(index + 1)
     val isCurrentFavourite: Boolean get() = current?.id in favouriteIds
+
+    /** [PlayerTrack.hasVideoFrame] of the current track, with [knownVideo] applied. */
+    val currentHasVideoFrame: Boolean
+        get() = current?.let { it.hasFrameArtwork && (knownVideo[it.id] ?: it.isVideo) } == true
 }
 
 internal fun PlayerState.withPlayNext(tracks: List<PlayerTrack>): PlayerState =
