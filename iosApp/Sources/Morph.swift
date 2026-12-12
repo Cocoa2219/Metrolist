@@ -46,7 +46,8 @@ struct MorphStyle: Equatable {
     var circular: Bool = false
     var shadow: MorphShadow = MorphShadow()
     var fade: MorphFade? = nil
-    var likedSongs: Bool = false
+    /// The symbol of a built-in playlist's icon tile, which flies in place of an image.
+    var tileSymbol: String? = nil
 }
 
 struct MorphGeometry: Equatable {
@@ -65,7 +66,7 @@ struct MorphFlight {
     /// nil until the landing element has a frame.
     var to: MorphGeometry?
     var image: Image?
-    let likedSongs: Bool
+    let tileSymbol: String?
     var fade: MorphFade?
 }
 
@@ -332,7 +333,7 @@ final class MorphCoordinator {
             from: origin.geometry,
             to: fixed?.geometry,
             image: image,
-            likedSongs: origin.style.likedSongs,
+            tileSymbol: origin.style.tileSymbol,
             fade: origin.style.fade ?? fixed?.style.fade
         )
         var transaction: Transaction = Transaction()
@@ -459,7 +460,8 @@ private struct ZoomSource: ViewModifier {
     func body(content: Content) -> some View {
         if let slot, let namespace {
             content.matchedTransitionSource(id: slot.zoomID, in: namespace) { (source: EmptyMatchedTransitionSourceConfiguration) in
-                source.clipShape(style.circular ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: style.radius, style: .continuous)))
+                // Only a RoundedRectangle is accepted; a radius past half the size clamps to a circle.
+                source.clipShape(RoundedRectangle(cornerRadius: style.circular ? 10_000 : style.radius, style: .continuous))
             }
         } else {
             content
@@ -595,8 +597,8 @@ private struct MorphCopy: View {
 
     @ViewBuilder
     private var picture: some View {
-        if flight.likedSongs {
-            LikedSongsArtwork(radius: 0)
+        if let symbol: String = flight.tileSymbol {
+            LikedSongsArtwork(radius: 0, symbol: symbol)
         } else if let image: Image = flight.image {
             image.resizable().aspectRatio(contentMode: .fill)
         } else {
