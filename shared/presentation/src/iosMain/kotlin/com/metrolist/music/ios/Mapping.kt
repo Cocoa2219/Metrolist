@@ -38,7 +38,8 @@ internal fun Album.toItem(): Item =
 
 internal fun Artist.toItem(): Item = Item(id, ItemKind.ARTIST, title, null, thumbnailUrl, false)
 
-internal fun Playlist.toItem(): Item = Item(id, ItemKind.PLAYLIST, title, null, thumbnails.firstOrNull(), false)
+internal fun Playlist.toItem(): Item =
+    Item(id, ItemKind.PLAYLIST, title, null, thumbnails.firstOrNull(), false, isEditable = playlist.isEditable)
 
 internal fun LocalItem.toItem(): Item =
     when (this) {

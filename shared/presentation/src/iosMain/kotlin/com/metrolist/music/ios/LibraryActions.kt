@@ -67,7 +67,10 @@ fun likedIds(): Flow<List<String>> =
                 database.likedSongsCount().map { database.likedSongIds() },
                 database.albumsLikedByCreateDateAsc().map { albums -> albums.map { it.id } },
                 database.artistsBookmarkedByCreateDateAsc().map { artists -> artists.map { it.id } },
-                database.playlistsByCreateDateAsc().map { playlists -> playlists.flatMap { listOfNotNull(it.id, it.playlist.browseId) } },
+                // The user's own playlists are not "liked": they are deleted, never unliked.
+                database.playlistsByCreateDateAsc().map { playlists ->
+                    playlists.filterNot { it.playlist.isEditable }.flatMap { listOfNotNull(it.id, it.playlist.browseId) }
+                },
                 combine(database.subscribedPodcasts(), database.savedPodcastEpisodesByCreateDateAsc()) { podcasts, episodes ->
                     podcasts.map { it.id } + episodes.map { it.id }
                 },
@@ -77,6 +80,10 @@ fun likedIds(): Flow<List<String>> =
         Logger.e(it, "LibraryActions") { "The liked items could not be read" }
         emit(emptyList())
     }.flowOn(Dispatchers.Default)
+
+/** As Android's PlaylistMenu: the user's own playlists and the Liked / Downloaded ones have no like. */
+fun canLike(item: Item): Boolean =
+    item.kind != ItemKind.PLAYLIST || !(item.isEditable || item.id == LIKED_SONGS_ID || item.id == DOWNLOADED_SONGS_ID)
 
 /** Likes or unlikes a song, saves or removes an album or playlist, subscribes to or unsubscribes from an artist or podcast. */
 fun toggleLike(item: Item) {

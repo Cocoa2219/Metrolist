@@ -736,7 +736,9 @@ struct ItemMenu: View {
 
     var body: some View {
         ControlGroup {
-            favouriteButton
+            if LibraryActionsKt.canLike(item: item) {
+                favouriteButton
+            }
             if let url: URL = ItemActions.shareURL(for: item) {
                 ShareLink(item: url) {
                     Label("share", systemImage: "square.and.arrow.up")

@@ -42,6 +42,8 @@ data class Item(
     @Transient val metadata: MediaMetadata? = null,
     /** A song that is a music video. */
     val isVideo: Boolean = false,
+    /** A playlist of the user's own: deleted from its page, never liked or unliked. */
+    val isEditable: Boolean = false,
 )
 
 enum class ShelfStyle {
