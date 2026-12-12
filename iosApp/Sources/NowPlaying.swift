@@ -61,7 +61,8 @@ enum NowPlayingLayoutKind {
 }
 
 /// UI state of the player that outlives one presentation of the cover: the volume and the Connect
-/// devices, the sleep timer, the artwork palette and the sheets opened from the track menu.
+/// devices, the sleep timer, the artwork palette, the Dynamic background and the sheets opened from the
+/// track menu.
 @MainActor
 @Observable
 final class NowPlayingSession {
@@ -70,6 +71,10 @@ final class NowPlayingSession {
     static let sleepMinuteChoices: [Int] = [5, 10, 15, 30, 45, 60]
 
     var palette: ArtworkPalette?
+    /// The Dynamic background's last texture, keyed by cover and blur, and its warp clock, so that
+    /// reopening the player shows them at once and the pattern carries on (Android keeps both too).
+    @ObservationIgnored var dynamicBackgroundTexture: (key: String, image: CGImage)?
+    let dynamicBackgroundClock: DynamicBackgroundClock = DynamicBackgroundClock()
     /// The system volume, 0...1. The player's own level stays at full.
     private(set) var volume: Double = 1
     /// The other Metrolist devices Connect knows, linked or just nearby.
@@ -400,15 +405,18 @@ struct NowPlayingDragOffset: ViewModifier {
 
 /// The flat-to-dark artwork gradient; behind lyrics and the queue (and on iPad) a slow mesh of the
 /// artwork's colours, darkened so that white text stays readable. That is Android's DEFAULT player
-/// background; GRADIENT never shows the mesh, DYNAMIC always does, and BLUR shows the blurred cover.
+/// background; GRADIENT never shows the mesh and BLUR shows the blurred cover. DYNAMIC draws Android's
+/// warped cover over a still mesh, which shows while the cover loads or if the shader fails.
 struct NowPlayingBackdrop: View {
     let showsMesh: Bool
 
     @Environment(PlayerModel.self) private var player: PlayerModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion: Bool
 
     var body: some View {
         let palette: ArtworkPalette? = NowPlayingSession.shared.palette
-        let style: String = AppSettings.shared.text(TextSetting.playerBackgroundStyle)
+        let settings: AppSettings = AppSettings.shared
+        let style: String = settings.text(TextSetting.playerBackgroundStyle)
         let meshed: Bool = style == "DYNAMIC" || (style == "DEFAULT" && showsMesh)
         ZStack {
             LinearGradient(
@@ -432,8 +440,20 @@ struct NowPlayingBackdrop: View {
                     }
                     .transition(.opacity)
             } else if meshed, let palette, palette.grid.count == 9 {
-                NowPlayingMesh(colors: palette.grid, paused: !player.isPlaying)
+                NowPlayingMesh(colors: palette.grid, paused: !player.isPlaying || style == "DYNAMIC")
                     .transition(.opacity)
+            }
+            if style == "DYNAMIC" {
+                DynamicBackground(
+                    url: player.current?.artworkUrl,
+                    paused: !player.isPlaying || reduceMotion,
+                    speed: settings.float(FloatSetting.dynamicBackgroundSpeed),
+                    warp: settings.float(FloatSetting.dynamicBackgroundWarp),
+                    saturation: settings.float(FloatSetting.dynamicBackgroundSaturation),
+                    brightness: settings.float(FloatSetting.dynamicBackgroundBrightness),
+                    blurPasses: Int(settings.float(FloatSetting.dynamicBackgroundBlur).rounded())
+                )
+                .transition(.opacity)
             }
         }
         .animation(.easeInOut(duration: 0.6), value: palette)

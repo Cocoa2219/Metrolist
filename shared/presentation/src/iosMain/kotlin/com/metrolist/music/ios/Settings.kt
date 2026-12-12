@@ -22,6 +22,16 @@ import com.metrolist.music.constants.CrossfadeEnabledKey
 import com.metrolist.music.constants.CrossfadeGaplessKey
 import com.metrolist.music.constants.DarkModeKey
 import com.metrolist.music.constants.DefaultOpenTabKey
+import com.metrolist.music.constants.DynamicBackgroundBlurDefault
+import com.metrolist.music.constants.DynamicBackgroundBlurKey
+import com.metrolist.music.constants.DynamicBackgroundBrightnessDefault
+import com.metrolist.music.constants.DynamicBackgroundBrightnessKey
+import com.metrolist.music.constants.DynamicBackgroundSaturationDefault
+import com.metrolist.music.constants.DynamicBackgroundSaturationKey
+import com.metrolist.music.constants.DynamicBackgroundSpeedDefault
+import com.metrolist.music.constants.DynamicBackgroundSpeedKey
+import com.metrolist.music.constants.DynamicBackgroundWarpDefault
+import com.metrolist.music.constants.DynamicBackgroundWarpKey
 import com.metrolist.music.constants.EnableBetterLyricsKey
 import com.metrolist.music.constants.EnableKugouKey
 import com.metrolist.music.constants.EnableLastFMScrobblingKey
@@ -154,7 +164,8 @@ enum class TextSetting(internal val key: Preferences.Key<String>, internal val d
     DARK_MODE(DarkModeKey, "AUTO"),
     DEFAULT_OPEN_TAB(DefaultOpenTabKey, "HOME"),
     GRID_ITEM_SIZE(GridItemsSizeKey, GridItemSize.BIG.name),
-    PLAYER_BACKGROUND_STYLE(PlayerBackgroundStyleKey, PlayerBackgroundStyle.DEFAULT.name),
+    // Dynamic by default on iOS only.
+    PLAYER_BACKGROUND_STYLE(PlayerBackgroundStyleKey, PlayerBackgroundStyle.DYNAMIC.name),
     CONTENT_LANGUAGE(ContentLanguageKey, SYSTEM_DEFAULT),
     CONTENT_COUNTRY(ContentCountryKey, SYSTEM_DEFAULT),
     QUICK_PICKS(QuickPicksKey, QuickPicks.QUICK_PICKS.name),
@@ -198,6 +209,13 @@ enum class FloatSetting(internal val key: Preferences.Key<Float>, internal val d
 
     /** A share of the track, 0 to 1. */
     SCROBBLE_DELAY_PERCENT(ScrobbleDelayPercentKey, LastFM.DEFAULT_SCROBBLE_DELAY_PERCENT),
+    DYNAMIC_BACKGROUND_SPEED(DynamicBackgroundSpeedKey, DynamicBackgroundSpeedDefault),
+    DYNAMIC_BACKGROUND_WARP(DynamicBackgroundWarpKey, DynamicBackgroundWarpDefault),
+    DYNAMIC_BACKGROUND_SATURATION(DynamicBackgroundSaturationKey, DynamicBackgroundSaturationDefault),
+    DYNAMIC_BACKGROUND_BRIGHTNESS(DynamicBackgroundBrightnessKey, DynamicBackgroundBrightnessDefault),
+
+    /** Kawase blur passes on the cover texture, 0 to 16. */
+    DYNAMIC_BACKGROUND_BLUR(DynamicBackgroundBlurKey, DynamicBackgroundBlurDefault),
 }
 
 /** The stored settings at one moment. */

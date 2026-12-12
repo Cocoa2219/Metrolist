@@ -395,6 +395,13 @@ private struct AppearanceSettingsPage: View {
                 Text("player_background_blur").tag("BLUR")
                 Text("player_background_dynamic").tag("DYNAMIC")
             }
+            if settings.text(TextSetting.playerBackgroundStyle) == "DYNAMIC" {
+                NavigationLink {
+                    DynamicBackgroundSettingsPage()
+                } label: {
+                    Text("dynamic_background_settings")
+                }
+            }
             SettingsToggle("enable_swipe_thumbnail", isOn: settings.binding(BoolSetting.swipeThumbnail))
         } header: {
             Text("player")
@@ -423,6 +430,88 @@ private struct AppearanceSettingsPage: View {
             SettingsToggle("show_downloaded_playlist", isOn: settings.binding(BoolSetting.showDownloadedPlaylist))
         } header: {
             Text("auto_playlists")
+        }
+    }
+}
+
+/// Android's Dynamic background settings, with its ranges and steps. Android has no reset here either.
+private struct DynamicBackgroundSettingsPage: View {
+    var body: some View {
+        Form {
+            Section {
+                DynamicBackgroundSlider(title: "dynamic_background_speed", setting: FloatSetting.dynamicBackgroundSpeed, range: 0.25...3, step: 0.25) { (value: Float) in
+                    String(format: "%.2f×", value)
+                }
+                DynamicBackgroundSlider(title: "dynamic_background_warp", setting: FloatSetting.dynamicBackgroundWarp, range: 0...2, step: 0.1) { (value: Float) in
+                    String(format: "%.1f", value)
+                }
+            } header: {
+                Text("dynamic_background_motion")
+            }
+            Section {
+                DynamicBackgroundSlider(title: "dynamic_background_blur", setting: FloatSetting.dynamicBackgroundBlur, range: 0...16, step: 1) { (value: Float) in
+                    "\(Int(value.rounded()))"
+                }
+                DynamicBackgroundSlider(title: "dynamic_background_saturation", setting: FloatSetting.dynamicBackgroundSaturation, range: 0...3, step: 0.1) { (value: Float) in
+                    String(format: "%.1f×", value)
+                }
+                DynamicBackgroundSlider(title: "dynamic_background_brightness", setting: FloatSetting.dynamicBackgroundBrightness, range: 0.3...1, step: 0.05) { (value: Float) in
+                    "\(Int((value * 100).rounded()))%"
+                }
+            } header: {
+                Text("dynamic_background_color")
+            }
+        }
+        .navigationTitle("dynamic_background_settings")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Writes the setting when the thumb is let go, as Android does, so that the Blur slider does not
+/// rebuild the texture at every step.
+private struct DynamicBackgroundSlider: View {
+    let title: LocalizedStringKey
+    let setting: FloatSetting
+    let range: ClosedRange<Float>
+    let step: Float
+    let label: (Float) -> String
+
+    @State private var editing: Bool = false
+    @State private var dragged: Float?
+
+    var body: some View {
+        let settings: AppSettings = AppSettings.shared
+        let value: Float = dragged ?? settings.float(setting)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title)
+                Spacer(minLength: 8)
+                Text(verbatim: label(value))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            Slider(
+                value: Binding<Float>(
+                    get: { dragged ?? settings.float(setting) },
+                    set: { (value: Float) in
+                        // VoiceOver adjusts without an edit, so that change is written at once.
+                        if editing {
+                            dragged = value
+                        } else {
+                            settings.set(setting, to: value)
+                        }
+                    }
+                ),
+                in: range,
+                step: step,
+                onEditingChanged: { (isEditing: Bool) in
+                    editing = isEditing
+                    if !isEditing, let dragged {
+                        settings.set(setting, to: dragged)
+                        self.dragged = nil
+                    }
+                }
+            )
         }
     }
 }
