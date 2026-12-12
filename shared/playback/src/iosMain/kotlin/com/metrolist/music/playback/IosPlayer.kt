@@ -60,6 +60,11 @@ import com.metrolist.music.utils.ScrobbleManager
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.safeDataStoreEdit
 import kotlinx.cinterop.CValue
+import kotlinx.cinterop.ObjCObjectVar
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.value
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -92,7 +97,10 @@ import kotlin.time.TimeSource
 import platform.AVFAudio.AVAudioSession
 import platform.AVFAudio.AVAudioSessionCategoryPlayback
 import platform.AVFAudio.AVAudioSessionInterruptionNotification
+import platform.AVFAudio.AVAudioSessionInterruptionOptionKey
+import platform.AVFAudio.AVAudioSessionInterruptionOptionShouldResume
 import platform.AVFAudio.AVAudioSessionInterruptionTypeBegan
+import platform.AVFAudio.AVAudioSessionInterruptionTypeEnded
 import platform.AVFAudio.AVAudioSessionInterruptionTypeKey
 import platform.AVFAudio.setActive
 import platform.AVFoundation.AVPlayerItem
@@ -128,6 +136,7 @@ import platform.Foundation.NSData
 import platform.Foundation.NSDate
 import platform.Foundation.NSJSONSerialization
 import platform.Foundation.NSNotificationCenter
+import platform.Foundation.NSError
 import platform.Foundation.NSNumber
 import platform.Foundation.NSOperationQueue
 import platform.Foundation.NSURL
@@ -370,8 +379,13 @@ object IosPlayer {
         notifications.addObserverForName(AVAudioSessionInterruptionNotification, null, NSOperationQueue.mainQueue) { notification ->
             val type = (notification?.userInfo?.get(AVAudioSessionInterruptionTypeKey) as? NSNumber)?.unsignedIntegerValue
             if (type == AVAudioSessionInterruptionTypeBegan) {
+                resumesAfterInterruption = state.value.isPlaying
                 player.pause()
                 halted()
+            } else if (type == AVAudioSessionInterruptionTypeEnded) {
+                val options = (notification?.userInfo?.get(AVAudioSessionInterruptionOptionKey) as? NSNumber)?.unsignedIntegerValue ?: 0uL
+                if (resumesAfterInterruption && options and AVAudioSessionInterruptionOptionShouldResume != 0uL) resume()
+                resumesAfterInterruption = false
             }
         }
 
@@ -521,7 +535,7 @@ object IosPlayer {
         fadeJob?.cancel()
         // Mid fade-out the player is still running: fade back up from where it is.
         if (player.rate == 0f) player.volume = 0f
-        startPlayer()
+        if (!startPlayer()) return
         fade(to = 1f)
         mutate { it.copy(isPlaying = true) }
         publishNowPlaying()
@@ -542,11 +556,33 @@ object IosPlayer {
         }
     }
 
-    private fun startPlayer() {
+    /** Whether the player started: not when the audio session can't be had. */
+    private fun startPlayer(): Boolean {
+        // Every time, not only on load: after a call or another app's playback the session can be inactive,
+        // and play() would then start and stop at once, flipping the button to pause and back.
+        val refusal = activateSession()
+        if (refusal != null) {
+            player.volume = outputVolume
+            mutate { it.copy(isPlaying = false, error = refusal) }
+            publishNowPlaying()
+            return false
+        }
         player.play()
         // play() always starts at normal speed.
         if (speed != 1f) player.rate = speed
+        return true
     }
+
+    /** Null once the session is active, else why not, in the system's words. */
+    private fun activateSession(): String? =
+        memScoped {
+            val error = alloc<ObjCObjectVar<NSError?>>()
+            if (AVAudioSession.sharedInstance().setActive(true, error.ptr)) null
+            else error.value?.localizedDescription ?: "Audio is unavailable"
+        }
+
+    /** Whether the track was playing when an interruption (a call, an alarm) began. */
+    private var resumesAfterInterruption = false
 
     fun pause() {
         mutate { it.copy(isPlaying = false) }
@@ -953,7 +989,6 @@ object IosPlayer {
     private suspend fun open(asset: AVURLAsset): AVPlayerItem {
         val item = AVPlayerItem.playerItemWithAsset(asset)
         IosEqualizer.process(item)
-        AVAudioSession.sharedInstance().setActive(true, error = null)
         activeItem = item
         player.replaceCurrentItemWithPlayerItem(item)
         val start = pendingStartSeconds
