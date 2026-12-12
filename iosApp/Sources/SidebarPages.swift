@@ -1,15 +1,56 @@
 import Shared
 import SwiftUI
 
-/// A sidebar destination whose screen does not exist yet.
-struct ComingSoonView: View {
-    let tab: AppTab
+/// The Podcasts destination, a sidebar tab on iPad and a Library row on Phone: the "New episodes" and
+/// "Episodes for later" playlists, then the subscribed shows. Each row opens as a playlist.
+struct PodcastsView: View {
+    /// False when pushed on the Library tab, where the page keeps its large title.
+    let isRoot: Bool
+
+    @State private var box: ScreenBox<PodcastsModel> = ScreenBox<PodcastsModel> { PodcastsModel() }
+    /// nil until the model has answered.
+    @State private var items: [Item]?
 
     var body: some View {
-        ContentUnavailableView {
-            Label(tab.titleKey, systemImage: tab.symbol)
+        titled(
+            ScrollView {
+                if let items, items.isEmpty {
+                    ContentUnavailableView {
+                        Label(AppTab.podcasts.titleKey, systemImage: AppTab.podcasts.symbol)
+                    }
+                    .padding(.top, 80)
+                } else if let items {
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                            ItemLink(item: item, siblings: items) {
+                                ItemRow(item: item)
+                            }
+                            Divider().padding(.leading, Theme.Size.rowArtwork + Theme.Spacing.rowTextGap)
+                        }
+                    }
+                    .padding(.horizontal, Theme.Spacing.listMargin)
+                }
+            }
+            .reloadable {
+                // Only cancellation throws; what was fetched arrives through the items.
+                try? await box.model.refresh()
+            }
+            .task {
+                for await next in box.model.items {
+                    items = next
+                }
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func titled(_ content: some View) -> some View {
+        let title: Text = Text(AppTab.podcasts.titleKey)
+        if isRoot {
+            content.rootTitle(title)
+        } else {
+            content.navigationTitle(title).navigationBarTitleDisplayMode(.large)
         }
-        .rootTitle(Text(tab.titleKey))
     }
 }
 

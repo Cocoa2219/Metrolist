@@ -9,9 +9,17 @@ struct HomeView: View {
 
     var body: some View {
         ScrollView {
-            content
-                .padding(.top, HomeMetrics.titleToContent)
-                .padding(.bottom, Theme.Spacing.section)
+            VStack(alignment: .leading, spacing: 0) {
+                if let state, !state.chips.isEmpty {
+                    HomeChipsBar(chips: state.chips, selected: state.selectedChip, margin: metrics.margin) { (chip: String) in
+                        box.model.toggleChip(title: chip)
+                    }
+                    .padding(.bottom, HomeMetrics.chipsToContent)
+                }
+                content
+            }
+            .padding(.top, HomeMetrics.titleToContent)
+            .padding(.bottom, Theme.Spacing.section)
         }
         .reloadable {
             await refresh()
@@ -85,10 +93,59 @@ struct HomeMetrics {
 
     static let rankWidth: CGFloat = 24
     static let titleToContent: CGFloat = 9
+    static let chipHeight: CGFloat = 34
+    static let chipPadding: CGFloat = 14.5
+    static let chipGap: CGFloat = 8
+    static let chipsToContent: CGFloat = 16
 
     var margin: CGFloat { regular ? Theme.Spacing.padMargin : Theme.Spacing.margin }
     var card: CGFloat { regular ? 170 : Theme.Size.card }
     var topPickGap: CGFloat { regular ? 12 : Theme.Spacing.topPickGap }
+}
+
+/// The feed's filters in one scrolling row, sized as the Search chips. Tapping the selected one clears it.
+struct HomeChipsBar: View {
+    let chips: [String]
+    let selected: String?
+    let margin: CGFloat
+    let toggle: (String) -> Void
+
+    @Environment(\.colorScheme) private var colorScheme: ColorScheme
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: HomeMetrics.chipGap) {
+                ForEach(chips, id: \.self) { (chip: String) in
+                    button(chip)
+                }
+            }
+        }
+        .contentMargins(.horizontal, margin, for: .scrollContent)
+        .scrollIndicators(.hidden)
+    }
+
+    private func button(_ chip: String) -> some View {
+        let isSelected: Bool = chip == selected
+        return Button {
+            toggle(chip)
+        } label: {
+            Text(verbatim: chip)
+                .font(Font.subheadline.weight(.semibold))
+                .foregroundStyle(isSelected ? Color.white : Color.primary)
+                .lineLimit(1)
+                .padding(.horizontal, HomeMetrics.chipPadding)
+                .frame(minHeight: HomeMetrics.chipHeight)
+                .background(isSelected ? Theme.accent : fill, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? AccessibilityTraits.isSelected : AccessibilityTraits())
+    }
+
+    /// The flat capsule fill of the Library's Play and Shuffle buttons.
+    private var fill: Color {
+        Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.065)
+    }
 }
 
 /// One home shelf: its header (a "see all" link except on top picks) and its carousel.

@@ -9,6 +9,7 @@ import com.metrolist.innertubex.extraction.TokenProvider
 import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.WatchEndpoint
+import com.metrolist.lastfm.LastFM
 import com.metrolist.music.constants.AudioNormalizationKey
 import com.metrolist.music.constants.AudioQuality
 import com.metrolist.music.constants.AutoLoadMoreKey
@@ -18,8 +19,10 @@ import com.metrolist.music.constants.CrossfadeDurationKey
 import com.metrolist.music.constants.CrossfadeEnabledKey
 import com.metrolist.music.constants.CrossfadeGaplessKey
 import com.metrolist.music.constants.DisableLoadMoreWhenRepeatAllKey
+import com.metrolist.music.constants.EnableLastFMScrobblingKey
 import com.metrolist.music.constants.EnableSongCacheKey
 import com.metrolist.music.constants.HistoryDuration
+import com.metrolist.music.constants.LastFMUseNowPlaying
 import com.metrolist.music.constants.LoudnessLevel
 import com.metrolist.music.constants.LoudnessLevelKey
 import com.metrolist.music.constants.MaxSongCacheSizeKey
@@ -27,6 +30,9 @@ import com.metrolist.music.constants.PauseListenHistoryKey
 import com.metrolist.music.constants.PersistentQueueKey
 import com.metrolist.music.constants.RememberShuffleAndRepeatKey
 import com.metrolist.music.constants.RepeatModeKey
+import com.metrolist.music.constants.ScrobbleDelayPercentKey
+import com.metrolist.music.constants.ScrobbleDelaySecondsKey
+import com.metrolist.music.constants.ScrobbleMinSongDurationKey
 import com.metrolist.music.constants.ShuffleModeKey
 import com.metrolist.music.constants.SimilarContent
 import com.metrolist.music.constants.SleepTimerCustomDaysKey
@@ -41,6 +47,7 @@ import com.metrolist.music.core.ioDispatcher
 import com.metrolist.music.core.nowLocalDateTime
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.Event
+import com.metrolist.music.eq.IosEqualizer
 import com.metrolist.music.extensions.toEnum
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.PersistPlayerState
@@ -49,6 +56,7 @@ import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.Queue
 import com.metrolist.music.playback.queues.YouTubeQueue
 import com.metrolist.music.utils.NetworkConnectivityObserver
+import com.metrolist.music.utils.ScrobbleManager
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.safeDataStoreEdit
 import kotlinx.cinterop.CValue
@@ -217,6 +225,7 @@ object IosPlayer {
             onThresholdReached = ::registerPlayback,
             onFinished = ::recordListen,
         )
+    private val scrobbler = ScrobbleManager(scope)
     private var loadJob: Job? = null
     private var artwork: MPMediaItemArtwork? = null
     private var failedInARow = 0
@@ -304,7 +313,15 @@ object IosPlayer {
         }
         restore()
         scope.launch {
+            // A profile chosen mid-song also applies to what is already loaded.
+            IosEqualizer.profile.collect { if (it != null) players.forEach { loaded -> loaded.currentItem?.let(IosEqualizer::process) } }
+        }
+        scope.launch {
             settings.map { it[AutoplayKey] ?: true }.distinctUntilChanged().collect { enabled -> mutate { it.copy(autoplay = enabled) } }
+        }
+        scope.launch {
+            // A scrobble that is already waiting must not go out after the switch was turned off.
+            settings.map { it[EnableLastFMScrobblingKey] ?: false }.distinctUntilChanged().collect { if (!it) scrobbler.destroy() }
         }
         scope.launch {
             // Turning the persistent queue off removes the saved one, turning it on saves the current one.
@@ -676,7 +693,8 @@ object IosPlayer {
             }
             // Repeat-one: the item is already loaded.
             target == before.index && player.currentItem != null -> {
-                playTime.finish(nowMs)
+                finishListen()
+                scrobble(before)
                 seek(0.0)
                 if (sleepTimer.pauseWhenSongEnd.value) sleepTimer.notifySongTransition() else resume()
                 mutableEvents.tryEmit(PlayerEvent.MediaItemTransition(before.current?.toMediaMetadata(), TransitionReason.REPEAT))
@@ -688,7 +706,7 @@ object IosPlayer {
     private var unloading = false
 
     private fun unload() {
-        playTime.finish(nowMs)
+        finishListen()
         loadJob?.cancel()
         endCrossfade()
         discardPrepared()
@@ -832,6 +850,7 @@ object IosPlayer {
             try {
                 val (asset, client) = if (SampleMode.isEnabled) previewAsset(track) to null else streamAsset(track)
                 val item = AVPlayerItem.playerItemWithAsset(asset)
+                IosEqualizer.process(item)
                 // A paused player still opens and buffers its item.
                 idlePlayer.replaceCurrentItemWithPlayerItem(item)
                 prepared = PreparedTrack(track, item, client)
@@ -870,7 +889,7 @@ object IosPlayer {
         preparingFor = null
         fadeJob?.cancel()
         loadJob?.cancel()
-        playTime.finish(nowMs)
+        finishListen()
 
         val outgoing = player
         val outgoingVolume = outgoing.volume
@@ -894,6 +913,7 @@ object IosPlayer {
         }
         if (target == before.index) {
             mutableEvents.tryEmit(PlayerEvent.MediaItemTransition(next.track.toMediaMetadata(), TransitionReason.REPEAT))
+            scrobble(state.value)
         }
         startPlayer()
         publishNowPlaying()
@@ -930,6 +950,7 @@ object IosPlayer {
     /** Puts [asset] into the player and starts it at the pending position; returns once the item has opened. */
     private suspend fun open(asset: AVURLAsset): AVPlayerItem {
         val item = AVPlayerItem.playerItemWithAsset(asset)
+        IosEqualizer.process(item)
         AVAudioSession.sharedInstance().setActive(true, error = null)
         activeItem = item
         player.replaceCurrentItemWithPlayerItem(item)
@@ -999,6 +1020,31 @@ object IosPlayer {
         if (old.repeatMode != new.repeatMode) storeSetting(RepeatModeKey, new.repeatMode.persisted)
         if (old.shuffle != new.shuffle && setting(RememberShuffleAndRepeatKey, true)) storeSetting(ShuffleModeKey, new.shuffle)
         playTime.update(new.current?.id.takeUnless { SampleMode.isEnabled }, new.isPlaying, nowMs)
+        if (trackChanged) scrobbler.onSongStop()
+        if (trackChanged || old.isPlaying != new.isPlaying) scrobble(new)
+    }
+
+    private fun finishListen() {
+        playTime.finish(nowMs)
+        scrobbler.onSongStop()
+    }
+
+    /**
+     * Tells the Last.fm scrobbler that [state]'s track started, went on or paused, as Android's player
+     * listener does. A repeat of the same track changes nothing in the state, so its callers say so themselves.
+     */
+    private fun scrobble(state: PlayerState) {
+        val signedIn = LastFM.isInitialized() && !LastFM.sessionKey.isNullOrEmpty()
+        if (!signedIn || !setting(EnableLastFMScrobblingKey, false) || SampleMode.isEnabled) return
+        scrobbler.minSongDuration = setting(ScrobbleMinSongDurationKey, LastFM.DEFAULT_SCROBBLE_MIN_SONG_DURATION)
+        scrobbler.scrobbleDelayPercent = setting(ScrobbleDelayPercentKey, LastFM.DEFAULT_SCROBBLE_DELAY_PERCENT)
+        scrobbler.scrobbleDelaySeconds = setting(ScrobbleDelaySecondsKey, LastFM.DEFAULT_SCROBBLE_DELAY_SECONDS)
+        scrobbler.useNowPlaying = setting(LastFMUseNowPlaying, false)
+        scrobbler.onPlayerStateChanged(
+            state.isPlaying,
+            state.current?.toMediaMetadata(),
+            state.durationSeconds.takeIf { it > 0 }?.let { (it * 1000).toLong() },
+        )
     }
 
     /** Starts the sleep timer when playback begins inside the hours the automatic timer is set for, as on Android. */
@@ -1135,6 +1181,7 @@ object IosPlayer {
 
     /** The asset to play [track] from, with the name of the client its stream was resolved with. */
     private suspend fun streamAsset(track: PlayerTrack): Pair<AVURLAsset, String?> {
+        downloadedFile(track.id)?.let { return AVURLAsset.URLAssetWithURL(it, options = null) to null }
         val caches = setting(EnableSongCacheKey, true)
         if (caches) IosSongCache.file(track.id)?.let { return AVURLAsset.URLAssetWithURL(it, options = null) to null }
         val stream =

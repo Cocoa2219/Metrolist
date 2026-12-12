@@ -249,32 +249,94 @@ enum DetailText {
     }
 }
 
-/// Downloads have no backend yet: this keeps the state for the session so the buttons respond.
+/// Mirrors the shared download states. In sample mode nothing is stored: the buttons only keep a state for the session.
 @MainActor
 @Observable
 final class DetailDownloadStore {
     static let shared: DetailDownloadStore = DetailDownloadStore()
 
-    private(set) var finished: Set<String> = []
-    private(set) var running: Set<String> = []
+    enum Status {
+        case none
+        case running
+        case done
+        case failed
+    }
 
-    func toggle(_ id: String) {
-        if finished.contains(id) {
-            finished.remove(id)
-            return
+    private var states: [String: DownloadState] = [:]
+    private var sampleFinished: Set<String> = []
+    private var sampleRunning: Set<String> = []
+
+    /// Follows the downloads for as long as the app runs; the first answer also brings the song rows in line with the files.
+    func observe() async {
+        for await next in DownloadsKt.downloadStates() {
+            states = next
         }
-        if running.contains(id) {
-            running.remove(id)
-            return
+    }
+
+    /// `key` names the button in sample mode; `ids` are the songs it stands for.
+    func status(key: String, ids: [String]) -> Status {
+        if BrowseKt.isSampleMode() {
+            if sampleFinished.contains(key) {
+                return Status.done
+            }
+            return sampleRunning.contains(key) ? Status.running : Status.none
         }
-        running.insert(id)
-        Task {
-            try? await Task.sleep(for: .seconds(1.5))
-            if self.running.contains(id) {
-                self.running.remove(id)
-                self.finished.insert(id)
+        var done: Int = 0
+        var failed: Bool = false
+        for id in ids {
+            guard let state: DownloadState = states[id] else { continue }
+            switch state {
+            case .queued, .downloading, .removing: return Status.running
+            case .completed: done += 1
+            case .failed, .stopped: failed = true
             }
         }
+        if failed {
+            return Status.failed
+        }
+        return !ids.isEmpty && done == ids.count ? Status.done : Status.none
+    }
+
+    /// Downloads `items`, or removes them when they are downloaded or on their way.
+    func toggle(key: String, items: [Item]) {
+        if BrowseKt.isSampleMode() {
+            toggleSample(key)
+            return
+        }
+        let ids: [String] = items.map { (item: Item) -> String in item.id }
+        switch status(key: key, ids: ids) {
+        case .done, .running:
+            for id in ids {
+                DownloadsKt.removeDownload(id: id)
+            }
+        case .none, .failed:
+            DownloadsKt.download(items: items)
+        }
+    }
+
+    private func toggleSample(_ id: String) {
+        if sampleFinished.contains(id) {
+            sampleFinished.remove(id)
+            return
+        }
+        if sampleRunning.contains(id) {
+            sampleRunning.remove(id)
+            return
+        }
+        sampleRunning.insert(id)
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            if self.sampleRunning.contains(id) {
+                self.sampleRunning.remove(id)
+                self.sampleFinished.insert(id)
+            }
+        }
+    }
+}
+
+extension Detail {
+    var trackIds: [String] {
+        tracks.map { (item: Item) -> String in item.id }
     }
 }
 
@@ -672,7 +734,7 @@ struct DetailPlayButtons: View {
                 ItemActions.play(detail.tracks, shuffled: true)
             }
             playButton
-            DetailDownloadButton(id: detail.id, tint: tint)
+            DetailDownloadButton(detail: detail, tint: tint)
         }
     }
 
@@ -719,21 +781,20 @@ struct DetailRoundButton: View {
 }
 
 struct DetailDownloadButton: View {
-    let id: String
+    let detail: Detail
     let tint: DetailTint
 
     var body: some View {
         let store: DetailDownloadStore = DetailDownloadStore.shared
-        let done: Bool = store.finished.contains(id)
-        let label: LocalizedStringKey = done ? "remove_download" : "Download"
+        let status: DetailDownloadStore.Status = store.status(key: detail.id, ids: detail.trackIds)
         return Button {
-            store.toggle(id)
+            store.toggle(key: detail.id, items: detail.tracks)
         } label: {
             ZStack {
-                if store.running.contains(id) {
+                if status == DetailDownloadStore.Status.running {
                     ProgressView()
                 } else {
-                    Image(systemName: done ? "checkmark" : "arrow.down")
+                    Image(systemName: DetailDownloadButton.symbol(status))
                         .font(Font.body.weight(.semibold))
                         .foregroundStyle(Color.primary)
                 }
@@ -743,7 +804,24 @@ struct DetailDownloadButton: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(label))
+        .accessibilityLabel(Text(DetailDownloadButton.title(status)))
+    }
+
+    static func title(_ status: DetailDownloadStore.Status) -> LocalizedStringKey {
+        switch status {
+        case .none: return "action_download"
+        case .running: return "downloading"
+        case .done: return "remove_download"
+        case .failed: return "retry"
+        }
+    }
+
+    private static func symbol(_ status: DetailDownloadStore.Status) -> String {
+        switch status {
+        case .none, .running: return "arrow.down"
+        case .done: return "checkmark"
+        case .failed: return "arrow.clockwise"
+        }
     }
 }
 
@@ -804,15 +882,16 @@ struct DetailMoreMenu: View {
 
     var body: some View {
         let store: DetailDownloadStore = DetailDownloadStore.shared
-        let downloaded: Bool = store.finished.contains(detail.id) || store.running.contains(detail.id)
-        let downloadTitle: LocalizedStringKey = downloaded ? "remove_download" : "Download"
+        let status: DetailDownloadStore.Status = store.status(key: detail.id, ids: detail.trackIds)
+        let downloaded: Bool = status == DetailDownloadStore.Status.done || status == DetailDownloadStore.Status.running
+        let downloadTitle: LocalizedStringKey = downloaded ? "remove_download" : "action_download"
         let isArtist: Bool = detail.kind == ItemKind.artist
         return Menu {
-            ItemMenu(item: detail.asItem(), app: app, player: player)
+            ItemMenu(item: detail.asItem(), app: app, player: player, showsDownload: false)
             Section {
                 if !isArtist {
                     Button {
-                        store.toggle(detail.id)
+                        store.toggle(key: detail.id, items: detail.tracks)
                     } label: {
                         Label(downloadTitle, systemImage: downloaded ? "checkmark.circle" : "arrow.down.circle")
                     }

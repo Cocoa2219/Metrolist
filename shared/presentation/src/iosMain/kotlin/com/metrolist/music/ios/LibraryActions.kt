@@ -12,6 +12,7 @@ import com.metrolist.music.core.ioDispatcher
 import com.metrolist.music.core.nowLocalDateTime
 import com.metrolist.music.db.entities.ArtistEntity
 import com.metrolist.music.db.entities.PlaylistEntity
+import com.metrolist.music.db.entities.PodcastEntity
 import com.metrolist.music.extensions.toEnum
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.IosPlayer
@@ -55,7 +56,7 @@ private fun act(block: suspend () -> Unit) {
 
 /**
  * Everything the star is on for: liked songs, saved albums and playlists (by their database and
- * YouTube ids) and subscribed artists. Not for SampleMode, whose favourites are in the player state.
+ * YouTube ids), subscribed artists and podcasts, and episodes saved for later. Not for SampleMode, whose favourites are in the player state.
  */
 fun likedIds(): Flow<List<String>> =
     flow {
@@ -67,14 +68,17 @@ fun likedIds(): Flow<List<String>> =
                 database.albumsLikedByCreateDateAsc().map { albums -> albums.map { it.id } },
                 database.artistsBookmarkedByCreateDateAsc().map { artists -> artists.map { it.id } },
                 database.playlistsByCreateDateAsc().map { playlists -> playlists.flatMap { listOfNotNull(it.id, it.playlist.browseId) } },
-            ) { songs, albums, artists, playlists -> songs + albums + artists + playlists },
+                combine(database.subscribedPodcasts(), database.savedPodcastEpisodesByCreateDateAsc()) { podcasts, episodes ->
+                    podcasts.map { it.id } + episodes.map { it.id }
+                },
+            ) { songs, albums, artists, playlists, podcasts -> songs + albums + artists + playlists + podcasts },
         )
     }.catch {
         Logger.e(it, "LibraryActions") { "The liked items could not be read" }
         emit(emptyList())
     }.flowOn(Dispatchers.Default)
 
-/** Likes or unlikes a song, saves or removes an album or playlist, subscribes to or unsubscribes from an artist. */
+/** Likes or unlikes a song, saves or removes an album or playlist, subscribes to or unsubscribes from an artist or podcast. */
 fun toggleLike(item: Item) {
     if (sampleMode) {
         IosPlayer.toggleFavourite(item.id)
@@ -84,7 +88,12 @@ fun toggleLike(item: Item) {
         ItemKind.SONG -> IosPlayerController.toggleLike(item.toMediaMetadata())
         ItemKind.ALBUM -> act { toggleAlbum(item.id) }
         ItemKind.ARTIST -> act { toggleArtist(item) }
-        ItemKind.PLAYLIST -> if (item.id != LIKED_SONGS_ID && item.id != DOWNLOADED_SONGS_ID) act { togglePlaylist(item.id) }
+        ItemKind.PLAYLIST ->
+            when {
+                item.id == LIKED_SONGS_ID || item.id == DOWNLOADED_SONGS_ID -> Unit
+                item.id.startsWith(PODCAST_ID_PREFIX) -> act { togglePodcast(item) }
+                else -> act { togglePlaylist(item.id) }
+            }
         ItemKind.OTHER -> Unit
     }
 }
@@ -103,6 +112,16 @@ private suspend fun toggleArtist(item: Item) {
     if (stored == null) database.insert(artist) else database.update(artist)
     val channelId = artist.channelId ?: YouTube.getChannelId(item.id)
     if (channelId.isNotEmpty()) syncUtils.subscribeChannel(channelId, artist.bookmarkedAt != null)
+}
+
+// As OnlinePodcastStateHolder.toggleSubscription, for a podcast whose page is not open.
+private suspend fun togglePodcast(item: Item) {
+    val stored = database.podcast(item.id).first()
+    val podcast =
+        stored?.toggleBookmark()
+            ?: PodcastEntity(id = item.id, title = item.title, author = item.subtitle, thumbnailUrl = item.thumbnail, bookmarkedAt = nowLocalDateTime())
+    if (stored == null) database.insert(podcast) else database.update(podcast)
+    syncUtils.savePodcast(item.id, podcast.inLibrary)
 }
 
 /** [id] is a database id or a YouTube playlist id. */
@@ -136,12 +155,16 @@ private suspend fun togglePlaylist(id: String) {
 
 /**
  * Takes [item] out of what [kind] lists; the list follows from the database. False when the row can
- * only be hidden: SampleMode, the history (its events have no delete by song), the downloads, and
- * among the playlists the liked and downloaded songs and the user's own, which are deleted from
- * their page, after a question.
+ * only be hidden: SampleMode, the history (its events have no delete by song), and among the
+ * playlists the liked and downloaded songs and the user's own, which are deleted from their page,
+ * after a question.
  */
 fun removeFromLibrary(kind: LibraryKind, item: Item): Boolean {
-    if (sampleMode || kind == LibraryKind.HISTORY || kind == LibraryKind.DOWNLOADED) return false
+    if (sampleMode || kind == LibraryKind.HISTORY) return false
+    if (kind == LibraryKind.DOWNLOADED) {
+        removeDownload(item.id)
+        return true
+    }
     if (kind == LibraryKind.PLAYLISTS) {
         // The caller needs the answer at once; it is one row by its key.
         val saved =
@@ -169,10 +192,14 @@ fun removeFromLibrary(kind: LibraryKind, item: Item): Boolean {
 private suspend fun savedPlaylist(id: String): Boolean =
     database.playlistBlocking(id)?.playlist?.let { !it.isEditable && it.bookmarkedAt != null } == true
 
-/** Clears what [kind] lists for good; false when the rows can only be hidden (everything but the history, and SampleMode). */
+/** Clears what [kind] lists for good; false when the rows can only be hidden (everything but the history and the downloads, and SampleMode). */
 fun clearLibrary(kind: LibraryKind): Boolean {
-    if (sampleMode || kind != LibraryKind.HISTORY) return false
-    act { database.clearListenHistory() }
+    if (sampleMode) return false
+    when (kind) {
+        LibraryKind.HISTORY -> act { database.clearListenHistory() }
+        LibraryKind.DOWNLOADED -> removeAllDownloads()
+        else -> return false
+    }
     return true
 }
 

@@ -50,6 +50,9 @@ jobs:
         run: |
           brew install xcodegen
           xcodegen generate --spec iosApp/project.yml
+        env:
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
 
       - name: Build app for the simulator
         run: >

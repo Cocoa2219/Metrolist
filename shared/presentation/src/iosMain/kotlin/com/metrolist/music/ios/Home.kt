@@ -1,6 +1,10 @@
 package com.metrolist.music.ios
 
 import co.touchlab.kermit.Logger
+import com.metrolist.innertube.models.EpisodeItem
+import com.metrolist.innertube.models.PodcastItem
+import com.metrolist.innertube.models.SongItem
+import com.metrolist.innertube.pages.HomePage
 import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.localizedString
 import com.metrolist.music.playback.SampleMode
@@ -27,6 +31,9 @@ data class HomeState(
     val isRefreshing: Boolean = false,
     /** Set when nothing could be loaded; there are no shelves then. */
     val error: String? = null,
+    /** The titles of the feed's filters; none with SampleMode on. */
+    val chips: List<String> = emptyList(),
+    val selectedChip: String? = null,
 )
 
 /** The Home tab: the sections of Android's home screen as shelves, or the sample home with SampleMode on. */
@@ -78,6 +85,12 @@ class HomeModel : ScreenModel() {
         holder?.run { loadMoreYouTubeItems(homePage.value?.continuation) }
     }
 
+    /** Switches the feed to the filter titled [title], or back to the whole home when that one is selected. */
+    fun toggleChip(title: String) {
+        val holder = holder ?: return
+        holder.homePage.value?.chips?.firstOrNull { it.title == title }?.let { holder.toggleChip(it) }
+    }
+
     private suspend fun loadSample() {
         // A short pause so that the loading state can be seen.
         delay(200)
@@ -88,7 +101,9 @@ class HomeModel : ScreenModel() {
         // The holder is idle until its first load starts, so "loaded" is a load seen through to its end.
         val loaded = holder.isLoading.dropWhile { !it }.map { !it }.onStart { emit(false) }
         scope.launch {
-            combine(holder.shelves(randomOrder()), holder.homePage, loaded, holder.isRefreshing) { shelves, home, isLoaded, isRefreshing ->
+            combine(
+                holder.shelves(randomOrder()), holder.homePage, loaded, holder.isRefreshing, holder.selectedChip,
+            ) { shelves, home, isLoaded, isRefreshing, selectedChip ->
                 HomeState(
                     shelves = shelves,
                     isLoading = !isLoaded && shelves.isEmpty(),
@@ -101,6 +116,8 @@ class HomeModel : ScreenModel() {
                         } else {
                             null
                         },
+                    chips = home?.chips.orEmpty().map { it.title },
+                    selectedChip = selectedChip?.title,
                 )
             }.collect { _state.value = it }
         }
@@ -121,7 +138,18 @@ private enum class Tier(val base: Int, val from: Int, val until: Int) {
     BOTTOM(100, -50, 50),
 }
 
-/** In the order of Android's home screen; a section with nothing in it is left out. */
+/** The selected filter and what Android's home fetches for the podcasts one. */
+private class ChipFeed(val selected: HomePage.Chip?, val shows: List<PodcastItem>, val episodesForLater: List<SongItem>) {
+    val isPodcasts get() = selected?.title?.contains("Podcast", ignoreCase = true) == true
+}
+
+/** Sections of the podcasts feed that Android leaves out because its own shelves stand for them. */
+private val PODCAST_SECTIONS_SHOWN_APART = listOf("your shows", "episodes for later", "podcast channels", "new episodes")
+
+/**
+ * In the order of Android's home screen; a section with nothing in it is left out. With a filter
+ * selected only the feed's sections are shown, under the user's shows and saved episodes for the podcasts one.
+ */
 private fun HomeStateHolder.shelves(randomOrder: Flow<Long?>): Flow<List<Shelf>> =
     combine(
         combine(quickPicks, keepListening, accountPlaylists, forgottenFavorites) { quickPicks, keepListening, playlists, forgotten ->
@@ -133,21 +161,26 @@ private fun HomeStateHolder.shelves(randomOrder: Flow<Long?>): Flow<List<Shelf>>
             )
         },
         similarRecommendations,
-        homePage,
-        explorePage,
+        combine(homePage, explorePage) { home, explore -> home to explore },
+        combine(selectedChip, savedPodcastShows, episodesForLater) { chip, shows, later -> ChipFeed(chip, shows, later) },
         randomOrder,
-    ) { local, similar, home, explore, seed ->
+    ) { local, similar, (home, explore), chip, seed ->
         val similarTo = localizedString("similar_to")
+        val sections =
+            home?.sections.orEmpty().filterNot { section ->
+                chip.isPodcasts && PODCAST_SECTIONS_SHOWN_APART.any { it in section.title.lowercase() }
+            }
         val shelves =
             buildList {
-                addAll(local)
-                similar?.forEach { add(shelf("$similarTo ${it.title.title}", it.items.toItems()) to Tier.BOTTOM) }
-                home?.sections?.forEach { add(shelf(it.title, it.items.toItems()) to Tier.BOTTOM) }
-                explore?.let { add(Shelf(localizedString("new_release_albums"), it.newReleaseAlbums.toItems()) to Tier.BOTTOM) }
-            }.mapNotNull { (shelf, tier) ->
-                val items = shelf.items.distinctBy { it.id }
-                if (items.isEmpty()) null else shelf.copy(items = items) to tier
-            }
+                if (chip.selected == null) {
+                    addAll(local)
+                    similar?.forEach { add(shelf("$similarTo ${it.title.title}", it.items.toItems()) to Tier.BOTTOM) }
+                }
+                sections.forEach { add(shelf(it.title, it.items.toItems()) to Tier.BOTTOM) }
+                if (chip.selected == null) {
+                    explore?.let { add(Shelf(localizedString("new_release_albums"), it.newReleaseAlbums.toItems()) to Tier.BOTTOM) }
+                }
+            }.mapNotNull { (shelf, tier) -> shelf.distinctOrNull()?.let { it to tier } }
         val ordered =
             if (seed == null) {
                 shelves
@@ -157,7 +190,28 @@ private fun HomeStateHolder.shelves(randomOrder: Flow<Long?>): Flow<List<Shelf>>
                     tier.base + Random(seed + shelf.title.hashCode()).nextInt(tier.from, tier.until)
                 }
             }
-        ordered.map { it.first }
+        val pinned = if (chip.isPodcasts) podcastShelves(chip, home).mapNotNull { it.distinctOrNull() } else emptyList()
+        pinned + ordered.map { it.first }
     }
+
+private fun Shelf.distinctOrNull(): Shelf? = items.distinctBy { it.id }.takeIf { it.isNotEmpty() }?.let { copy(items = it) }
+
+/** What Android pins above the podcasts feed: the user's shows and saved episodes, or with no shows the podcasts of the feed's episodes. */
+private fun podcastShelves(chip: ChipFeed, home: HomePage?): List<Shelf> {
+    val featured =
+        if (chip.shows.isNotEmpty()) {
+            emptyList()
+        } else {
+            // ponytail: the first ten in feed order; Android draws ten at random.
+            home?.sections.orEmpty().flatMap { it.items }.filterIsInstance<EpisodeItem>().mapNotNull { episode ->
+                episode.podcast?.let { Item(it.id, ItemKind.PLAYLIST, it.name, episode.author?.name, episode.thumbnail, false) }
+            }.distinctBy { it.id }.take(10)
+        }
+    return listOf(
+        shelf(localizedString("your_shows"), chip.shows.toItems()),
+        shelf(localizedString("episodes_for_later"), chip.episodesForLater.toItems()),
+        shelf(localizedString("podcast_channels"), featured),
+    )
+}
 
 private fun shelf(title: String, items: List<Item>) = Shelf(title, items, items.shelfStyle())

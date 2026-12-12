@@ -6,6 +6,7 @@ import UIKit
 struct MetrolistApp: App {
     init() {
         ConnectCryptoPrimitives.shared.bridge = CryptoKitConnectBridge()
+        EqualizerTap.install()
         DependenciesKt.doInitKoin()
     }
 
@@ -50,6 +51,9 @@ struct RootView: View {
         }
         .task {
             await ListenTogetherModel.shared.observe()
+        }
+        .task {
+            await DetailDownloadStore.shared.observe()
         }
         .onChange(of: AppSettings.shared.int(IntSetting.maxImageCacheSize), initial: true) { (_: Int, megabytes: Int) in
             // Artwork is loaded through the shared URL cache.
@@ -313,7 +317,7 @@ struct TabRoot: View {
             case .stats:
                 StatsView()
             case .podcasts:
-                ComingSoonView(tab: tab)
+                PodcastsView(isRoot: true)
             default:
                 HomeView()
             }

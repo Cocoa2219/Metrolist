@@ -462,6 +462,7 @@
     <string name="last_fm_send_likes">Sync Loved and Unloved</string>
     <string name="last_fm_send_likes_description">Love or unlove songs in Last.fm when you like or unlike them in Metrolist</string>
     <string name="logging_in">Logging in…</string>
+    <string name="lastfm_no_keys">This build was made without Last.fm API keys, so Last.fm cannot be used in it.</string>
 
     <string name="scrobbling_configuration">Scrobbling configuration</string>
     <string name="scrobble_min_track_duration">Scrobble songs longer than (seconds)</string>

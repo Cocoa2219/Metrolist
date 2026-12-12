@@ -8,6 +8,7 @@ import com.metrolist.music.constants.AddToPlaylistPosition
 import com.metrolist.music.constants.AddToPlaylistPositionKey
 import com.metrolist.music.constants.AudioNormalizationKey
 import com.metrolist.music.constants.AutoLoadMoreKey
+import com.metrolist.music.constants.AutoDownloadOnLikeKey
 import com.metrolist.music.constants.AutoSkipNextOnErrorKey
 import com.metrolist.music.constants.ConnectDeviceNameKey
 import com.metrolist.music.constants.ConnectEnabledKey
@@ -35,6 +36,7 @@ import com.metrolist.music.constants.KeepScreenOn
 import com.metrolist.music.constants.LanguageCodeToName
 import com.metrolist.music.constants.LastFMUseNowPlaying
 import com.metrolist.music.constants.LastFMUseSendLikes
+import com.metrolist.music.constants.LastFMUsernameKey
 import com.metrolist.music.constants.ListenTogetherAutoApprovalKey
 import com.metrolist.music.constants.ListenTogetherAutoApproveSuggestionsKey
 import com.metrolist.music.constants.ListenTogetherServerUrlKey
@@ -107,6 +109,7 @@ enum class BoolSetting(internal val key: Preferences.Key<Boolean>, internal val 
     SIMILAR_CONTENT(SimilarContent, true),
     REMEMBER_SHUFFLE_AND_REPEAT(RememberShuffleAndRepeatKey, true),
     AUTO_SKIP_NEXT_ON_ERROR(AutoSkipNextOnErrorKey, false),
+    AUTO_DOWNLOAD_ON_LIKE(AutoDownloadOnLikeKey, false),
     KEEP_SCREEN_ON(KeepScreenOn, false),
     HIDE_EXPLICIT(HideExplicitKey, false),
     HIDE_VIDEO_SONGS(HideVideoSongsKey, false),
@@ -153,6 +156,9 @@ enum class TextSetting(internal val key: Preferences.Key<String>, internal val d
     LYRICS_TEXT_POSITION(LyricsTextPositionKey, "LEFT"),
     LYRICS_ANIMATION_STYLE(LyricsAnimationStyleKey, LyricsAnimationStyle.APPLE.name),
     LISTEN_TOGETHER_USERNAME(ListenTogetherUsernameKey, ""),
+
+    /** Empty when logged out. Written by [lastFmLogin] and [lastFmLogout] together with the session, never by a settings row. */
+    LASTFM_USERNAME(LastFMUsernameKey, ""),
     LISTEN_TOGETHER_SERVER_URL(ListenTogetherServerUrlKey, ListenTogetherServers.defaultServerUrl),
 
     /** Empty: the device's own name. */

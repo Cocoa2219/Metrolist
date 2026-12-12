@@ -52,6 +52,7 @@ enum AppTab: Hashable {
         switch self {
         case .liked: return Route.playlist(likedSongsID)
         case .playlist(let id): return Route.playlist(id)
+        case .podcasts: return Route.podcasts
         default: return nil
         }
     }
@@ -117,6 +118,7 @@ enum Route: Hashable {
     case library(LibraryKind)
     case category(id: String, title: String)
     case recognition
+    case podcasts
 
     /// The page an item opens; nil for songs, which play instead.
     init?(_ item: Item) {

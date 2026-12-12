@@ -459,6 +459,11 @@ private struct PlayerSettingsPage: View {
                 )
             }
             SettingsToggle("audio_normalization", isOn: settings.binding(BoolSetting.audioNormalization))
+            NavigationLink {
+                EqualizerSettingsPage()
+            } label: {
+                Text("equalizer")
+            }
         } header: {
             Text("player")
         }
@@ -499,6 +504,11 @@ private struct PlayerSettingsPage: View {
                 "auto_skip_next_on_error",
                 detail: "auto_skip_next_on_error_desc",
                 isOn: settings.binding(BoolSetting.autoSkipNextOnError)
+            )
+            SettingsToggle(
+                "auto_download_on_like",
+                detail: "auto_download_on_like_desc",
+                isOn: settings.binding(BoolSetting.autoDownloadOnLike)
             )
         } header: {
             Text("queue")
@@ -713,9 +723,13 @@ private struct StorageSettingsPage: View {
     private let settings: AppSettings = AppSettings.shared
     @State private var songCacheBytes: Int64 = IosSongCacheKt.songCacheSizeBytes()
     @State private var imageCacheBytes: Int = StorageSettingsPage.imageCacheUsage()
+    @State private var downloadBytes: Int64 = DownloadsKt.downloadsSizeBytes()
 
     var body: some View {
         Form {
+            if !BrowseKt.isSampleMode() {
+                downloadsSection
+            }
             songCacheSection
             imageCacheSection
         }
@@ -747,6 +761,22 @@ private struct StorageSettingsPage: View {
             )
         } header: {
             Text("song_cache")
+        }
+    }
+
+    private var downloadsSection: some View {
+        Section {
+            usageRow(ByteCountFormatter.string(fromByteCount: downloadBytes, countStyle: .file))
+            SettingsClearButton(
+                title: "clear_all_downloads",
+                question: "clear_downloads_dialog",
+                action: {
+                    DownloadsKt.removeAllDownloads()
+                    downloadBytes = 0
+                }
+            )
+        } header: {
+            Text("downloaded_songs")
         }
     }
 
@@ -787,9 +817,14 @@ private struct StorageSettingsPage: View {
 
 private struct LastFMSettingsPage: View {
     private let settings: AppSettings = AppSettings.shared
-    /// Kept for the visit only: the Last.fm session itself comes with its own step.
-    @State private var username: String = ""
+    /// False in a build made without the Last.fm API key and secret.
+    private let hasKeys: Bool = LastFmKt.lastFmHasKeys()
     @State private var showLogin: Bool = false
+
+    /// Empty when logged out.
+    private var username: String {
+        settings.text(TextSetting.lastfmUsername)
+    }
 
     var body: some View {
         Form {
@@ -800,9 +835,7 @@ private struct LastFMSettingsPage: View {
         .navigationTitle("lastfm_integration")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showLogin) {
-            LastFMLoginSheet { name in
-                username = name
-            }
+            LastFMLoginSheet()
         }
     }
 
@@ -813,6 +846,7 @@ private struct LastFMSettingsPage: View {
                 Button("action_login") {
                     showLogin = true
                 }
+                .disabled(!hasKeys)
             } else {
                 Label {
                     Text(verbatim: username)
@@ -820,13 +854,17 @@ private struct LastFMSettingsPage: View {
                     Image(systemName: "person.crop.circle.fill")
                 }
                 Button("action_logout", role: .destructive) {
-                    username = ""
+                    Task {
+                        try? await LastFmKt.lastFmLogout()
+                    }
                 }
             }
         } header: {
             Text("account")
         } footer: {
-            Text(verbatim: "Last.fm is not connected yet: logging in here does not reach your account.")
+            if !hasKeys {
+                Text("lastfm_no_keys")
+            }
         }
     }
 
@@ -892,11 +930,11 @@ private struct LastFMSettingsPage: View {
 }
 
 private struct LastFMLoginSheet: View {
-    let onLogin: (String) -> Void
-
     @Environment(\.dismiss) private var dismiss: DismissAction
     @State private var username: String = ""
     @State private var password: String = ""
+    @State private var isLoggingIn: Bool = false
+    @State private var failure: String?
 
     var body: some View {
         NavigationStack {
@@ -910,11 +948,15 @@ private struct LastFMLoginSheet: View {
                         .textContentType(.password)
                 }
                 Section {
-                    Button("login") {
-                        onLogin(trimmedName)
-                        dismiss()
+                    let title: LocalizedStringKey = isLoggingIn ? "logging_in" : "login"
+                    Button(title) {
+                        logIn()
                     }
-                    .disabled(trimmedName.isEmpty || password.isEmpty)
+                    .disabled(trimmedName.isEmpty || password.isEmpty || isLoggingIn)
+                } footer: {
+                    if let failure: String = failure {
+                        Text(verbatim: failure).foregroundStyle(Color.red)
+                    }
                 }
             }
             .navigationTitle("lastfm_integration")
@@ -935,6 +977,23 @@ private struct LastFMLoginSheet: View {
 
     private var trimmedName: String {
         username.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func logIn() {
+        isLoggingIn = true
+        failure = nil
+        Task {
+            do {
+                // Nil when the session was stored; the page then shows the account by itself.
+                failure = try await LastFmKt.lastFmLogin(username: trimmedName, password: password)
+            } catch {
+                failure = String(localized: "login_failed")
+            }
+            isLoggingIn = false
+            if failure == nil {
+                dismiss()
+            }
+        }
     }
 }
 

@@ -264,8 +264,19 @@ struct LibraryCategoryList: View {
             ForEach(shownKinds, id: \.self) { (kind: LibraryKind) in
                 row(kind)
             }
+            if editing || !hidden.contains(LibraryCategoryList.podcastsKey) {
+                row(
+                    key: LibraryCategoryList.podcastsKey,
+                    title: String(localized: "filter_podcasts"),
+                    symbol: AppTab.podcasts.symbol,
+                    route: Route.podcasts
+                )
+            }
         }
     }
+
+    /// Podcasts are a page of their own, not a library kind.
+    private static let podcastsKey: String = "podcasts"
 
     private var hidden: Set<String> {
         Set<String>(hiddenKeys.split(separator: ",").map { (part: Substring) -> String in String(part) })
@@ -282,21 +293,26 @@ struct LibraryCategoryList: View {
     }
 
     private func row(_ kind: LibraryKind) -> some View {
+        row(
+            key: LibraryListView.key(kind),
+            title: LibraryListView.title(kind),
+            symbol: LibraryListView.symbol(kind),
+            route: Route.library(kind)
+        )
+    }
+
+    private func row(key: String, title: String, symbol: String, route: Route) -> some View {
         VStack(spacing: 0) {
             if editing {
                 Button {
-                    toggle(kind)
+                    toggle(key)
                 } label: {
-                    LibraryCategoryEditRow(
-                        title: LibraryListView.title(kind),
-                        systemImage: LibraryListView.symbol(kind),
-                        isOn: !hidden.contains(LibraryListView.key(kind))
-                    )
+                    LibraryCategoryEditRow(title: title, systemImage: symbol, isOn: !hidden.contains(key))
                 }
                 .buttonStyle(.plain)
             } else {
-                NavigationLink(value: Route.library(kind)) {
-                    CategoryRow(title: LibraryListView.title(kind), systemImage: LibraryListView.symbol(kind))
+                NavigationLink(value: route) {
+                    CategoryRow(title: title, systemImage: symbol)
                 }
                 .buttonStyle(.plain)
             }
@@ -305,9 +321,8 @@ struct LibraryCategoryList: View {
         }
     }
 
-    private func toggle(_ kind: LibraryKind) {
+    private func toggle(_ key: String) {
         var off: Set<String> = hidden
-        let key: String = LibraryListView.key(kind)
         if off.contains(key) {
             off.remove(key)
         } else {

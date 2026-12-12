@@ -1,6 +1,7 @@
 package com.metrolist.music.playback
 
 import co.touchlab.kermit.Logger
+import com.metrolist.music.core.nowLocalDateTime
 import com.metrolist.innertube.YouTube
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.FormatEntity
@@ -217,6 +218,9 @@ object IosPlayerController : PlayerController {
     /** Tells YouTube Music about a like or unlike; the application sets it, and it decides whether there is an account to tell. */
     var onLikeChanged: ((SongEntity) -> Unit)? = null
 
+    /** The same for an episode saved for later or taken out again; the second argument is its entry in the account's list, when it leaves it. */
+    var onEpisodeSaved: ((SongEntity, String?) -> Unit)? = null
+
     override fun toggleLike() {
         val track = current.current ?: return
         if (SampleMode.isEnabled) player.toggleFavourite(track.id) else toggleLike(track.toMediaMetadata())
@@ -229,8 +233,13 @@ object IosPlayerController : PlayerController {
     /** Likes or unlikes [song] in the library, as MusicService.toggleLike does; a song the library does not have is stored first. */
     fun toggleLike(song: MediaMetadata) =
         editSong(song) { entity ->
-            // ponytail: an episode is saved for later instead of liked; that comes with the podcasts.
-            if (entity.isEpisode) return@editSong
+            // As MusicService.toggleEpisodeSaveForLater: an episode is saved for later instead of liked.
+            if (entity.isEpisode) {
+                val saved = entity.copy(inLibrary = if (entity.inLibrary == null) nowLocalDateTime() else null)
+                update(saved)
+                onEpisodeSaved?.invoke(saved, if (saved.inLibrary == null) getSetVideoId(entity.id)?.setVideoId else null)
+                return@editSong
+            }
             val toggled = entity.toggleLike(syncToYouTube = false)
             update(toggled)
             onLikeChanged?.invoke(toggled)

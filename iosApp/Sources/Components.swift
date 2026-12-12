@@ -731,6 +731,8 @@ struct ItemMenu: View {
     let item: Item
     let app: AppModel
     let player: PlayerModel
+    /// Off where the surrounding menu has its own download row.
+    var showsDownload: Bool = true
 
     var body: some View {
         ControlGroup {
@@ -771,6 +773,9 @@ struct ItemMenu: View {
                     Label("add_to_playlist", systemImage: "text.badge.plus")
                 }
             }
+            if showsDownload, !app.sampleMode {
+                downloadButton
+            }
             if item.kind == ItemKind.song, !app.sampleMode, ListenTogetherModel.shared.state?.isGuest == true {
                 Button {
                     ListenTogetherKt.suggestTrack(item: item)
@@ -801,6 +806,27 @@ struct ItemMenu: View {
                     }
                     Image(systemName: "music.microphone")
                 }
+            }
+        }
+    }
+
+    /// A song shows its state and toggles; an album or a playlist can only be sent to download, as its tracks are not known here.
+    @ViewBuilder
+    private var downloadButton: some View {
+        if item.kind == ItemKind.song {
+            let store: DetailDownloadStore = DetailDownloadStore.shared
+            let status: DetailDownloadStore.Status = store.status(key: item.id, ids: [item.id])
+            let downloaded: Bool = status == DetailDownloadStore.Status.done || status == DetailDownloadStore.Status.running
+            Button {
+                store.toggle(key: item.id, items: [item])
+            } label: {
+                Label(DetailDownloadButton.title(status), systemImage: downloaded ? "checkmark.circle" : "arrow.down.circle")
+            }
+        } else if item.kind == ItemKind.album || item.kind == ItemKind.playlist {
+            Button {
+                DownloadsKt.download(items: [item])
+            } label: {
+                Label("action_download", systemImage: "arrow.down.circle")
             }
         }
     }
@@ -1101,6 +1127,8 @@ struct RouteView: View {
             CategoryView(id: id, title: title)
         case .recognition:
             RecognitionView()
+        case .podcasts:
+            PodcastsView(isRoot: false)
         }
     }
 }

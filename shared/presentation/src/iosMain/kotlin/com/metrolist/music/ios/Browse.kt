@@ -108,6 +108,9 @@ data class BrowseCategory(val id: String, val title: String, val colorHex: Long)
 /** The playlist id of the user's liked songs; it has no artwork of its own. */
 const val LIKED_SONGS_ID = "liked"
 
+/** What a podcast's id starts with; the rest is the id of its playlist. */
+internal const val PODCAST_ID_PREFIX = "MPSP"
+
 private val DEEZER_SIZE = Regex("/\\d+x\\d+-")
 private val ARTWORK_SIZES = listOf(120, 250, 500, 1200)
 
@@ -160,8 +163,18 @@ internal fun YTItem.toItem(): Item =
             )
         is ArtistItem -> Item(id, ItemKind.ARTIST, title, null, thumbnail, explicit)
         is PlaylistItem -> Item(id, ItemKind.PLAYLIST, title, author?.name ?: songCountText, thumbnail, explicit)
-        is PodcastItem -> Item(id, ItemKind.OTHER, title, author?.name, thumbnail, explicit)
-        is EpisodeItem -> Item(id, ItemKind.OTHER, title, author?.name, thumbnail, explicit)
+        // A podcast opens as a playlist of its episodes; its id tells the two apart (PODCAST_ID_PREFIX).
+        is PodcastItem -> Item(id, ItemKind.PLAYLIST, title, author?.name, thumbnail, explicit)
+        // An episode plays as a song. It has no album id: the podcast it belongs to is not an album page.
+        is EpisodeItem ->
+            Item(
+                id, ItemKind.SONG, title, author?.name, thumbnail, explicit,
+                durationSeconds = duration ?: 0,
+                artist = author?.name,
+                artistId = author?.id,
+                album = podcast?.name,
+                metadata = toMediaMetadata(),
+            )
     }
 
 internal fun List<YTItem>.toItems() = map { it.toItem() }

@@ -19,6 +19,7 @@ import com.metrolist.music.viewmodels.ArtistStateHolder
 import com.metrolist.music.viewmodels.AutoPlaylistStateHolder
 import com.metrolist.music.viewmodels.LocalPlaylistStateHolder
 import com.metrolist.music.viewmodels.OnlinePlaylistStateHolder
+import com.metrolist.music.viewmodels.OnlinePodcastStateHolder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -192,14 +193,17 @@ private fun artistDetail(
     )
 }
 
-/** A YouTube playlist, a playlist of the library by its database id, or the liked or downloaded songs. */
+/** A YouTube playlist, a podcast, a playlist of the library by its database id, or the liked or downloaded songs. */
 class PlaylistModel(private val playlistId: String) : DetailModel() {
     private var online: OnlinePlaylistStateHolder? = null
+    private var podcast: OnlinePodcastStateHolder? = null
 
     init {
         start({ SampleData.playlist(playlistId) }) {
             if (playlistId == LIKED_SONGS_ID || playlistId == DOWNLOADED_SONGS_ID) {
                 observeAuto()
+            } else if (playlistId.startsWith(PODCAST_ID_PREFIX)) {
+                observePodcast()
             } else {
                 scope.launch {
                     try {
@@ -279,9 +283,40 @@ class PlaylistModel(private val playlistId: String) : DetailModel() {
         }
     }
 
+    private fun observePodcast() {
+        val holder = OnlinePodcastStateHolder(scope, SharedDependencies.database, SharedDependencies.syncUtils, playlistId)
+        podcast = holder
+        scope.launch {
+            combine(holder.podcast, holder.episodes, holder.libraryPodcast, holder.isLoading, holder.error) { podcast, episodes, saved, isLoading, error ->
+                DetailState(
+                    detail = podcast?.let {
+                        Detail(
+                            title = it.title,
+                            subtitle = it.author?.name,
+                            thumbnail = it.thumbnail,
+                            tracks = episodes.toItems(),
+                            shelves = emptyList(),
+                            id = playlistId,
+                            kind = ItemKind.PLAYLIST,
+                            artist = it.author?.name,
+                        )
+                    },
+                    isLoading = isLoading,
+                    error = error?.let { loadFailureText() },
+                    inLibrary = saved?.inLibrary == true,
+                )
+            }.collect { mutableState.value = it }
+        }
+    }
+
     // The holder also fetches the remaining pages on its own; this takes over when that stopped on a failure.
     override fun loadMore() {
         online?.loadMoreSongs()
+    }
+
+    // A podcast is subscribed to through its holder, which knows its channel; the rest are saved as playlists.
+    override fun toggleLibrary() {
+        podcast?.toggleSubscription() ?: super.toggleLibrary()
     }
 }
 
@@ -326,11 +361,12 @@ suspend fun tracksOf(item: Item): List<Item> =
 /** As Android's library: a saved playlist whose songs were never stored is shown from its online page, the id of which this is. */
 private fun Playlist.onlineId(): String? = playlist.browseId.takeIf { !playlist.isEditable && songCount == 0 }
 
-/** [id] is the liked or downloaded songs, a library playlist's database id or a YouTube playlist id. */
+/** [id] is the liked or downloaded songs, a podcast, a library playlist's database id or a YouTube playlist id. */
 private suspend fun playlistSongs(id: String): List<Item> {
     val database = SharedDependencies.database
     if (id == LIKED_SONGS_ID) return database.likedSongs(SongSortType.CREATE_DATE, true).first().map(Song::toItem)
     if (id == DOWNLOADED_SONGS_ID) return database.downloadedSongs(SongSortType.CREATE_DATE, true).first().map(Song::toItem)
+    if (id.startsWith(PODCAST_ID_PREFIX)) return YouTube.podcast(id).getOrThrow().episodes.toItems()
     val stored = database.playlist(id).first()
     val onlineId = if (stored == null) id else stored.onlineId()
     return if (onlineId == null) {

@@ -1,6 +1,8 @@
 name: Metrolist
 options:
   preGenCommand: sh scripts/pregen.sh
+  # Secrets.xcconfig is written by the pre-gen command.
+  disabledValidations: [missingConfigFiles]
   deploymentTarget:
     iOS: "26.0"
 targets:
@@ -8,6 +10,9 @@ targets:
     type: application
     platform: iOS
     sources: [Sources]
+    configFiles:
+      Debug: Secrets.xcconfig
+      Release: Secrets.xcconfig
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.metrolist.music.ios

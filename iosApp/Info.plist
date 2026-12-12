@@ -22,6 +22,10 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
+	<key>LastFMApiKey</key>
+	<string>$(LASTFM_API_KEY)</string>
+	<key>LastFMSecret</key>
+	<string>$(LASTFM_SECRET)</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_metrolist._tcp</string>

@@ -10,6 +10,7 @@ import com.metrolist.music.utils.restoreSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import platform.Foundation.NSBundle
 
 // The shared session functions, without the context parameter Swift has no use for.
 
@@ -17,14 +18,21 @@ private val context get() = PlatformContext.INSTANCE
 
 private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+/** A value the build wrote into Info.plist; empty when the build was given none (see iosApp/scripts/pregen.sh). */
+private fun buildSetting(name: String): String = (NSBundle.mainBundle.objectForInfoDictionaryKey(name) as? String).orEmpty()
+
 /**
  * Applies the stored settings to the API clients and keeps them in step; call once at launch.
  * [conjunction] is the localized "and" that joins artist names.
  */
 @Throws(Throwable::class)
 suspend fun startSettingsSync(conjunction: String) {
-    // ponytail: no Last.fm keys on iOS yet; pass them in from the build once scrobbling is ported.
-    initializeSettings(context, lastFmApiKey = "", lastFmSecret = "", artistConjunctions = listOf(conjunction))
+    initializeSettings(
+        context,
+        lastFmApiKey = buildSetting("LastFMApiKey"),
+        lastFmSecret = buildSetting("LastFMSecret"),
+        artistConjunctions = listOf(conjunction),
+    )
     observeSettings(context, applicationScope, onInvalidCookie = { logout(context) })
 }
 
