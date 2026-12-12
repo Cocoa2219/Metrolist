@@ -12,7 +12,6 @@ import com.metrolist.music.constants.AccompanistBlurStrengthDefault
 import com.metrolist.music.constants.AccompanistBlurStrengthKey
 import com.metrolist.music.constants.AccompanistFocusPositionDefault
 import com.metrolist.music.constants.AccompanistFocusPositionKey
-import com.metrolist.music.constants.AccompanistFontSizeDefault
 import com.metrolist.music.constants.AccompanistFontSizeKey
 import com.metrolist.music.constants.AccompanistItemSpacingDefault
 import com.metrolist.music.constants.AccompanistItemSpacingKey
@@ -51,11 +50,18 @@ import com.metrolist.music.constants.DynamicBackgroundSpeedDefault
 import com.metrolist.music.constants.DynamicBackgroundSpeedKey
 import com.metrolist.music.constants.DynamicBackgroundWarpDefault
 import com.metrolist.music.constants.DynamicBackgroundWarpKey
+import com.metrolist.music.constants.EnableAmllKey
 import com.metrolist.music.constants.EnableBetterLyricsKey
 import com.metrolist.music.constants.EnableKugouKey
 import com.metrolist.music.constants.EnableLastFMScrobblingKey
 import com.metrolist.music.constants.EnableLrcLibKey
+import com.metrolist.music.constants.EnableLrcMuxKey
+import com.metrolist.music.constants.EnableLrcRedKey
+import com.metrolist.music.constants.EnableLyricsPlus
+import com.metrolist.music.constants.EnablePaxsenixKey
 import com.metrolist.music.constants.EnableSongCacheKey
+import com.metrolist.music.constants.EnableUnisonKey
+import com.metrolist.music.constants.EnableZemerKey
 import com.metrolist.music.constants.GridItemSize
 import com.metrolist.music.constants.GridItemsSizeKey
 import com.metrolist.music.constants.HideExplicitKey
@@ -76,6 +82,9 @@ import com.metrolist.music.constants.LyricsAnimationStyleKey
 import com.metrolist.music.constants.LyricsClickKey
 import com.metrolist.music.constants.LyricsGlowEffectKey
 import com.metrolist.music.constants.LyricsLineSpacingKey
+import com.metrolist.music.constants.LyricsProviderOrderKey
+import com.metrolist.music.constants.LyricsRomanizeCyrillicByLineKey
+import com.metrolist.music.constants.LyricsRomanizeList
 import com.metrolist.music.constants.LyricsScrollKey
 import com.metrolist.music.constants.LyricsTextPositionKey
 import com.metrolist.music.constants.LyricsTextSizeKey
@@ -112,6 +121,7 @@ import com.metrolist.music.constants.SwipeToSongKey
 import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.ioDispatcher
 import com.metrolist.music.listentogether.ListenTogetherServers
+import com.metrolist.music.lyrics.LyricsProviderRegistry
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.safeDataStoreEdit
 import kotlinx.coroutines.CoroutineScope
@@ -155,9 +165,18 @@ enum class BoolSetting(internal val key: Preferences.Key<Boolean>, internal val 
     ENABLE_LRCLIB(EnableLrcLibKey, true),
     ENABLE_KUGOU(EnableKugouKey, true),
     ENABLE_BETTER_LYRICS(EnableBetterLyricsKey, true),
+    ENABLE_PAXSENIX(EnablePaxsenixKey, true),
+    /** Off as LyricsHelper reads it; Android's settings screen shows it on until it is set. */
+    ENABLE_LYRICS_PLUS(EnableLyricsPlus, false),
+    ENABLE_ZEMER(EnableZemerKey, true),
+    ENABLE_AMLL(EnableAmllKey, true),
+    ENABLE_UNISON(EnableUnisonKey, true),
+    ENABLE_LRCMUX(EnableLrcMuxKey, true),
+    ENABLE_LRCRED(EnableLrcRedKey, true),
     LYRICS_CLICK(LyricsClickKey, true),
     LYRICS_SCROLL(LyricsScrollKey, true),
     LYRICS_GLOW(LyricsGlowEffectKey, false),
+    LYRICS_ROMANIZE_CYRILLIC_BY_LINE(LyricsRomanizeCyrillicByLineKey, false),
     /** On by default on iOS only: the iOS lyrics view is the Accompanist port (item 69); Android keeps its own default. */
     ACCOMPANIST_LYRICS(AccompanistLyricsKey, true),
     ACCOMPANIST_BLUR(AccompanistBlurKey, true),
@@ -198,6 +217,12 @@ enum class TextSetting(internal val key: Preferences.Key<String>, internal val d
     // The iOS lyrics are set left, as in Apple Music; Android centres them.
     LYRICS_TEXT_POSITION(LyricsTextPositionKey, "LEFT"),
     LYRICS_ANIMATION_STYLE(LyricsAnimationStyleKey, LyricsAnimationStyle.APPLE.name),
+
+    /** Provider names joined by commas; empty is LyricsProviderRegistry's default order. */
+    LYRICS_PROVIDER_ORDER(LyricsProviderOrderKey, ""),
+
+    /** Android's "Language:true" pairs joined by commas; a language not listed is on. */
+    LYRICS_ROMANIZE_LIST(LyricsRomanizeList, ""),
     LISTEN_TOGETHER_USERNAME(ListenTogetherUsernameKey, ""),
 
     /** Empty when logged out. Written by [lastFmLogin] and [lastFmLogout] together with the session, never by a settings row. */
@@ -227,7 +252,7 @@ enum class FloatSetting(internal val key: Preferences.Key<Float>, internal val d
     CROSSFADE_DURATION(CrossfadeDurationKey, 5f),
 
     /** In points; the iOS lyric line is a large title, Android's default is 24. */
-    LYRICS_TEXT_SIZE(LyricsTextSizeKey, 34f),
+    LYRICS_TEXT_SIZE(LyricsTextSizeKey, 38f),
 
     /** A multiple of the text's own line height. */
     LYRICS_LINE_SPACING(LyricsLineSpacingKey, 1.3f),
@@ -242,8 +267,8 @@ enum class FloatSetting(internal val key: Preferences.Key<Float>, internal val d
     /** Kawase blur passes on the cover texture, 0 to 16. */
     DYNAMIC_BACKGROUND_BLUR(DynamicBackgroundBlurKey, DynamicBackgroundBlurDefault),
 
-    /** In points, as Android's sp. */
-    ACCOMPANIST_FONT_SIZE(AccompanistFontSizeKey, AccompanistFontSizeDefault),
+    /** In points, as Android's sp; larger than Android's default to match the iOS line. */
+    ACCOMPANIST_FONT_SIZE(AccompanistFontSizeKey, 38f),
 
     /** A multiple of the font size. */
     ACCOMPANIST_LINE_HEIGHT(AccompanistLineHeightKey, AccompanistLineHeightDefault),
@@ -348,4 +373,76 @@ fun systemDefaultOption(): String = SYSTEM_DEFAULT
 fun clearListenHistory() {
     runCatching { SharedDependencies.database.query { clearListenHistory() } }
         .onFailure { Logger.e(it, "Settings") { "The listening history could not be cleared" } }
+}
+
+/** A lyrics provider as Android's priority list shows it. */
+data class LyricsProviderOption(val id: String, val name: String)
+
+/** The providers that have a switch; YouTube's two have none and always come last in a search. */
+private val lyricsProviderSwitches =
+    mapOf(
+        "BetterLyrics" to BoolSetting.ENABLE_BETTER_LYRICS,
+        "AMLL" to BoolSetting.ENABLE_AMLL,
+        "Unison" to BoolSetting.ENABLE_UNISON,
+        "LrcLib" to BoolSetting.ENABLE_LRCLIB,
+        "KuGou" to BoolSetting.ENABLE_KUGOU,
+        "Paxsenix" to BoolSetting.ENABLE_PAXSENIX,
+        "LyricsPlus" to BoolSetting.ENABLE_LYRICS_PLUS,
+        "Zemer" to BoolSetting.ENABLE_ZEMER,
+        "LRCMux" to BoolSetting.ENABLE_LRCMUX,
+        "LrcRed" to BoolSetting.ENABLE_LRCRED,
+    )
+
+private val lyricsProviderNames = mapOf("BetterLyrics" to "Better Lyrics", "AMLL" to "AMLL TTML DB", "LrcRed" to "lrc.red")
+
+private fun lyricsProviderOrder(): List<String> =
+    LyricsProviderRegistry.deserializeProviderOrder(currentSettings().text(TextSetting.LYRICS_PROVIDER_ORDER))
+
+/** The switched-on providers, highest priority first, as Android's priority dialog lists them. */
+fun enabledLyricsProviders(): List<LyricsProviderOption> {
+    val settings = currentSettings()
+    return lyricsProviderOrder()
+        .filter { id -> lyricsProviderSwitches[id]?.let(settings::isOn) == true }
+        .map { LyricsProviderOption(it, lyricsProviderNames[it] ?: it) }
+}
+
+/** Stores [enabledIds] in this order, followed by every other provider in its stored order, as Android does. */
+fun setLyricsProviderOrder(enabledIds: List<String>) {
+    val rest = lyricsProviderOrder().filter { it !in enabledIds }
+    setText(TextSetting.LYRICS_PROVIDER_ORDER, LyricsProviderRegistry.serializeProviderOrder(enabledIds + rest))
+}
+
+/** Android's romanization languages, in its order. */
+private val romanizeLanguageNames =
+    listOf("Japanese", "Korean", "Chinese", "Hindi", "Punjabi", "Russian", "Ukrainian", "Serbian", "Bulgarian", "Belarusian", "Kyrgyz", "Macedonian")
+
+/**
+ * The languages iOS can romanize. Japanese, Korean and Chinese go through LyricsPhonetics, which iOS
+ * does not set up (its data packs are not bundled); Android's romanizer has no Punjabi.
+ */
+private val iosRomanizeLanguages = listOf("Hindi", "Russian", "Ukrainian", "Serbian", "Bulgarian", "Belarusian", "Kyrgyz", "Macedonian")
+
+data class RomanizeLanguage(val name: String, val isOn: Boolean)
+
+private fun romanizeStates(stored: String): Map<String, Boolean> {
+    val saved = stored.split(",").mapNotNull { entry ->
+        entry.split(":").takeIf { it.size == 2 }?.let { (language, on) -> language to on.toBoolean() }
+    }.toMap()
+    return romanizeLanguageNames.associateWith { saved[it] ?: true }
+}
+
+/** The enabled romanization languages that iOS can romanize, from the stored list. */
+internal fun SettingsSnapshot.romanizedLanguages(): List<String> =
+    romanizeStates(text(TextSetting.LYRICS_ROMANIZE_LIST)).filter { it.value && it.key in iosRomanizeLanguages }.keys.toList()
+
+/** The languages the settings page offers, each on or off in [stored], the romanize list setting. */
+fun romanizeLanguages(stored: String): List<RomanizeLanguage> {
+    val states = romanizeStates(stored)
+    return iosRomanizeLanguages.map { RomanizeLanguage(it, states.getValue(it)) }
+}
+
+/** [stored] with [name] switched; every language is written, as Android's page does, so the ones iOS does not offer keep their state. */
+fun romanizeListWith(stored: String, name: String, isOn: Boolean): String {
+    val states = romanizeStates(stored) + (name to isOn)
+    return romanizeLanguageNames.joinToString(",") { "$it:${states.getValue(it)}" }
 }

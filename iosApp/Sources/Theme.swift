@@ -101,8 +101,6 @@ enum Theme {
         static let miniPlayerSubtitle: Font = Font.caption2
         /// 11 medium (time labels)
         static let time: Font = Font.caption2.weight(.medium).monospacedDigit()
-        /// 34 bold (active lyric line)
-        static let lyric: Font = Font.largeTitle.bold()
     }
 
     /// Card shadows exist in light mode only.

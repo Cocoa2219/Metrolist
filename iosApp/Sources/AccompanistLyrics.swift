@@ -77,6 +77,8 @@ struct AccompanistRow {
 
 struct AccompanistText {
     let rows: [AccompanistRow]
+    /// The font the units were measured in.
+    let font: Font
     let fontSize: CGFloat
     let rowHeight: CGFloat
     /// The width of the fill's soft edge: an "M" of the line's font.
@@ -107,6 +109,8 @@ struct AccompanistItem: Identifiable {
     let text: AccompanistText
     let before: [AccompanistVocal]
     let after: [AccompanistVocal]
+    let romanization: String?
+    let translation: String?
 }
 
 enum AccompanistLayout {
@@ -127,7 +131,7 @@ enum AccompanistLayout {
             var after: [AccompanistVocal] = []
             for vocal in line.background.sorted(by: { (a: LyricLine, b: LyricLine) -> Bool in a.startSeconds < b.startSeconds }) {
                 let vocalRight: Bool = (agents && vocal.isEnd) != isRTL(vocal.text)
-                let font: UIFont = UIFont.systemFont(ofSize: vocalSize, weight: .bold)
+                let font: UIFont = LyricsFont.uiFont(size: vocalSize, text: vocal.text)
                 let prepared: AccompanistText = text(of: vocal, words: withoutParentheses(vocal.words), size: vocalSize, rowHeight: font.lineHeight, right: vocalRight, width: width, layoutWidth: layoutWidth, background: true)
                 let vocalStart: Double = (vocal.words.map { (word: LyricWord) -> Double in word.startSeconds }.min() ?? vocal.startSeconds) * 1000
                 let entry: AccompanistVocal = AccompanistVocal(
@@ -153,7 +157,9 @@ enum AccompanistLayout {
                 rightAligned: right,
                 text: main,
                 before: before,
-                after: after
+                after: after,
+                romanization: line.romanization,
+                translation: line.translation
             )
         }
     }
@@ -192,7 +198,7 @@ enum AccompanistLayout {
     }
 
     private static func text(of line: LyricLine, words: [LyricWord], size: CGFloat, rowHeight: CGFloat, right: Bool, width: CGFloat, layoutWidth: CGFloat, background: Bool) -> AccompanistText {
-        let font: UIFont = UIFont.systemFont(ofSize: size, weight: .bold)
+        let font: UIFont = LyricsFont.uiFont(size: size, text: line.text)
         let animated: Bool = !words.isEmpty
         let lineStart: Double = line.startSeconds * 1000
         let pieces: [Piece] = animated
@@ -298,7 +304,7 @@ enum AccompanistLayout {
                 sweepEnd: units.map { (unit: AccompanistUnit) -> Double in unit.end }.max() ?? lineStart
             )
         }
-        return AccompanistText(rows: prepared, fontSize: size, rowHeight: rowHeight, fade: measure("M", font), animated: animated, rtl: rtl, width: width)
+        return AccompanistText(rows: prepared, font: Font(font as CTFont), fontSize: size, rowHeight: rowHeight, fade: measure("M", font), animated: animated, rtl: rtl, width: width)
     }
 
     /// Breaks that keep the rows' widths even, as Android does: the least sum of the squared room left
@@ -943,6 +949,10 @@ private struct AccompanistWatch: Equatable {
 /// Synced lyrics drawn as Android's Accompanist renderer draws them.
 struct AccompanistLyricsLines: View {
     let lines: [LyricLine]
+    var showsTranslation: Bool = true
+    var showsRomanization: Bool = true
+    /// Share lyrics from a held line.
+    var onShare: ((LyricLine) -> Void)?
 
     @Environment(PlayerModel.self) private var player: PlayerModel
     @State private var clock: AccompanistClock = AccompanistClock()
@@ -977,6 +987,11 @@ struct AccompanistLyricsLines: View {
                 ForEach(items) { (item: AccompanistItem) in
                     itemView(item, style: style, near: near.contains(item.id))
                         .equatable()
+                        .contextMenu {
+                            if item.id < lines.count {
+                                LyricsLineMenu(line: lines[item.id], onShare: onShare)
+                            }
+                        }
                         .onGeometryChange(for: CGFloat.self) { (geometry: GeometryProxy) -> CGFloat in
                             geometry.size.height
                         } action: { (height: CGFloat) in
@@ -1127,6 +1142,8 @@ struct AccompanistLyricsLines: View {
             manual: manual,
             revision: focused ? seekRevision : 0,
             style: style,
+            romanization: showsRomanization ? item.romanization : nil,
+            translation: showsTranslation ? item.translation : nil,
             clock: clock
         ) {
             tap(item)
@@ -1192,6 +1209,9 @@ private struct AccompanistItemView: View, Equatable {
     /// Redraws a paused line after a seek.
     let revision: Int
     let style: AccompanistStyle
+    /// Shown under the line, nil when off or missing.
+    let romanization: String?
+    let translation: String?
     let clock: AccompanistClock
     let onTap: () -> Void
 
@@ -1204,6 +1224,7 @@ private struct AccompanistItemView: View, Equatable {
         lhs.layout == rhs.layout && lhs.item.id == rhs.item.id && lhs.focused == rhs.focused && lhs.sung == rhs.sung
             && lhs.distance == rhs.distance && lhs.dots == rhs.dots && lhs.near == rhs.near && lhs.running == rhs.running
             && lhs.manual == rhs.manual && lhs.revision == rhs.revision && lhs.style == rhs.style
+            && lhs.romanization == rhs.romanization && lhs.translation == rhs.translation
     }
 
     var body: some View {
@@ -1256,11 +1277,27 @@ private struct AccompanistItemView: View, Equatable {
                 vocal(item.before[index], time: time)
             }
             AccompanistTextView(text: item.text, time: time, scale: displayScale)
+            if let romanization {
+                caption(romanization)
+            }
+            if let translation {
+                caption(translation)
+            }
             ForEach(item.after.indices, id: \.self) { (index: Int) in
                 vocal(item.after[index], time: time)
             }
         }
         .animation(AccompanistItemView.reveal, value: shown)
+    }
+
+    /// A romanization or translation, on the line's side.
+    private func caption(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(.system(size: style.fontSize * 0.55, weight: .semibold))
+            .foregroundStyle(Color.white.opacity(0.7))
+            .multilineTextAlignment(item.rightAligned ? TextAlignment.trailing : TextAlignment.leading)
+            .frame(width: item.text.width, alignment: item.rightAligned ? Alignment.trailing : Alignment.leading)
+            .padding(.top, 4)
     }
 
     @ViewBuilder
@@ -1335,7 +1372,7 @@ private struct AccompanistTextView: View {
             // Over or still to come: every word is at rest, so the row is one text, 4 px low and dim until sung.
             let waiting: Bool = text.animated && time < 0
             Text(verbatim: row.text)
-                .font(.system(size: text.fontSize, weight: .bold))
+                .font(text.font)
                 .foregroundStyle(Color.white)
                 .fixedSize()
                 .frame(width: row.width, height: text.rowHeight, alignment: .leading)
@@ -1390,7 +1427,7 @@ private struct AccompanistTextView: View {
         // Rises to full by 30 % of the word and fades from 70 %, in 64 steps.
         let glow: CGFloat = unit.glow ? (min(1, glowProgress * (1 - glowProgress) / 0.21) * 64).rounded(.down) / 64 : 0
         return Text(verbatim: unit.text)
-            .font(.system(size: text.fontSize, weight: .bold))
+            .font(text.font)
             .foregroundStyle(Color.white)
             .fixedSize()
             .frame(width: unit.width, height: text.rowHeight, alignment: .leading)

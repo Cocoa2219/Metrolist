@@ -1262,6 +1262,9 @@ interface DatabaseDao {
     @Query("UPDATE song SET playbackPosition = :position WHERE id = :songId")
     suspend fun updatePlaybackPosition(songId: String, position: Long?)
 
+    @Query("UPDATE song SET lyricsOffset = :offset WHERE id = :songId")
+    suspend fun updateLyricsOffset(songId: String, offset: Int)
+
     @Query("SELECT playbackPosition FROM song WHERE id = :songId")
     suspend fun getPlaybackPosition(songId: String): Long?
 

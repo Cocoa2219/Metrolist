@@ -592,7 +592,7 @@ struct NowPlayingPhoneLandscapeLayout: View {
 
     var body: some View {
         HStack(spacing: 28) {
-            NowPlayingArtwork(namespace: namespace, maxSide: artSide)
+            side
                 .frame(width: artSide)
                 .frame(maxHeight: .infinity)
             column
@@ -603,6 +603,23 @@ struct NowPlayingPhoneLandscapeLayout: View {
 
     private var artSide: CGFloat {
         max(120, min(size.height - 16, size.width * 0.42))
+    }
+
+    /// With lyrics on the right, the scrubber and transport sit under a smaller cover, as in Apple Music.
+    private var side: some View {
+        let controls: Bool = app.nowPlayingPanel == NowPlayingPanel.lyrics
+        return VStack(spacing: 8) {
+            NowPlayingArtwork(namespace: namespace, maxSide: artSide)
+                .frame(maxHeight: .infinity)
+            if controls {
+                NowPlayingScrubber()
+                    .transition(.opacity)
+                // With the modes the row is 4.32 pitches wide; narrow covers shrink it to fit.
+                NowPlayingTransport(showsModes: true, pitch: min(76, artSide / 4.32))
+                    .transition(.opacity)
+            }
+        }
+        .padding(.vertical, controls ? 8 : 0)
     }
 
     private var column: some View {

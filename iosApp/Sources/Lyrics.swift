@@ -1,5 +1,6 @@
 import Shared
 import SwiftUI
+import UIKit
 
 /// Lyrics of the current track, embedded in Now Playing (white on the artwork colours).
 struct LyricsView: View {
@@ -8,31 +9,173 @@ struct LyricsView: View {
     @Environment(PlayerModel.self) private var player: PlayerModel
     @State private var lines: [LyricLine] = []
     @State private var synced: Bool = true
-    @State private var loaded: Bool = false
+    @State private var status: LyricsStatus = LyricsStatus.loading
+    /// Bumped by Retry: a failed lookup has ended and is started again.
+    @State private var attempt: Int = 0
+    /// The song's lyrics offset in ms, already applied to the lines' times.
+    @State private var offset: Int = 0
+    @State private var sheet: LyricsSheet?
+    @AppStorage("lyrics.showsTranslation") private var showsTranslation: Bool = true
+    @AppStorage("lyrics.showsRomanization") private var showsRomanization: Bool = true
 
     var body: some View {
         Group {
             if lines.isEmpty {
-                placeholder
+                LyricsStatusView(status: status, margin: margin, retry: retry) {
+                    present { (track: PlayerTrack) -> LyricsSheet in LyricsSheet.search(track) }
+                }
             } else if synced && AppSettings.shared.isOn(BoolSetting.accompanistLyrics) {
-                AccompanistLyricsLines(lines: lines)
+                AccompanistLyricsLines(lines: lines, showsTranslation: showsTranslation, showsRomanization: showsRomanization, onShare: { (line: LyricLine) in share(from: line) })
             } else {
-                LyricsLines(lines: LyricsView.flattened(lines), synced: synced, margin: margin)
+                LyricsLines(
+                    lines: LyricsView.flattened(lines),
+                    synced: synced,
+                    margin: margin,
+                    showsTranslation: showsTranslation,
+                    showsRomanization: showsRomanization,
+                    onShare: { (line: LyricLine) in share(from: line) }
+                )
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: player.currentID) {
-            loaded = false
+        .overlay(alignment: .topTrailing) {
+            buttons
+        }
+        .task(id: LyricsRequest(track: player.currentID, attempt: attempt)) {
+            status = LyricsStatus.loading
             lines = []
             guard let id: String = player.currentID else {
-                loaded = true
+                status = LyricsStatus.notFound
                 return
             }
             for await state in LyricsKt.lyrics(trackId: id) {
                 lines = state.lines
                 synced = state.isSynced
-                loaded = !state.isLoading
+                status = state.status
+                offset = Int(state.offsetMs)
             }
+        }
+        .sheet(item: $sheet) { (sheet: LyricsSheet) in
+            sheetContent(sheet)
+        }
+    }
+
+    @ViewBuilder
+    private func sheetContent(_ sheet: LyricsSheet) -> some View {
+        switch sheet {
+        case .search(let track):
+            LyricsSearchSheet(trackId: track.id, title: track.title, artist: track.artist ?? "")
+        case .timing(let track, let offset):
+            LyricsTimingSheet(trackId: track.id, offset: offset)
+        case .edit(let track):
+            LyricsEditSheet(trackId: track.id, title: track.title)
+        case .share(let track, let texts, let start):
+            LyricsShareSheet(lines: texts, start: start, track: track)
+        }
+    }
+
+    private func present(_ make: (PlayerTrack) -> LyricsSheet) {
+        guard let track: PlayerTrack = player.current else { return }
+        sheet = make(track)
+    }
+
+    /// Apple Music's round buttons, each only when the lyrics have what it shows.
+    private var buttons: some View {
+        HStack(spacing: 4) {
+            if lines.contains(where: { (line: LyricLine) -> Bool in line.romanization != nil }) {
+                LyricsCircleToggle(isOn: $showsRomanization, systemImage: "character.phonetic", label: "lyrics_romanize_chip")
+            }
+            if lines.contains(where: { (line: LyricLine) -> Bool in line.translation != nil }) {
+                LyricsCircleToggle(isOn: $showsTranslation, systemImage: "translate", label: "lyrics_translation")
+            }
+            if player.currentID != nil {
+                menu
+            }
+        }
+        .padding(.top, 4)
+        .padding(.trailing, max(0, margin - 6))
+    }
+
+    /// Android's lyrics menu, as a third round button.
+    private var menu: some View {
+        Menu {
+            Section {
+                Button {
+                    present { (track: PlayerTrack) -> LyricsSheet in LyricsSheet.search(track) }
+                } label: {
+                    Label("search_lyrics", systemImage: "magnifyingglass")
+                }
+                Button(action: refetch) {
+                    Label("refetch", systemImage: "arrow.clockwise")
+                }
+                Button {
+                    present { (track: PlayerTrack) -> LyricsSheet in LyricsSheet.timing(track, offset: offset) }
+                } label: {
+                    Text("lyrics_offset")
+                    Text(verbatim: LyricsTimingSheet.label(offset))
+                    Image(systemName: "timer")
+                }
+                .disabled(lines.isEmpty || !synced)
+            }
+            Section {
+                Button(action: copyAll) {
+                    Label("copy", systemImage: "doc.on.doc")
+                }
+                .disabled(lines.isEmpty)
+                Button {
+                    share(from: nil)
+                } label: {
+                    Label("share_lyrics", systemImage: "square.and.arrow.up")
+                }
+                .disabled(lines.isEmpty)
+                Button {
+                    present { (track: PlayerTrack) -> LyricsSheet in LyricsSheet.edit(track) }
+                } label: {
+                    Label("edit_lyrics", systemImage: "pencil")
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(Color.white)
+                .frame(width: NowPlayingMetrics.circleButton, height: NowPlayingMetrics.circleButton)
+                .background {
+                    Circle().fill(Color.white.opacity(0.15))
+                }
+                .frame(width: NowPlayingMetrics.hitTarget, height: NowPlayingMetrics.hitTarget)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("more_options"))
+    }
+
+    private func copyAll() {
+        UIPasteboard.general.string = LyricsView.flattened(lines).map { (line: LyricLine) -> String in line.text }.joined(separator: "\n")
+        NoticeCenter.shared.show(String(localized: "copied_to_clipboard"), symbol: "doc.on.doc")
+    }
+
+    /// Shares from a held line, else from the first; a background vocal starts from the line it is sung with.
+    private func share(from line: LyricLine?) {
+        let texts: [String] = lines.map { (line: LyricLine) -> String in line.text }
+        let start: Int? = line.flatMap { (held: LyricLine) -> Int? in
+            lines.firstIndex { (candidate: LyricLine) -> Bool in
+                // By identity: repeated lines (a chorus) are equal as Kotlin data classes.
+                candidate === held || candidate.background.contains { (vocal: LyricLine) -> Bool in vocal === held }
+            }
+        }
+        present { (track: PlayerTrack) -> LyricsSheet in LyricsSheet.share(track, lines: texts, start: start ?? 0) }
+    }
+
+    private func retry() {
+        attempt += 1
+    }
+
+    /// Forgets the stored answer and looks again, also when nothing was stored to forget.
+    private func refetch() {
+        guard let id: String = player.currentID else { return }
+        Task {
+            try? await LyricsKt.refetchLyrics(trackId: id)
+            attempt += 1
         }
     }
 
@@ -46,31 +189,162 @@ struct LyricsView: View {
             }
             .map { (entry: (offset: Int, element: LyricLine)) -> LyricLine in entry.element }
     }
+}
 
-    @ViewBuilder
-    private var placeholder: some View {
-        if loaded {
-            VStack(spacing: 10) {
-                Image(systemName: "quote.bubble")
-                    .font(.system(size: 34))
-                Text("lyrics_not_found")
-                    .font(Theme.Fonts.headline)
-            }
-            .foregroundStyle(Color.white.opacity(0.6))
-        } else {
-            ProgressView().tint(Color.white)
+private struct LyricsRequest: Equatable {
+    let track: String?
+    let attempt: Int
+}
+
+/// A round toggle in the lyrics' corner, filled while on.
+private struct LyricsCircleToggle: View {
+    @Binding var isOn: Bool
+    let systemImage: String
+    let label: LocalizedStringKey
+
+    var body: some View {
+        let session: NowPlayingSession = NowPlayingSession.shared
+        Button {
+            isOn.toggle()
+        } label: {
+            Image(systemName: systemImage)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(isOn ? session.knockout : Color.white)
+                .frame(width: NowPlayingMetrics.circleButton, height: NowPlayingMetrics.circleButton)
+                .background {
+                    Circle().fill(isOn ? session.tint : Color.white.opacity(0.15))
+                }
+                .frame(width: NowPlayingMetrics.hitTarget, height: NowPlayingMetrics.hitTarget)
+                .contentShape(.rect)
         }
+        .buttonStyle(NowPlayingPressStyle(halo: 0))
+        .accessibilityLabel(Text(label))
+        .accessibilityAddTraits(isOn ? AccessibilityTraits.isSelected : AccessibilityTraits())
+    }
+}
+
+/// The panel without lines: grey lines while the lyrics load, else why there are none.
+private struct LyricsStatusView: View {
+    let status: LyricsStatus
+    let margin: CGFloat
+    let retry: () -> Void
+    let search: () -> Void
+
+    private static let widths: [CGFloat] = [250, 190, 280, 150, 230, 200]
+
+    var body: some View {
+        if status == LyricsStatus.loading {
+            VStack(alignment: .leading, spacing: 26) {
+                ForEach(LyricsStatusView.widths.indices, id: \.self) { (index: Int) in
+                    SkeletonLine(width: LyricsStatusView.widths[index], height: 28)
+                }
+            }
+            .foregroundStyle(Color.white)
+            .padding(.horizontal, max(margin, 16))
+            .padding(.top, 56)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .clipped()
+            .skeleton()
+        } else {
+            VStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 34))
+                Text(title)
+                    .font(Theme.Fonts.headline)
+                if status == LyricsStatus.offline {
+                    Text("lyrics_offline_desc")
+                        .font(Theme.Fonts.caption)
+                }
+                Button(actionTitle, action: status == LyricsStatus.notFound ? search : retry)
+                    .buttonStyle(.glass)
+                    .padding(.top, 6)
+            }
+            .multilineTextAlignment(.center)
+            .foregroundStyle(Color.white.opacity(0.6))
+            .padding(.horizontal, margin)
+        }
+    }
+
+    private var symbol: String {
+        if status == LyricsStatus.offline {
+            return "wifi.slash"
+        }
+        return status == LyricsStatus.failed ? "exclamationmark.triangle" : "quote.bubble"
+    }
+
+    private var actionTitle: LocalizedStringKey {
+        status == LyricsStatus.notFound ? "search_lyrics" : "retry"
+    }
+
+    private var title: LocalizedStringKey {
+        if status == LyricsStatus.offline {
+            return "error_no_internet"
+        }
+        return status == LyricsStatus.failed ? "lyrics_load_failed" : "lyrics_not_found"
+    }
+}
+
+/// The lyrics typeface: the system font at heavy weight. The system's CJK fallbacks stop short of
+/// heavy, so CJK names its heaviest font per script. A line with kana uses Hiragino Sans for all of
+/// its CJK, keeping kana and kanji at one weight; Hiragino is kept off Chinese-only lines so their
+/// Han keeps Chinese glyph shapes.
+enum LyricsFont {
+    static func uiFont(size: CGFloat, text: String) -> UIFont {
+        let font: UIFont = UIFont.systemFont(ofSize: size, weight: UIFont.Weight.heavy)
+        let names: [String] = cascadeNames(text)
+        guard !names.isEmpty else {
+            return font
+        }
+        let cascade: [UIFontDescriptor] = names.map { (name: String) -> UIFontDescriptor in
+            UIFontDescriptor(name: name, size: size)
+        }
+        let descriptor: UIFontDescriptor = font.fontDescriptor.addingAttributes([UIFontDescriptor.AttributeName.cascadeList: cascade])
+        return UIFont(descriptor: descriptor, size: size)
+    }
+
+    /// Each script lists its heaviest weight first and a lighter one the system may have instead.
+    private static func cascadeNames(_ text: String) -> [String] {
+        var kana: Bool = false
+        var hangul: Bool = false
+        var han: Bool = false
+        for scalar: Unicode.Scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x3040...0x30FF: kana = true
+            case 0xAC00...0xD7AF, 0x1100...0x11FF, 0x3130...0x318F: hangul = true
+            case 0x4E00...0x9FFF, 0x3400...0x4DBF: han = true
+            default: break
+            }
+        }
+        if kana {
+            return ["HiraginoSans-W7", "HiraginoSans-W6"]
+        }
+        var names: [String] = []
+        if hangul {
+            names += ["AppleSDGothicNeo-Heavy", "AppleSDGothicNeo-ExtraBold"]
+        }
+        if han {
+            names.append("PingFangSC-Semibold")
+        }
+        return names
+    }
+
+    static func font(size: CGFloat, text: String) -> Font {
+        Font(uiFont(size: size, text: text) as CTFont)
     }
 }
 
 /// The scrolling lines. The active line is found by watching the player's flow directly, so the list
 /// is only redrawn when the line changes, not on every position tick; within the active line the
-/// words are drawn once a frame from `clock`. Lines without times are plain text: nothing is
-/// highlighted, followed or seekable.
+/// words are drawn once a frame from `clock`. Lines without times are plain text at full brightness,
+/// under a "not synced" note: nothing is highlighted, followed or seekable.
 struct LyricsLines: View {
     let lines: [LyricLine]
     var synced: Bool = true
     var margin: CGFloat = Theme.Spacing.nowPlayingMargin
+    var showsTranslation: Bool = true
+    var showsRomanization: Bool = true
+    /// Share lyrics from a held line.
+    var onShare: ((LyricLine) -> Void)?
 
     @Environment(PlayerModel.self) private var player: PlayerModel
     @State private var active: Int = -1
@@ -100,6 +374,11 @@ struct LyricsLines: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 28 * spacing / LyricsLines.designSpacing) {
+                    if !synced {
+                        Text("lyrics_not_synced")
+                            .font(Theme.Fonts.caption)
+                            .foregroundStyle(Color.white.opacity(0.6))
+                    }
                     ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
                         Button {
                             guard synced, tapToSeek else { return }
@@ -114,6 +393,8 @@ struct LyricsLines: View {
                                 size: textSize,
                                 lineSpacing: max(0, spacing - LyricsLines.designSpacing) * textSize,
                                 words: line.words,
+                                romanization: showsRomanization ? line.romanization : nil,
+                                translation: showsTranslation ? line.translation : nil,
                                 start: line.startSeconds,
                                 style: LyricsLines.style(of: line, synced: synced, wordStyle: wordStyle, glow: glow),
                                 running: running,
@@ -121,6 +402,9 @@ struct LyricsLines: View {
                             )
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            LyricsLineMenu(line: line, onShare: onShare)
+                        }
                         .id(index)
                     }
                 }
@@ -153,7 +437,7 @@ struct LyricsLines: View {
                 endPoint: .bottom
             )
         }
-        .task(id: lines.count) {
+        .task(id: lines) {
             guard synced else { return }
             for await state in IosPlayer.shared.state {
                 clock.report(position: state.positionSeconds, running: state.isPlaying && !state.isLoading)
@@ -362,18 +646,41 @@ struct LyricsLineLabel: View {
     var size: CGFloat = LyricsLineLabel.designSize
     var lineSpacing: CGFloat = 0
     var words: [LyricWord] = []
+    var romanization: String?
+    var translation: String?
     var start: Double = 0
     var style: LyricsWordStyle?
     /// Whether playback is moving; the line is only redrawn every frame while it is.
     var running: Bool = false
     var clock: LyricsClock?
 
-    /// The point size of `Theme.Fonts.lyric`, which also follows Dynamic Type and so is kept for it.
-    private static let designSize: CGFloat = 34
+    /// The default size, which follows Dynamic Type as a large title does.
+    private static let designSize: CGFloat = 38
     /// How long the whole-line glow takes to fill a line, as on Android.
     private static let lineFill: Double = 1.2
 
+    @ScaledMetric(relativeTo: .largeTitle) private var scaledDesignSize: CGFloat = LyricsLineLabel.designSize
+
     var body: some View {
+        VStack(alignment: position == "CENTER" ? HorizontalAlignment.center : (position == "RIGHT" ? HorizontalAlignment.trailing : HorizontalAlignment.leading), spacing: 4) {
+            line
+            if let romanization {
+                caption(romanization)
+            }
+            if let translation {
+                caption(translation)
+            }
+        }
+        .lineSpacing(lineSpacing)
+        .multilineTextAlignment(position == "CENTER" ? TextAlignment.center : (position == "RIGHT" ? TextAlignment.trailing : TextAlignment.leading))
+        .blur(radius: sharp ? 0 : blurRadius)
+        .frame(maxWidth: .infinity, alignment: position == "CENTER" ? Alignment.center : (position == "RIGHT" ? Alignment.trailing : Alignment.leading))
+        .contentShape(.rect)
+        .animation(.easeInOut(duration: 0.35), value: distance)
+        .animation(.easeInOut(duration: 0.25), value: sharp)
+    }
+
+    private var line: some View {
         Group {
             if let style {
                 TimelineView(.animation(paused: !(running && distance == 0))) { context in
@@ -393,18 +700,18 @@ struct LyricsLineLabel: View {
                     .foregroundStyle(Color.white.opacity(distance == 0 ? 1.0 : 0.35))
             }
         }
-        .lineSpacing(lineSpacing)
-        .multilineTextAlignment(position == "CENTER" ? TextAlignment.center : (position == "RIGHT" ? TextAlignment.trailing : TextAlignment.leading))
-        .blur(radius: sharp ? 0 : blurRadius)
-        .frame(maxWidth: .infinity, alignment: position == "CENTER" ? Alignment.center : (position == "RIGHT" ? Alignment.trailing : Alignment.leading))
-        .contentShape(.rect)
-        .animation(.easeInOut(duration: 0.35), value: distance)
-        .animation(.easeInOut(duration: 0.25), value: sharp)
+    }
+
+    /// A romanization or translation under the line, dimmed with it.
+    private func caption(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(.system(size: size * 0.55, weight: .semibold))
+            .foregroundStyle(Color.white.opacity(distance == 0 ? 0.7 : 0.3))
     }
 
     private var content: Text {
         attributed
-            .font(size == LyricsLineLabel.designSize ? Theme.Fonts.lyric : Font.system(size: size, weight: .bold))
+            .font(LyricsFont.font(size: size == LyricsLineLabel.designSize ? scaledDesignSize : size, text: text))
             .tracking(-0.4)
     }
 

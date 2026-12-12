@@ -687,14 +687,36 @@ private struct ContentSettingsPage: View {
 
 // MARK: - Lyrics
 
+/// Android's lyrics settings, gathered on one page: providers and their order, display (with the
+/// Accompanist page), romanization and translation, and behavior.
 private struct LyricsSettingsPage: View {
     private let settings: AppSettings = AppSettings.shared
+    /// The same switches as the round buttons beside the lyrics.
+    @AppStorage("lyrics.showsTranslation") private var showsTranslation: Bool = true
+    @AppStorage("lyrics.showsRomanization") private var showsRomanization: Bool = true
+
+    /// In LyricsProviderRegistry's default order.
+    private static let providers: [(setting: BoolSetting, title: LocalizedStringKey, detail: LocalizedStringKey)] = [
+        (BoolSetting.enableBetterLyrics, "enable_better_lyrics", "enable_better_lyrics_desc"),
+        (BoolSetting.enableAmll, "enable_amll", "enable_amll_desc"),
+        (BoolSetting.enableUnison, "enable_unison", "enable_unison_desc"),
+        (BoolSetting.enableLrclib, "enable_lrclib", "enable_lrclib_desc"),
+        (BoolSetting.enableKugou, "enable_kugou", "enable_kugou_desc"),
+        (BoolSetting.enablePaxsenix, "enable_paxsenix", "enable_paxsenix_desc"),
+        (BoolSetting.enableLyricsPlus, "enable_lyricsplus", "enable_lyricsplus_desc"),
+        (BoolSetting.enableZemer, "enable_zemer", "enable_zemer_desc"),
+        (BoolSetting.enableLrcmux, "enable_lrcmux", "enable_lrcmux_desc"),
+        (BoolSetting.enableLrcred, "enable_lrcred", "enable_lrcred_desc")
+    ]
 
     var body: some View {
         Form {
             providerSection
-            appearanceSection
+            displaySection
             accompanistSection
+            languageSection
+            romanizationSection
+            behaviorSection
         }
         .navigationTitle("lyrics")
         .navigationBarTitleDisplayMode(.inline)
@@ -702,19 +724,21 @@ private struct LyricsSettingsPage: View {
 
     private var providerSection: some View {
         Section {
-            SettingsToggle("enable_lrclib", detail: "enable_lrclib_desc", isOn: settings.binding(BoolSetting.enableLrclib))
-            SettingsToggle("enable_kugou", detail: "enable_kugou_desc", isOn: settings.binding(BoolSetting.enableKugou))
-            SettingsToggle(
-                "enable_better_lyrics",
-                detail: "enable_better_lyrics_desc",
-                isOn: settings.binding(BoolSetting.enableBetterLyrics)
-            )
+            ForEach(LyricsSettingsPage.providers.indices, id: \.self) { (index: Int) in
+                let provider: (setting: BoolSetting, title: LocalizedStringKey, detail: LocalizedStringKey) = LyricsSettingsPage.providers[index]
+                SettingsToggle(provider.title, detail: provider.detail, isOn: settings.binding(provider.setting))
+            }
+            SettingsLink("lyrics_provider_priority", systemImage: "arrow.up.arrow.down") {
+                LyricsProviderOrderPage()
+            }
         } header: {
             Text("lyrics_provider_selection")
+        } footer: {
+            Text("youtube_music_lyrics_note")
         }
     }
 
-    private var appearanceSection: some View {
+    private var displaySection: some View {
         Section {
             Picker("lyrics_text_position", selection: settings.binding(TextSetting.lyricsTextPosition)) {
                 Text("left").tag("LEFT")
@@ -731,8 +755,6 @@ private struct LyricsSettingsPage: View {
             }
             SettingsStepper(title: "lyrics_text_size", suffix: " pt", range: 20...44, step: 2, value: textSize)
             SettingsStepper(title: "lyrics_line_spacing", suffix: " %", range: 100...200, step: 10, value: lineSpacing)
-            SettingsToggle("lyrics_click_change", isOn: settings.binding(BoolSetting.lyricsClick))
-            SettingsToggle("lyrics_auto_scroll", isOn: settings.binding(BoolSetting.lyricsScroll))
             SettingsToggle("lyrics_glow_effect", detail: "lyrics_glow_effect_desc", isOn: settings.binding(BoolSetting.lyricsGlow))
         } header: {
             Text("appearance")
@@ -755,6 +777,45 @@ private struct LyricsSettingsPage: View {
         }
     }
 
+    private var languageSection: some View {
+        Section {
+            SettingsToggle("lyrics_romanize_title", isOn: $showsRomanization)
+            SettingsToggle("lyrics_translation", isOn: $showsTranslation)
+        }
+    }
+
+    /// Android's languages to romanize when the lyrics bring no romanization of their own. Japanese,
+    /// Korean, Chinese and furigana need the phonetics data packs, which iOS does not bundle yet.
+    private var romanizationSection: some View {
+        let stored: String = settings.text(TextSetting.lyricsRomanizeList)
+        return Section {
+            ForEach(SettingsKt.romanizeLanguages(stored: stored), id: \.name) { (language: RomanizeLanguage) in
+                Toggle(
+                    isOn: Binding<Bool>(
+                        get: { language.isOn },
+                        set: { (isOn: Bool) in
+                            settings.set(TextSetting.lyricsRomanizeList, to: SettingsKt.romanizeListWith(stored: settings.text(TextSetting.lyricsRomanizeList), name: language.name, isOn: isOn))
+                        }
+                    )
+                ) {
+                    Text(verbatim: language.name)
+                }
+            }
+            SettingsToggle("line_by_line_option_title", isOn: settings.binding(BoolSetting.lyricsRomanizeCyrillicByLine))
+        } header: {
+            Text("lyrics_romanization")
+        }
+    }
+
+    private var behaviorSection: some View {
+        Section {
+            SettingsToggle("lyrics_click_change", isOn: settings.binding(BoolSetting.lyricsClick))
+            SettingsToggle("lyrics_auto_scroll", isOn: settings.binding(BoolSetting.lyricsScroll))
+        } header: {
+            Text("lyrics_behavior")
+        }
+    }
+
     private var textSize: Binding<Int> {
         Binding<Int>(
             get: { Int(settings.float(FloatSetting.lyricsTextSize).rounded()) },
@@ -768,6 +829,33 @@ private struct LyricsSettingsPage: View {
             get: { Int((settings.float(FloatSetting.lyricsLineSpacing) * 100).rounded()) },
             set: { (value: Int) in settings.set(FloatSetting.lyricsLineSpacing, to: Float(value) / 100) }
         )
+    }
+}
+
+/// Android's provider priority: the switched-on providers, dragged into order.
+private struct LyricsProviderOrderPage: View {
+    @State private var providers: [LyricsProviderOption] = []
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(providers, id: \.id) { (provider: LyricsProviderOption) in
+                    Text(verbatim: provider.name)
+                }
+                .onMove { (from: IndexSet, to: Int) in
+                    providers.move(fromOffsets: from, toOffset: to)
+                    SettingsKt.setLyricsProviderOrder(enabledIds: providers.map { (provider: LyricsProviderOption) -> String in provider.id })
+                }
+            } footer: {
+                Text("lyrics_provider_priority_desc")
+            }
+        }
+        .environment(\.editMode, .constant(EditMode.active))
+        .navigationTitle("lyrics_provider_priority")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            providers = SettingsKt.enabledLyricsProviders()
+        }
     }
 }
 

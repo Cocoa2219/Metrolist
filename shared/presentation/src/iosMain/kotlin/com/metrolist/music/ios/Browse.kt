@@ -122,6 +122,7 @@ data class LyricWord(val text: String, val startSeconds: Double, val endSeconds:
  * next line's start (a blank line too, which is how a break is told), else five seconds on.
  * [isEnd] is a duet's second voice (agent v2). [background] holds the background vocals sung with a
  * line with words, as written (Accompanist strips their parentheses when it draws them).
+ * [translation] and [romanization] are the ones the lyrics source supplied, if any.
  */
 data class LyricLine(
     val startSeconds: Double,
@@ -130,6 +131,8 @@ data class LyricLine(
     val endSeconds: Double = startSeconds,
     val isEnd: Boolean = false,
     val background: List<LyricLine> = emptyList(),
+    val translation: String? = null,
+    val romanization: String? = null,
 )
 
 data class BrowseCategory(val id: String, val title: String, val colorHex: Long)

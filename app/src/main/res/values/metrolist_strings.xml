@@ -1200,4 +1200,9 @@
     <string name="about_source_youtube_music">From YouTube Music</string>
     <string name="listen_together_host_only_notice">Only the host can change what plays</string>
     <string name="listen_together_host_volume_notice">Host volume %1$s</string>
+    <string name="lyrics_not_synced">Not synced</string>
+    <string name="lyrics_load_failed">Could not load lyrics</string>
+    <string name="lyrics_offline_desc">Lyrics load when you are back online</string>
+    <string name="copy_line">Copy line</string>
+    <string name="lyrics_behavior">Behavior</string>
 </resources>
