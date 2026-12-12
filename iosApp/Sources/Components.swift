@@ -14,8 +14,9 @@ struct RemoteImage: View {
     @Environment(\.morphAnchor) private var anchor: MorphAnchor?
 
     var body: some View {
-        // The image a flight arrived with stands in until this size of it has loaded.
-        let held: Image? = anchor?.placeholder
+        // The image a flight arrived with stands in until this size of it has loaded; with no image at
+        // all (nothing playing) it would show the last track's.
+        let held: Image? = url == nil ? nil : anchor?.placeholder
         AsyncImage(url: video ? VideoArtwork.shared.url(for: url) : resolved) { image in
             image.resizable().aspectRatio(contentMode: .fill)
                 .onAppear {
@@ -24,6 +25,13 @@ struct RemoteImage: View {
         } placeholder: {
             if let held {
                 held.resizable().aspectRatio(contentMode: .fill)
+            } else if url == nil {
+                Rectangle().fill(.quaternary)
+                    .overlay {
+                        Image(systemName: "music.note")
+                            .font(.system(size: CGFloat(pixels) / 12))
+                            .foregroundStyle(.secondary)
+                    }
             } else {
                 Rectangle().fill(.quaternary)
             }
