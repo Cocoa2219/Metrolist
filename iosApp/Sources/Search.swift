@@ -641,7 +641,7 @@ struct SearchRecentsSection: View {
 
     private var header: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text("search_history")
+            Text("recently_searched")
                 .font(Theme.Fonts.sectionHeader)
                 .lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
@@ -715,7 +715,7 @@ struct SearchRecentCard: View {
                     .font(Font.subheadline.weight(.semibold))
                     .foregroundStyle(Color.primary)
                     .lineLimit(1)
-                if let line: String = searchKindLabel(item.kind) ?? item.subtitle {
+                if let line: String = searchByLine(item) {
                     Text(verbatim: line)
                         .font(Font.footnote)
                         .foregroundStyle(Color.secondary)
@@ -731,17 +731,17 @@ struct SearchRecentCard: View {
     }
 }
 
-private func searchKindLabel(_ kind: ItemKind) -> String? {
-    if kind == ItemKind.song {
-        return "Song"
-    } else if kind == ItemKind.album {
-        return "Album"
-    } else if kind == ItemKind.artist {
-        return "Artist"
-    } else if kind == ItemKind.playlist {
-        return "Playlist"
+/// Only who it is by: the artists, or the channel; an artist has none.
+private func searchByLine(_ item: Item) -> String? {
+    if item.kind == ItemKind.artist {
+        return nil
     }
-    return nil
+    let names: [String] = item.artists.map { (artist: ArtistRef) -> String in artist.name }
+    if !names.isEmpty {
+        return names.joined(separator: ", ")
+    }
+    let line: String? = item.artist ?? item.subtitle
+    return line?.isEmpty == false ? line : nil
 }
 
 // MARK: - Suggestions
@@ -938,14 +938,7 @@ struct SearchResultRow: View {
     }
 
     private var detailLine: String? {
-        var parts: [String] = []
-        if let kind: String = searchKindLabel(item.kind) {
-            parts.append(kind)
-        }
-        if let subtitle: String = item.subtitle, !subtitle.isEmpty {
-            parts.append(subtitle)
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        searchByLine(item)
     }
 }
 
@@ -982,7 +975,10 @@ struct SearchCategoryTile: View {
     let category: BrowseCategory
 
     var body: some View {
-        Color(hex: category.colorHex)
+        // Dark text on the pale colours, where white is hard to read.
+        let pale: Bool = Self.luminance(category.colorHex) > 0.62
+        let ink: Color = pale ? Color.black : Color.white
+        return Color(hex: category.colorHex)
             .aspectRatio(SearchMetrics.tileAspect, contentMode: .fit)
             .overlay {
                 LinearGradient(
@@ -994,7 +990,7 @@ struct SearchCategoryTile: View {
             .overlay(alignment: .topTrailing) {
                 Image(systemName: "music.note")
                     .font(.system(size: 64, weight: .bold))
-                    .foregroundStyle(Color.white.opacity(0.16))
+                    .foregroundStyle(ink.opacity(0.16))
                     .rotationEffect(.degrees(-14))
                     .offset(x: -6, y: 10)
                     .accessibilityHidden(true)
@@ -1002,13 +998,20 @@ struct SearchCategoryTile: View {
             .overlay(alignment: .bottomLeading) {
                 Text(verbatim: category.title)
                     .font(Font.headline.bold())
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(ink.opacity(pale ? 0.85 : 1))
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                     .padding(SearchMetrics.tileLabelInset)
             }
             .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.searchTile, style: .continuous))
             .contentShape(.rect)
+    }
+
+    private static func luminance(_ hex: Int64) -> Double {
+        let red: Double = Double((hex >> 16) & 0xFF) / 255.0
+        let green: Double = Double((hex >> 8) & 0xFF) / 255.0
+        let blue: Double = Double(hex & 0xFF) / 255.0
+        return 0.2126 * red + 0.7152 * green + 0.0722 * blue
     }
 }
 
