@@ -494,12 +494,6 @@ class SyncUtils(
             }
 
             enqueue(SyncOperation.FullSync)
-
-            val now = nowLocalDateTime().toEpochSecondsUtc()
-            cachedLastSyncEpoch = now
-            context.safeDataStoreEdit { settings ->
-                settings[LastFullSyncKey] = now
-            }
         }
     }
 
@@ -715,6 +709,12 @@ class SyncUtils(
             delay(DB_OPERATION_DELAY_MS)
 
             Logger.d("Full sync completed successfully")
+            // Stamped once finished, so that a sync cut short is tried again at the next start.
+            val now = nowLocalDateTime().toEpochSecondsUtc()
+            cachedLastSyncEpoch = now
+            context.safeDataStoreEdit { settings ->
+                settings[LastFullSyncKey] = now
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
