@@ -83,7 +83,8 @@ fun likedIds(): Flow<List<String>> =
 
 /** As Android's PlaylistMenu: the user's own playlists and the Liked / Downloaded ones have no like. */
 fun canLike(item: Item): Boolean =
-    item.kind != ItemKind.PLAYLIST || !(item.isEditable || item.id == LIKED_SONGS_ID || item.id == DOWNLOADED_SONGS_ID)
+    item.kind != ItemKind.PLAYLIST ||
+        !(item.isEditable || item.id == LIKED_SONGS_ID || item.id == DOWNLOADED_SONGS_ID || item.id == YOUTUBE_LIKED_ID)
 
 /** Likes or unlikes a song, saves or removes an album or playlist, subscribes to or unsubscribes from an artist or podcast. */
 fun toggleLike(item: Item) {
@@ -97,7 +98,8 @@ fun toggleLike(item: Item) {
         ItemKind.ARTIST -> act { toggleArtist(item) }
         ItemKind.PLAYLIST ->
             when {
-                item.id == LIKED_SONGS_ID || item.id == DOWNLOADED_SONGS_ID -> Unit
+                // As Android's YouTubePlaylistMenu: YouTube's Liked Music is the local liked songs, never saved as a playlist.
+                item.id == LIKED_SONGS_ID || item.id == DOWNLOADED_SONGS_ID || item.id == YOUTUBE_LIKED_ID -> Unit
                 item.id.startsWith(PODCAST_ID_PREFIX) -> act { togglePodcast(item) }
                 else -> act { togglePlaylist(item.id) }
             }

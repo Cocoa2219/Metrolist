@@ -53,6 +53,9 @@ import kotlinx.coroutines.launch
 /** The playlist id of the downloaded songs; like [LIKED_SONGS_ID] it is not a row of the database. */
 const val DOWNLOADED_SONGS_ID = "downloaded"
 
+/** YouTube's Liked Music playlist: the library shows it as [LIKED_SONGS_ID], and hides a copy saved as a playlist. */
+internal const val YOUTUBE_LIKED_ID = "LM"
+
 private const val PINNED_COUNT = 6
 
 /**
@@ -78,7 +81,9 @@ fun libraryItems(kind: LibraryKind): Flow<List<Item>> =
                     combine(
                         LibraryPlaylistsStateHolder(scope, context, database, syncUtils).allPlaylists.settled(),
                         autoPlaylists(),
-                    ) { playlists, auto -> auto + playlists.map(Playlist::toItem) }
+                    ) { playlists, auto ->
+                        auto + playlists.filterNot { it.playlist.browseId == YOUTUBE_LIKED_ID }.map(Playlist::toItem)
+                    }
                 LibraryKind.HISTORY ->
                     HistoryStateHolder(scope, context, database).events
                         .map { groups -> groups.values.flatten().map { it.song.toItem() }.distinctBy { it.id } }
@@ -94,7 +99,8 @@ fun libraryOverview(): Flow<LibraryOverview> =
     } else {
         holderFlow(LibraryOverview(emptyList(), emptyList())) { scope ->
             val holder = LibraryMixStateHolder(scope, PlatformContext.INSTANCE, SharedDependencies.database, SharedDependencies.syncUtils)
-            combine(holder.playlists, holder.albums, holder.artists, autoPlaylists()) { playlists, albums, artists, auto ->
+            combine(holder.playlists, holder.albums, holder.artists, autoPlaylists()) { all, albums, artists, auto ->
+                val playlists = all.filterNot { it.playlist.browseId == YOUTUBE_LIKED_ID }
                 // The dates Android's library mix sorts by.
                 val dated =
                     playlists.map { it.playlist.createdAt to it.toItem() } +
