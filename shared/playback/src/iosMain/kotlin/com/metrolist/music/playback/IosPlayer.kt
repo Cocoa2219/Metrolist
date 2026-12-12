@@ -14,6 +14,9 @@ import com.metrolist.music.constants.AudioQuality
 import com.metrolist.music.constants.AutoLoadMoreKey
 import com.metrolist.music.constants.AutoSkipNextOnErrorKey
 import com.metrolist.music.constants.AutoplayKey
+import com.metrolist.music.constants.CrossfadeDurationKey
+import com.metrolist.music.constants.CrossfadeEnabledKey
+import com.metrolist.music.constants.CrossfadeGaplessKey
 import com.metrolist.music.constants.DisableLoadMoreWhenRepeatAllKey
 import com.metrolist.music.constants.HistoryDuration
 import com.metrolist.music.constants.LoudnessLevel
@@ -86,6 +89,7 @@ import platform.AVFoundation.AVPlayerItem
 import platform.AVFoundation.AVPlayerItemDidPlayToEndTimeNotification
 import platform.AVFoundation.AVPlayerItemFailedToPlayToEndTimeNotification
 import platform.AVFoundation.AVPlayerItemStatusFailed
+import platform.AVFoundation.AVPlayerItemStatusReadyToPlay
 import platform.AVFoundation.AVPlayerItemStatusUnknown
 import platform.AVFoundation.AVPlayerRateDidChangeNotification
 import platform.AVFoundation.AVQueuePlayer
@@ -137,7 +141,8 @@ import platform.darwin.dispatch_get_main_queue
  * The iOS player: an AVQueuePlayer fed with stream URLs resolved on demand.
  *
  * ponytail: plays the AAC stream (AudioQuality.MP4) because AVPlayer cannot open WebM; Opus rewrapping
- * replaces this. One item is loaded at a time (no gapless preload).
+ * replaces this. One item is loaded at a time (no gapless preload), except with crossfade on: then a
+ * second player opens the next track shortly before the end and the two swap roles as they overlap.
  *
  * The queue is saved to [IosQueueStore] and comes back paused on the next launch, unless the persistent
  * queue setting is off. [IosPlayerController] presents this player as the shared [PlayerController].
@@ -151,12 +156,26 @@ import platform.darwin.dispatch_get_main_queue
 private const val FADE_STEPS = 10
 private const val FADE_STEP_MILLIS = 25L
 private const val POSITION_SAVE_INTERVAL_MILLIS = 10_000L
+private const val CROSSFADE_STEP_MILLIS = 50L
+
+/** How long before the crossfade the next track is opened, so that it has buffered when it must sound. */
+private const val CROSSFADE_PREPARE_SECONDS = 10.0
+
+/** With less than this left of a track, a next track that only now became ready starts the plain way. */
+private const val CROSSFADE_MIN_SECONDS = 1.0
 
 object IosPlayer {
     private const val TAG = "IosPlayer"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private val player = AVQueuePlayer()
+    private val players = listOf(AVQueuePlayer(), AVQueuePlayer())
+
+    /** The player of the current track. The other one is idle, holds the prepared next track, or plays out a crossfade. */
+    private var player = players[0]
+    private val idlePlayer get() = players.first { it !== player }
+
+    /** The item of the current track: only its end moves the queue on. */
+    private var activeItem: AVPlayerItem? = null
 
     /** The stored settings, read once at start and then kept current, so that no later read blocks the main thread. */
     private val settings: StateFlow<Preferences> =
@@ -241,7 +260,10 @@ object IosPlayer {
 
     /** What the sleep timer's fade-out leaves of the level. */
     private var sleepMultiplier = 1f
-    private val outputVolume get() = volume.value * normalization * sleepMultiplier
+
+    /** What a running crossfade has let in of the track that is fading in. */
+    private var crossfadeGain = 1f
+    private val outputVolume get() = volume.value * normalization * sleepMultiplier * crossfadeGain
 
     val sleepTimer =
         SleepTimerCore(
@@ -266,13 +288,17 @@ object IosPlayer {
         InnerTubeXPlayer.initialize(PlatformContext.INSTANCE, NoTokenProvider)
         AVAudioSession.sharedInstance().setCategory(AVAudioSessionCategoryPlayback, error = null)
 
-        player.addPeriodicTimeObserverForInterval(seconds(0.5), dispatch_get_main_queue()) { time ->
-            // With nothing loaded the position is the one playback will start from.
-            val duration = player.currentItem?.duration?.let(::secondsOf) ?: return@addPeriodicTimeObserverForInterval
-            mutate { it.copy(positionSeconds = secondsOf(time), durationSeconds = duration) }
-            publishNowPlaying()
-            // So that an app killed mid-track comes back near where it was.
-            if (state.value.isPlaying && nowMs - savedAtMs >= POSITION_SAVE_INTERVAL_MILLIS) scheduleSave()
+        players.forEach { observed ->
+            observed.addPeriodicTimeObserverForInterval(seconds(0.5), dispatch_get_main_queue()) { time ->
+                if (observed !== player) return@addPeriodicTimeObserverForInterval
+                // With nothing loaded the position is the one playback will start from.
+                val duration = player.currentItem?.duration?.let(::secondsOf) ?: return@addPeriodicTimeObserverForInterval
+                mutate { it.copy(positionSeconds = secondsOf(time), durationSeconds = duration) }
+                publishNowPlaying()
+                // So that an app killed mid-track comes back near where it was.
+                if (state.value.isPlaying && nowMs - savedAtMs >= POSITION_SAVE_INTERVAL_MILLIS) scheduleSave()
+                crossfadeTick()
+            }
         }
         restore()
         scope.launch {
@@ -304,16 +330,22 @@ object IosPlayer {
                 }
         }
         val notifications = NSNotificationCenter.defaultCenter
-        notifications.addObserverForName(AVPlayerItemDidPlayToEndTimeNotification, null, NSOperationQueue.mainQueue) { _ ->
-            advance(userInitiated = false)
+        // Not for the track a crossfade is fading out: the queue moved on when the fade began.
+        notifications.addObserverForName(AVPlayerItemDidPlayToEndTimeNotification, null, NSOperationQueue.mainQueue) { notification ->
+            if (notification?.`object` == activeItem) advance(userInitiated = false)
         }
-        notifications.addObserverForName(AVPlayerItemFailedToPlayToEndTimeNotification, null, NSOperationQueue.mainQueue) { _ ->
-            mutate { it.copy(isPlaying = false, error = player.currentItem?.error?.localizedDescription) }
+        notifications.addObserverForName(AVPlayerItemFailedToPlayToEndTimeNotification, null, NSOperationQueue.mainQueue) { notification ->
+            if (notification?.`object` == activeItem) {
+                endCrossfade()
+                mutate { it.copy(isPlaying = false, error = player.currentItem?.error?.localizedDescription) }
+            }
         }
         // The system stops the player without asking: a call, an alarm, headphones pulled out.
-        notifications.addObserverForName(AVPlayerRateDidChangeNotification, player, NSOperationQueue.mainQueue) { _ ->
-            // Not the player's own stops: unloading a track, or the queue player dropping one that ended.
-            if (player.rate == 0f && !unloading && player.currentItem != null) halted()
+        players.forEach { observed ->
+            notifications.addObserverForName(AVPlayerRateDidChangeNotification, observed, NSOperationQueue.mainQueue) { _ ->
+                // Not the player's own stops: unloading a track, or the queue player dropping one that ended.
+                if (observed === player && player.rate == 0f && !unloading && player.currentItem != null) halted()
+            }
         }
         notifications.addObserverForName(AVAudioSessionInterruptionNotification, null, NSOperationQueue.mainQueue) { notification ->
             val type = (notification?.userInfo?.get(AVAudioSessionInterruptionTypeKey) as? NSNumber)?.unsignedIntegerValue
@@ -503,6 +535,8 @@ object IosPlayer {
             if (!state.value.isPlaying) player.pause()
             player.volume = outputVolume
         }
+        // Only now that the fade is on its way: the track that was fading in goes down from where it is.
+        endCrossfade()
     }
 
     /**
@@ -512,6 +546,7 @@ object IosPlayer {
     private fun halted() {
         if (!state.value.isPlaying) return
         fadeJob?.cancel()
+        endCrossfade()
         player.volume = outputVolume
         mutate { it.copy(isPlaying = false) }
         publishNowPlaying()
@@ -526,6 +561,7 @@ object IosPlayer {
     }
 
     fun seek(seconds: Double) {
+        endCrossfade()
         if (player.currentItem == null) pendingStartSeconds = seconds else player.seekToTime(seconds(seconds))
         mutate { it.copy(positionSeconds = seconds) }
         mutableEvents.tryEmit(PlayerEvent.Seek((seconds * 1000).toLong()))
@@ -535,7 +571,10 @@ object IosPlayer {
 
     internal fun setSpeed(value: Float) {
         speed = value
-        if (state.value.isPlaying) player.rate = value
+        if (state.value.isPlaying) {
+            player.rate = value
+            fadingPlayer?.rate = value
+        }
         mutableEvents.tryEmit(PlayerEvent.PlaybackParametersChanged(value, 1f))
     }
 
@@ -547,7 +586,7 @@ object IosPlayer {
 
     internal fun setMuted(muted: Boolean) {
         isMuted.value = muted
-        player.muted = muted
+        players.forEach { it.muted = muted }
     }
 
     internal fun refreshMetadata(metadata: MediaMetadata) = mutate { it.withMetadataRefreshed(metadata) }
@@ -649,6 +688,8 @@ object IosPlayer {
     private fun unload() {
         playTime.finish(nowMs)
         loadJob?.cancel()
+        endCrossfade()
+        discardPrepared()
         unloading = true
         player.pause()
         player.replaceCurrentItemWithPlayerItem(null)
@@ -690,14 +731,14 @@ object IosPlayer {
                         open(previewAsset(track))
                     } else {
                         try {
-                            open(streamAsset(track))
+                            open(announcedStreamAsset(track))
                         } catch (e: ItemFailedException) {
                             // The URL may be a cached one that has stopped working: resolve a fresh one, once.
                             Logger.w("Stream of ${track.id} did not open, resolving it again", e, TAG)
                             streamResolver.cache.invalidate(track.id)
                             // Without an item a seek made meanwhile moves the start again.
                             player.replaceCurrentItemWithPlayerItem(null)
-                            open(streamAsset(track))
+                            open(announcedStreamAsset(track))
                         }
                     }
                 pendingStartSeconds = 0.0
@@ -717,24 +758,175 @@ object IosPlayer {
                 if (skip && ++failedInARow < state.value.queue.size) advance(userInitiated = true)
                 return@launch
             }
-            val image = track.artworkUrl?.let { url ->
-                try {
-                    UIImage.imageWithData(fetch(url))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    null
-                }
-            } ?: return@launch
-            artwork = MPMediaItemArtwork(boundsSize = image.size) { _ -> image }
-            publishNowPlaying()
+            loadArtwork(track)
         }
+    }
+
+    private suspend fun loadArtwork(track: PlayerTrack) {
+        val image = track.artworkUrl?.let { url ->
+            try {
+                UIImage.imageWithData(fetch(url))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                null
+            }
+        } ?: return
+        artwork = MPMediaItemArtwork(boundsSize = image.size) { _ -> image }
+        publishNowPlaying()
+    }
+
+    private class PreparedTrack(val track: PlayerTrack, val item: AVPlayerItem, val streamClient: String?)
+
+    /** The id of the track the idle player was asked to open; it stays after a failure, so that this is not asked again on every tick. */
+    private var preparingFor: String? = null
+    private var prepareJob: Job? = null
+    private var prepared: PreparedTrack? = null
+
+    /** The player still sounding the end of the track that was left, while a crossfade runs. */
+    private var fadingPlayer: AVQueuePlayer? = null
+    private var crossfadeJob: Job? = null
+
+    /**
+     * The track the current one fades into when it ends by itself, or null for a plain transition.
+     * Android's rules: the track is longer than the fade, something follows it (itself with
+     * repeat-one), no end-of-song sleep timer waits, and with the gapless setting on the two are not
+     * from the same album.
+     */
+    private fun crossfadeTarget(state: PlayerState, fadeSeconds: Double): PlayerTrack? {
+        if (!setting(CrossfadeEnabledKey, false) || fadeSeconds <= 0 || state.durationSeconds <= fadeSeconds) return null
+        if (state.isLoading || sleepTimer.pauseWhenSongEnd.value) return null
+        val current = state.current ?: return null
+        val next =
+            state.nextIndex(userInitiated = false)?.let(state.queue::getOrNull)
+                ?: state.autoplayQueue.firstOrNull()?.takeIf { state.autoplay }
+                ?: return null
+        if (setting(CrossfadeGaplessKey, true) && current.album != null && current.album == next.album) return null
+        return next
+    }
+
+    /** Called as the current track's position moves: opens the next track near the end and starts the crossfade when its time has come. */
+    private fun crossfadeTick() {
+        if (crossfadeJob?.isActive == true) return
+        val state = state.value
+        val fadeSeconds = setting(CrossfadeDurationKey, 5f).toDouble()
+        val remaining = state.durationSeconds - state.positionSeconds
+        val next = if (remaining <= fadeSeconds + CROSSFADE_PREPARE_SECONDS) crossfadeTarget(state, fadeSeconds) else null
+        if (next == null) return discardPrepared()
+        if (preparingFor != next.id) return prepare(next)
+        val ready = prepared ?: return
+        if (!state.isPlaying || remaining > fadeSeconds || remaining < CROSSFADE_MIN_SECONDS) return
+        // A track that has not opened in time, or cannot be opened, starts the plain way when this one has ended.
+        if (ready.item.status == AVPlayerItemStatusReadyToPlay) startCrossfade(ready, remaining)
+    }
+
+    private fun prepare(track: PlayerTrack) {
+        discardPrepared()
+        preparingFor = track.id
+        prepareJob = scope.launch {
+            try {
+                val (asset, client) = if (SampleMode.isEnabled) previewAsset(track) to null else streamAsset(track)
+                val item = AVPlayerItem.playerItemWithAsset(asset)
+                // A paused player still opens and buffers its item.
+                idlePlayer.replaceCurrentItemWithPlayerItem(item)
+                prepared = PreparedTrack(track, item, client)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Logger.w("Could not prepare ${track.id} for the crossfade", e, TAG)
+            }
+        }
+    }
+
+    private fun discardPrepared() {
+        if (preparingFor == null) return
+        preparingFor = null
+        prepareJob?.cancel()
+        prepareJob = null
+        if (prepared != null) {
+            prepared = null
+            idlePlayer.replaceCurrentItemWithPlayerItem(null)
+        }
+    }
+
+    /**
+     * Makes [next] the current track while the one before plays out its last [remainingSeconds]
+     * underneath: the players swap roles, so that the state, Now Playing and the remote commands
+     * follow the track that fades in, as on Android.
+     */
+    private fun startCrossfade(next: PreparedTrack, remainingSeconds: Double) {
+        val before = state.value
+        val target =
+            before.nextIndex(userInitiated = false) ?: run {
+                mutate { it.withAutoplayAppended() }
+                before.index + 1
+            }
+        prepared = null
+        preparingFor = null
+        fadeJob?.cancel()
+        loadJob?.cancel()
+        playTime.finish(nowMs)
+
+        val outgoing = player
+        val outgoingVolume = outgoing.volume
+        fadingPlayer = outgoing
+        player = idlePlayer
+        activeItem = next.item
+        crossfadeGain = 0f
+        player.volume = 0f
+        artwork = null
+        streamClient.value = next.streamClient
+        failedInARow = 0
+        mutate(TransitionReason.AUTO) {
+            it.copy(
+                index = target,
+                isLoading = false,
+                isPlaying = true,
+                positionSeconds = 0.0,
+                durationSeconds = secondsOf(next.item.duration),
+                error = null,
+            )
+        }
+        if (target == before.index) {
+            mutableEvents.tryEmit(PlayerEvent.MediaItemTransition(next.track.toMediaMetadata(), TransitionReason.REPEAT))
+        }
+        startPlayer()
+        publishNowPlaying()
+        loadMoreIfNeeded()
+        loadJob = scope.launch { loadArtwork(next.track) }
+        crossfadeJob = scope.launch {
+            val fadeMillis = remainingSeconds * 1000 / speed.coerceAtLeast(0.01f)
+            val started = TimeSource.Monotonic.markNow()
+            do {
+                val progress = (started.elapsedNow().inWholeMilliseconds / fadeMillis).coerceIn(0.0, 1.0).toFloat()
+                // Android's curves.
+                val fadeOut = (1f - progress) * (1f - progress)
+                crossfadeGain = 1f - fadeOut
+                player.volume = outputVolume
+                outgoing.volume = outgoingVolume * fadeOut
+                delay(CROSSFADE_STEP_MILLIS)
+            } while (progress < 1f)
+            endCrossfade()
+        }
+    }
+
+    /** Silences the track that was fading out and gives the current one its full level; without a crossfade it does nothing. */
+    private fun endCrossfade() {
+        val outgoing = fadingPlayer ?: return
+        fadingPlayer = null
+        crossfadeJob?.cancel()
+        crossfadeJob = null
+        outgoing.pause()
+        outgoing.replaceCurrentItemWithPlayerItem(null)
+        crossfadeGain = 1f
+        if (fadeJob?.isActive != true) player.volume = outputVolume
     }
 
     /** Puts [asset] into the player and starts it at the pending position; returns once the item has opened. */
     private suspend fun open(asset: AVURLAsset): AVPlayerItem {
         val item = AVPlayerItem.playerItemWithAsset(asset)
         AVAudioSession.sharedInstance().setActive(true, error = null)
+        activeItem = item
         player.replaceCurrentItemWithPlayerItem(item)
         val start = pendingStartSeconds
         if (start > 0) player.seekToTime(seconds(start))
@@ -929,7 +1121,15 @@ object IosPlayer {
         }
     }
 
-    private suspend fun streamAsset(track: PlayerTrack): AVURLAsset {
+    /** The asset of the current track; its client is the one the player reports. */
+    private suspend fun announcedStreamAsset(track: PlayerTrack): AVURLAsset {
+        val (asset, client) = streamAsset(track)
+        streamClient.value = client
+        return asset
+    }
+
+    /** The asset to play [track] from, with the name of the client its stream was resolved with. */
+    private suspend fun streamAsset(track: PlayerTrack): Pair<AVURLAsset, String?> {
         val stream =
             streamResolver.cache[track.id] ?: run {
                 val generation = streamResolver.cache.generation(track.id)
@@ -938,9 +1138,9 @@ object IosPlayer {
                 record(track, playback)
                 streamResolver.remember(track.id, playback, generation)
             }
-        streamClient.value = stream.clientName
         val url = requireNotNull(NSURL.URLWithString(stream.url)) { "Invalid stream URL" }
-        return AVURLAsset.URLAssetWithURL(url, options = mapOf<Any?, Any?>("AVURLAssetHTTPHeaderFieldsKey" to stream.requestHeaders))
+        val asset = AVURLAsset.URLAssetWithURL(url, options = mapOf<Any?, Any?>("AVURLAssetHTTPHeaderFieldsKey" to stream.requestHeaders))
+        return asset to stream.clientName
     }
 
     /** Leaves the song row and the stream's format in the library, as Android does when it resolves a stream. */
