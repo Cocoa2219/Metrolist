@@ -108,6 +108,7 @@ import platform.AVFoundation.addPeriodicTimeObserverForInterval
 import platform.AVFoundation.currentItem
 import platform.AVFoundation.currentTime
 import platform.AVFoundation.duration
+import platform.AVFoundation.forwardPlaybackEndTime
 import platform.AVFoundation.muted
 import platform.AVFoundation.pause
 import platform.AVFoundation.play
@@ -303,7 +304,7 @@ object IosPlayer {
             observed.addPeriodicTimeObserverForInterval(seconds(0.5), dispatch_get_main_queue()) { time ->
                 if (observed !== player) return@addPeriodicTimeObserverForInterval
                 // With nothing loaded the position is the one playback will start from.
-                val duration = player.currentItem?.duration?.let(::secondsOf) ?: return@addPeriodicTimeObserverForInterval
+                val duration = player.currentItem?.let { durationOf(it, state.value.current) } ?: return@addPeriodicTimeObserverForInterval
                 mutate { it.copy(positionSeconds = secondsOf(time), durationSeconds = duration) }
                 publishNowPlaying()
                 // So that an app killed mid-track comes back near where it was.
@@ -765,7 +766,7 @@ object IosPlayer {
                 pendingStartSeconds = 0.0
                 failedInARow = 0
                 // The user may have paused while the item was still opening.
-                mutate { it.copy(isLoading = false, isPlaying = player.rate != 0f, durationSeconds = secondsOf(item.duration)) }
+                mutate { it.copy(isLoading = false, isPlaying = player.rate != 0f, durationSeconds = durationOf(item, track)) }
                 publishNowPlaying()
             } catch (e: CancellationException) {
                 throw e
@@ -907,7 +908,7 @@ object IosPlayer {
                 isLoading = false,
                 isPlaying = true,
                 positionSeconds = 0.0,
-                durationSeconds = secondsOf(next.item.duration),
+                durationSeconds = durationOf(next.item, next.track),
                 error = null,
             )
         }
@@ -1262,6 +1263,18 @@ object IosPlayer {
     }
 
     private fun seconds(value: Double): CValue<CMTime> = CMTimeMakeWithSeconds(value, preferredTimescale = 600)
+
+    /**
+     * The length of [item]. AVPlayer reads YouTube's AAC files as twice their length and plays silence
+     * for the second half, so an item far longer than its track is cut at the track's own length.
+     */
+    private fun durationOf(item: AVPlayerItem, track: PlayerTrack?): Double {
+        val reported = secondsOf(item.duration)
+        val known = track?.durationSeconds ?: 0.0
+        if (known <= 0 || reported < known * 1.5) return reported
+        item.forwardPlaybackEndTime = seconds(known)
+        return known
+    }
 
     /** Unknown durations (still loading, live) come back as NaN. */
     private fun secondsOf(time: CValue<CMTime>): Double = CMTimeGetSeconds(time).takeIf { it.isFinite() } ?: 0.0
