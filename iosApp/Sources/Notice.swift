@@ -140,3 +140,31 @@ struct NoticeBanner: View {
         }
     }
 }
+
+/// While offline, a line under the top bar says so.
+struct OfflineBanner: ViewModifier {
+    @Environment(AppModel.self) private var app: AppModel
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if !app.isOnline {
+                    Label("offline_banner", systemImage: "wifi.slash")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .glassEffect(.regular, in: .capsule)
+                        .padding(.vertical, 4)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .animation(.snappy, value: app.isOnline)
+    }
+}
+
+extension View {
+    func offlineBanner() -> some View {
+        modifier(OfflineBanner())
+    }
+}

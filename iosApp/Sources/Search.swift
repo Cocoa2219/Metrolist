@@ -739,11 +739,12 @@ private func searchByLine(_ item: Item) -> String? {
     if item.kind == ItemKind.artist {
         return nil
     }
-    let names: [String] = item.artists.map { (artist: ArtistRef) -> String in artist.name }
-    if !names.isEmpty {
-        return names.joined(separator: ", ")
+    // An album's subtitle ends with its year; everything else's subtitle is already its artists or channel.
+    if item.kind == ItemKind.album {
+        let names: [String] = item.artists.map { (artist: ArtistRef) -> String in artist.name }
+        return names.isEmpty ? item.artist : names.joined(separator: ", ")
     }
-    let line: String? = item.artist ?? item.subtitle
+    let line: String? = item.subtitle ?? item.artist
     return line?.isEmpty == false ? line : nil
 }
 

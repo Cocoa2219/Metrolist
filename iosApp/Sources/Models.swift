@@ -278,7 +278,8 @@ final class AppModel {
     var playlistToSelect: String?
 
     var showNowPlaying: Bool = false
-    private(set) var isOnline: Bool = ScreenModelKt.isOnline()
+    /// Set by `observeNetwork`, which starts once the shared dependencies are up.
+    private(set) var isOnline: Bool = true
     /// True while the mini player's pager is off its resting place: the bar clips its artwork then,
     /// so no cover flies from or to it.
     var miniPlayerSliding: Bool = false

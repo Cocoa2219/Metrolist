@@ -68,6 +68,16 @@ struct DetailSkeleton: View {
     @Environment(\.morphHeaderID) private var headerID: MorphID?
 
     var body: some View {
+        // Without a tile to grow from, the cover is a placeholder like the rest and waits as long.
+        if headerID == nil {
+            shape.skeleton()
+        } else {
+            shape
+        }
+    }
+
+    @ViewBuilder
+    private var shape: some View {
         let wide: Bool = sizeClass == .regular
         if kind == ItemKind.artist {
             ScrollView {

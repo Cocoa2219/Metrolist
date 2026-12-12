@@ -171,7 +171,7 @@ struct QueueView: View {
         player.removeUpcoming(at: offsets)
         // One undo group per event, undone in reverse: the highest goes in first so it comes back last.
         for (index, track) in removedTracks.reversed() {
-            registerQueueUndo(index: index, track: track)
+            registerQueueUndo(index: index, track: track, upcoming: true)
         }
     }
 
@@ -180,13 +180,17 @@ struct QueueView: View {
         registerQueueUndo(index: index, track: track)
     }
 
-    private func registerQueueUndo(index: Int32, track: PlayerTrack) {
+    /// An upcoming row comes back still upcoming, even when playback has moved past its old place.
+    private func registerQueueUndo(index: Int32, track: PlayerTrack, upcoming: Bool = false) {
+        var restoredAt: Int32 = index
         NoticeCenter.shared.removed(track.title, action: String(localized: "remove_from_queue")) {
-            IosPlayer.shared.insertQueueItem(index: index, track: track)
+            let current: Int32 = IosPlayer.shared.state.value.index
+            restoredAt = upcoming ? max(index, current + 1) : index
+            IosPlayer.shared.insertQueueItem(index: restoredAt, track: track)
         } remove: {
             let queue: [PlayerTrack] = IosPlayer.shared.state.value.queue
-            if index < queue.count, queue[Int(index)].id == track.id {
-                IosPlayer.shared.removeQueueItem(index: index)
+            if restoredAt < queue.count, queue[Int(restoredAt)].id == track.id {
+                IosPlayer.shared.removeQueueItem(index: restoredAt)
             }
         }
     }

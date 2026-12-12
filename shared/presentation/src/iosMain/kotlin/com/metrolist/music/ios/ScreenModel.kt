@@ -8,6 +8,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 
 /**
  * The base of what a SwiftUI screen holds when it needs commands or live data: flows to observe,
@@ -28,7 +30,7 @@ open class ScreenModel {
 fun isOnline(): Boolean = SharedDependencies.networkConnectivity.isCurrentlyConnected()
 
 /** [isOnline] as it changes. */
-fun networkStatus(): Flow<Boolean> = SharedDependencies.networkConnectivity.networkStatus
+fun networkStatus(): Flow<Boolean> = flow { emitAll(SharedDependencies.networkConnectivity.networkStatus) }
 
 /** What a screen says when its load failed: the holders keep the cause to themselves or give raw text. */
 internal fun loadFailureText(): String =

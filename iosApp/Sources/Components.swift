@@ -1293,6 +1293,7 @@ struct RouteView: View {
 
     var body: some View {
         page
+            .offlineBanner()
             .environment(\.morphHeaderID, MorphID(route))
             .morphPage(morphPage)
             .background {
