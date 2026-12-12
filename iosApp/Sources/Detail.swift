@@ -887,7 +887,7 @@ struct DetailMoreMenu: View {
         let downloadTitle: LocalizedStringKey = downloaded ? "remove_download" : "action_download"
         let isArtist: Bool = detail.kind == ItemKind.artist
         return Menu {
-            ItemMenu(item: detail.asItem(), app: app, player: player, showsDownload: false)
+            ItemMenu(item: detail.asItem(), app: app, player: player, showsDownload: false, isOnOwnPage: true)
             Section {
                 if !isArtist {
                     Button {
@@ -968,7 +968,12 @@ struct DetailTrackRow: View {
                 .padding(.trailing, blockMargin)
         }
         .songSwipe(item, onRemove: onRemove)
-        .itemContextMenu(item)
+        .itemContextMenu(item, removal: removal)
+    }
+
+    private var removal: ItemRemoval? {
+        guard let onRemove else { return nil }
+        return ItemRemoval(title: "remove_from_playlist", action: onRemove)
     }
 
     private var isNumbered: Bool { number != nil }
@@ -1086,7 +1091,7 @@ struct DetailTrackRow: View {
 
     private var menu: some View {
         Menu {
-            ItemMenu(item: item, app: app, player: player)
+            ItemMenu(item: item, app: app, player: player, removal: removal)
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: isNumbered ? 13 : 17, weight: .bold))
@@ -1132,11 +1137,6 @@ struct ArtistDetailPage: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 DetailMoreMenu(detail: detail, app: app, player: player, showsAbout: $showsAbout)
-                if let url: URL = ItemActions.shareURL(for: detail.asItem()) {
-                    ShareLink(item: url) {
-                        Image(systemName: "square.and.arrow.up")
-                    }
-                }
             }
         }
         .tint(Color.primary)

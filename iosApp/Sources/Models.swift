@@ -419,6 +419,8 @@ final class PlayerModel {
     private(set) var favouriteIds: Set<String> = []
     /// What the library has liked, saved or subscribed to; `favouriteIds` stands in for it in sample mode.
     private(set) var likedIds: Set<String> = []
+    /// The songs added to the library.
+    private(set) var libraryIds: Set<String> = []
     private(set) var hasTrack: Bool = false
     /// Whether a skip forward / back has a track to go to.
     private(set) var hasNext: Bool = false
@@ -437,6 +439,11 @@ final class PlayerModel {
         Task { [weak self] in
             for await ids in LibraryActionsKt.likedIds() {
                 self?.likedIds = Set<String>(ids)
+            }
+        }
+        Task { [weak self] in
+            for await ids in LibraryActionsKt.librarySongIds() {
+                self?.libraryIds = Set<String>(ids)
             }
         }
     }
@@ -510,6 +517,10 @@ final class PlayerModel {
 
     func isFavourite(_ id: String) -> Bool {
         BrowseKt.isSampleMode() ? favouriteIds.contains(id) : likedIds.contains(id)
+    }
+
+    func isInLibrary(_ id: String) -> Bool {
+        libraryIds.contains(id)
     }
 
     /// Likes a song, saves an album or playlist, subscribes to an artist, or undoes that.
@@ -648,7 +659,14 @@ enum ItemActions {
         }
     }
 
+    /// nil for the built-in playlists and for a library playlist (database id "LP...") with no YouTube id.
     static func shareURL(for item: Item) -> URL? {
+        if item.kind == ItemKind.playlist {
+            if item.id == likedSongsID || item.id == downloadedSongsID { return nil }
+            let listId: String = item.browseId ?? item.id
+            if listId.hasPrefix("LP") { return nil }
+            return URL(string: "https://music.youtube.com/playlist?list=" + listId)
+        }
         if item.kind == ItemKind.song {
             return URL(string: "https://music.youtube.com/watch?v=" + item.id)
         } else if item.kind == ItemKind.artist {

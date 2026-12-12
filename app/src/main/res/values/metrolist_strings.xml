@@ -1154,4 +1154,5 @@
     <string name="listen_together_lobby_footer">Create a room and share its code, or join a friend\'s room with theirs. Everyone in a room hears what the host plays.</string>
     <string name="end_room">End room</string>
     <string name="end_room_confirm_message">The room closes for everyone in it.</string>
+    <string name="unsubscribe">Unsubscribe</string>
 </resources>

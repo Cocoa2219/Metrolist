@@ -646,7 +646,7 @@ struct LibraryListView: View {
 
     private func rows(_ group: [Item], siblings: [Item]) -> some View {
         ForEach(Array(group.enumerated()), id: \.offset) { _, item in
-            LibraryRowButton(item: item, siblings: siblings, artworkSize: rowArtwork)
+            LibraryRowButton(item: item, siblings: siblings, artworkSize: rowArtwork, removal: historyRemoval(item))
                 .listRowInsets(rowInsets)
                 .deleteDisabled(item.id == likedSongsID)
                 .swipeActions(edge: .leading, allowsFullSwipe: true) {
@@ -670,6 +670,15 @@ struct LibraryListView: View {
         }
         .onDelete { (offsets: IndexSet) in
             remove(offsets, from: group)
+        }
+    }
+
+    private func historyRemoval(_ item: Item) -> ItemRemoval? {
+        guard kind == LibraryKind.history else { return nil }
+        return ItemRemoval(title: "remove_from_history") {
+            withAnimation {
+                remove(IndexSet(integer: 0), from: [item])
+            }
         }
     }
 
@@ -956,6 +965,7 @@ struct LibraryRowButton: View {
     let item: Item
     let siblings: [Item]
     let artworkSize: CGFloat
+    var removal: ItemRemoval? = nil
 
     @Environment(AppModel.self) private var app: AppModel
 
@@ -971,7 +981,7 @@ struct LibraryRowButton: View {
                 ItemRow(item: item, artworkSize: artworkSize)
             }
             .buttonStyle(.plain)
-            .itemContextMenu(item)
+            .itemContextMenu(item, removal: removal)
         }
     }
 }

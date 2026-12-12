@@ -9,6 +9,7 @@ struct QueueView: View {
     /// iPad: the pills sit in the header, rows are 56 pt apart and separated by hairlines.
     var wide: Bool = false
 
+    @Environment(AppModel.self) private var app: AppModel
     @Environment(PlayerModel.self) private var player: PlayerModel
     // Snapshots of the queue, refreshed only when it changes; `player.state` itself changes twice a
     // second, which would rebuild the list under a drag.
@@ -98,9 +99,29 @@ struct QueueView: View {
                     .onTapGesture {
                         IosPlayer.shared.jumpTo(index: Int32(entry.index))
                     }
+                    .contextMenu {
+                        historyMenu(entry)
+                    }
                     .modifier(chrome(separator: wide, vertical: rowPadding))
             }
         }
+    }
+
+    /// A played track moves to right after the current one, or leaves the queue.
+    private func historyMenu(_ entry: QueueEntry) -> some View {
+        let index: Int32 = Int32(entry.index)
+        return ItemMenu(
+            item: PlaybackKt.itemOf(track: entry.track),
+            app: app,
+            player: player,
+            showsAddToQueue: false,
+            onPlayNext: {
+                IosPlayer.shared.moveQueueItem(from: index, to: IosPlayer.shared.state.value.index)
+            },
+            removal: ItemRemoval(title: "remove_from_queue") {
+                IosPlayer.shared.removeQueueItem(index: index)
+            }
+        )
     }
 
     @ViewBuilder
@@ -117,6 +138,9 @@ struct QueueView: View {
                 .onTapGesture {
                     player.jump(toUpcoming: entry.index)
                 }
+                .contextMenu {
+                    upcomingMenu(entry)
+                }
                 .modifier(chrome(separator: wide, vertical: rowPadding))
         }
         .onMove { source, destination in
@@ -127,6 +151,25 @@ struct QueueView: View {
             upcoming.remove(atOffsets: offsets)
             player.removeUpcoming(at: offsets)
         }
+    }
+
+    /// Play next moves the row up to right after the current song instead of queueing it again.
+    private func upcomingMenu(_ entry: QueueEntry) -> some View {
+        let offsets: IndexSet = IndexSet(integer: entry.index)
+        return ItemMenu(
+            item: PlaybackKt.itemOf(track: entry.track),
+            app: app,
+            player: player,
+            showsAddToQueue: false,
+            onPlayNext: {
+                upcoming.move(fromOffsets: offsets, toOffset: 0)
+                player.moveUpcoming(fromOffsets: offsets, toOffset: 0)
+            },
+            removal: ItemRemoval(title: "remove_from_queue") {
+                upcoming.remove(atOffsets: offsets)
+                player.removeUpcoming(at: offsets)
+            }
+        )
     }
 
     @ViewBuilder
@@ -140,6 +183,9 @@ struct QueueView: View {
                     .onTapGesture {
                         IosPlayer.shared.playNext(tracks: [entry.track])
                         IosPlayer.shared.next()
+                    }
+                    .contextMenu {
+                        ItemMenu(item: PlaybackKt.itemOf(track: entry.track), app: app, player: player, showsAddToQueue: false)
                     }
                     .modifier(chrome(separator: wide, vertical: rowPadding))
             }

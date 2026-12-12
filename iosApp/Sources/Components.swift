@@ -718,6 +718,12 @@ struct ItemLink<Label: View>: View {
     }
 }
 
+/// A red entry that takes the item out of the list it is shown in, supplied by that list.
+struct ItemRemoval {
+    let title: LocalizedStringKey
+    let action: () -> Void
+}
+
 /// The standard actions for an item, as menu content. Takes the models as arguments because menu
 /// content is built outside the view that declares it.
 struct ItemMenu: View {
@@ -726,52 +732,86 @@ struct ItemMenu: View {
     let player: PlayerModel
     /// Off where the surrounding menu has its own download row.
     var showsDownload: Bool = true
+    /// The menu of the item's own page: no Play / Shuffle, and for an artist no Follow or Shuffle.
+    var isOnOwnPage: Bool = false
+    /// Now Playing's ellipsis: the like, Go to, Play next and Add to queue are elsewhere on the player.
+    var inNowPlaying: Bool = false
+    var showsAddToQueue: Bool = true
+    /// Replaces the default Play next (a queue row moves instead of being queued again).
+    var onPlayNext: (() -> Void)? = nil
+    var removal: ItemRemoval? = nil
 
     var body: some View {
-        ControlGroup {
-            if LibraryActionsKt.canLike(item: item) {
-                favouriteButton
+        if hasTopRow {
+            ControlGroup {
+                topRow
             }
-            if let url: URL = ItemActions.shareURL(for: item) {
-                ShareLink(item: url) {
-                    Label("share", systemImage: "square.and.arrow.up")
+        }
+        if item.kind == ItemKind.song {
+            songSections
+        } else {
+            collectionSections
+        }
+        if let removal {
+            Section {
+                Button(role: .destructive) {
+                    removal.action()
+                } label: {
+                    Label(removal.title, systemImage: "trash")
                 }
             }
         }
+    }
+
+    private var isSong: Bool { item.kind == ItemKind.song }
+
+    private var isArtist: Bool { item.kind == ItemKind.artist }
+
+    private var showsLike: Bool {
+        LibraryActionsKt.canLike(item: item) && !(isArtist && isOnOwnPage) && !(isSong && inNowPlaying)
+    }
+
+    private var showsLibrary: Bool { isSong && !app.sampleMode }
+
+    private var showsPlay: Bool { (item.kind == ItemKind.album || item.kind == ItemKind.playlist) && !isOnOwnPage }
+
+    private var hasTopRow: Bool {
+        showsLike || showsLibrary || ItemActions.shareURL(for: item) != nil
+    }
+
+    @ViewBuilder
+    private var topRow: some View {
+        if showsLike {
+            favouriteButton
+        }
+        if showsLibrary {
+            libraryButton
+        }
+        if let url: URL = ItemActions.shareURL(for: item) {
+            ShareLink(item: url) {
+                Label("share", systemImage: "square.and.arrow.up")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var songSections: some View {
         Section {
-            if item.kind != ItemKind.song {
-                Button {
-                    ItemActions.playAll(of: item, shuffled: false)
-                } label: {
-                    Label("play", systemImage: "play")
-                }
-                Button {
-                    ItemActions.playAll(of: item, shuffled: true)
-                } label: {
-                    Label("shuffle", systemImage: "shuffle")
+            addToPlaylistButton
+        }
+        Section {
+            if !inNowPlaying {
+                playNextButton
+                if showsAddToQueue {
+                    addToQueueButton
                 }
             }
             Button {
-                ItemActions.playNext(item)
+                PlaybackKt.playSong(item: item)
             } label: {
-                Label("play_next", systemImage: "text.line.first.and.arrowtriangle.forward")
+                Label("start_radio", systemImage: "dot.radiowaves.left.and.right")
             }
-            Button {
-                ItemActions.addToQueue(item)
-            } label: {
-                Label("add_to_queue", systemImage: "text.line.last.and.arrowtriangle.forward")
-            }
-            if item.kind != ItemKind.artist {
-                Button {
-                    app.playlistPickerItem = item
-                } label: {
-                    Label("add_to_playlist", systemImage: "text.badge.plus")
-                }
-            }
-            if showsDownload, !app.sampleMode {
-                downloadButton
-            }
-            if item.kind == ItemKind.song, !app.sampleMode, ListenTogetherModel.shared.state?.isGuest == true {
+            if !app.sampleMode, ListenTogetherModel.shared.state?.isGuest == true {
                 Button {
                     ListenTogetherKt.suggestTrack(item: item)
                 } label: {
@@ -779,30 +819,99 @@ struct ItemMenu: View {
                 }
             }
         }
+        if !inNowPlaying {
+            Section {
+                albumButton
+                artistButtons
+            }
+        }
+        if showsDownload, !app.sampleMode {
+            Section {
+                downloadButton
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var collectionSections: some View {
         Section {
-            if let albumId: String = item.albumId {
+            if showsPlay {
                 Button {
-                    app.open(Route.album(albumId))
+                    ItemActions.playAll(of: item, shuffled: false)
                 } label: {
-                    Text("view_album")
-                    if let album: String = item.album {
-                        Text(verbatim: album)
-                    }
-                    Image(systemName: "square.stack")
+                    Label("play", systemImage: "play")
                 }
             }
-            if let artistId: String = item.artistId, item.kind != ItemKind.artist {
+            if showsPlay || (isArtist && !isOnOwnPage) {
                 Button {
-                    app.open(Route.artist(artistId))
+                    ItemActions.playAll(of: item, shuffled: true)
                 } label: {
-                    Text("view_artist")
-                    if let artist: String = item.artist {
-                        Text(verbatim: artist)
-                    }
-                    Image(systemName: "music.microphone")
+                    Label("shuffle", systemImage: "shuffle")
+                }
+            }
+            playNextButton
+            addToQueueButton
+        }
+        if !isArtist {
+            Section {
+                addToPlaylistButton
+                if item.kind == ItemKind.album {
+                    artistButtons
                 }
             }
         }
+        if showsDownload, !app.sampleMode, !isArtist, item.id != downloadedSongsID {
+            Section {
+                downloadButton
+            }
+        }
+    }
+
+    private var playNextButton: some View {
+        Button {
+            if let onPlayNext {
+                onPlayNext()
+            } else {
+                ItemActions.playNext(item)
+            }
+        } label: {
+            Label("play_next", systemImage: "text.line.first.and.arrowtriangle.forward")
+        }
+    }
+
+    private var addToQueueButton: some View {
+        Button {
+            ItemActions.addToQueue(item)
+        } label: {
+            Label("add_to_queue", systemImage: "text.line.last.and.arrowtriangle.forward")
+        }
+    }
+
+    private var addToPlaylistButton: some View {
+        Button {
+            app.playlistPickerItem = item
+        } label: {
+            Label("add_to_playlist", systemImage: "text.badge.plus")
+        }
+    }
+
+    @ViewBuilder
+    private var albumButton: some View {
+        if let albumId: String = item.albumId {
+            Button {
+                app.open(Route.album(albumId))
+            } label: {
+                Text("view_album")
+                if let album: String = item.album {
+                    Text(verbatim: album)
+                }
+                Image(systemName: "square.stack")
+            }
+        }
+    }
+
+    private var artistButtons: some View {
+        ArtistLinks(artists: item.artists, fallbackId: item.artistId, fallbackName: item.artist, app: app)
     }
 
     /// A song shows its state and toggles; an album or a playlist can only be sent to download, as its tracks are not known here.
@@ -826,13 +935,69 @@ struct ItemMenu: View {
         }
     }
 
+    /// Like for a song, Add to library for an album or playlist, Subscribe for an artist.
     private var favouriteButton: some View {
         let liked: Bool = player.isFavourite(item.id)
-        let title: LocalizedStringKey = liked ? "action_remove_like" : "action_like"
+        let title: LocalizedStringKey
+        let symbol: String
+        if isSong {
+            title = liked ? "action_remove_like" : "action_like"
+            symbol = liked ? "star.fill" : "star"
+        } else if isArtist {
+            title = liked ? "unsubscribe" : "subscribe"
+            symbol = liked ? "person.crop.circle.badge.minus" : "person.crop.circle.badge.plus"
+        } else {
+            title = liked ? "remove_from_library" : "add_to_library"
+            symbol = liked ? "rectangle.stack.badge.minus" : "rectangle.stack.badge.plus"
+        }
         return Button {
             player.toggleFavourite(item)
         } label: {
-            Label(title, systemImage: liked ? "star.fill" : "star")
+            Label(title, systemImage: symbol)
+        }
+    }
+
+    private var libraryButton: some View {
+        let added: Bool = player.isInLibrary(item.id)
+        let title: LocalizedStringKey = added ? "remove_from_library" : "add_to_library"
+        return Button {
+            LibraryActionsKt.toggleSongInLibrary(item: item)
+        } label: {
+            Label(title, systemImage: added ? "rectangle.stack.badge.minus" : "rectangle.stack.badge.plus")
+        }
+    }
+}
+
+/// "View artist": one button, or a submenu with an entry per artist when there are several.
+struct ArtistLinks: View {
+    let artists: [ArtistRef]
+    let fallbackId: String?
+    let fallbackName: String?
+    let app: AppModel
+
+    var body: some View {
+        if artists.count > 1 {
+            Menu {
+                ForEach(Array(artists.enumerated()), id: \.offset) { _, artist in
+                    Button {
+                        app.open(Route.artist(artist.id))
+                    } label: {
+                        Label(artist.name, systemImage: "music.microphone")
+                    }
+                }
+            } label: {
+                Label("view_artist", systemImage: "music.microphone")
+            }
+        } else if let id: String = artists.first?.id ?? fallbackId {
+            Button {
+                app.open(Route.artist(id))
+            } label: {
+                Text("view_artist")
+                if let name: String = artists.first?.name ?? fallbackName {
+                    Text(verbatim: name)
+                }
+                Image(systemName: "music.microphone")
+            }
         }
     }
 }
@@ -840,13 +1005,14 @@ struct ItemMenu: View {
 /// The trailing ellipsis that opens the item menu.
 struct ItemMenuButton: View {
     let item: Item
+    var removal: ItemRemoval? = nil
 
     @Environment(AppModel.self) private var app: AppModel
     @Environment(PlayerModel.self) private var player: PlayerModel
 
     var body: some View {
         Menu {
-            ItemMenu(item: item, app: app, player: player)
+            ItemMenu(item: item, app: app, player: player, removal: removal)
         } label: {
             Image(systemName: "ellipsis")
                 .font(.body.weight(.semibold))
@@ -859,21 +1025,22 @@ struct ItemMenuButton: View {
 
 private struct ItemContextMenuModifier: ViewModifier {
     let item: Item
+    let removal: ItemRemoval?
 
     @Environment(AppModel.self) private var app: AppModel
     @Environment(PlayerModel.self) private var player: PlayerModel
 
     func body(content: Content) -> some View {
         content.contextMenu {
-            ItemMenu(item: item, app: app, player: player)
+            ItemMenu(item: item, app: app, player: player, removal: removal)
         }
     }
 }
 
 extension View {
     /// Long-press menu with the standard item actions.
-    func itemContextMenu(_ item: Item) -> some View {
-        modifier(ItemContextMenuModifier(item: item))
+    func itemContextMenu(_ item: Item, removal: ItemRemoval? = nil) -> some View {
+        modifier(ItemContextMenuModifier(item: item, removal: removal))
     }
 }
 

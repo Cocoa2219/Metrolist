@@ -44,7 +44,14 @@ data class Item(
     val isVideo: Boolean = false,
     /** A playlist of the user's own: deleted from its page, never liked or unliked. */
     val isEditable: Boolean = false,
+    /** Every artist of a song or album that has a page; [artistId] is the first of them. */
+    val artists: List<ArtistRef> = emptyList(),
+    /** A library playlist's YouTube id, when it has one; [id] is then the database's. */
+    val browseId: String? = null,
 )
+
+@Serializable
+data class ArtistRef(val id: String, val name: String)
 
 enum class ShelfStyle {
     /** A horizontal row of square (circular for artists) cards. */
@@ -92,7 +99,7 @@ data class Detail(
 
     /** The page as an item, for menus and actions that take one. */
     fun asItem(): Item =
-        Item(id, kind, title, artist ?: subtitle, thumbnail, isExplicit, durationSeconds, artist, artistId, year = year)
+        Item(id, kind, title, artist ?: subtitle, thumbnail, isExplicit, durationSeconds, artist, artistId, year = year, isEditable = isEditable)
 }
 
 enum class LibraryKind { PLAYLISTS, ARTISTS, ALBUMS, SONGS, DOWNLOADED, HISTORY }
@@ -153,6 +160,7 @@ internal fun YTItem.toItem(): Item =
                 albumId = album?.id,
                 metadata = toMediaMetadata(),
                 isVideo = isVideoSong,
+                artists = artists.mapNotNull { artist -> artist.id?.let { ArtistRef(it, artist.name) } },
             )
         is AlbumItem ->
             Item(
@@ -162,6 +170,7 @@ internal fun YTItem.toItem(): Item =
                 artist = artists?.firstOrNull()?.name,
                 artistId = artists?.firstOrNull()?.id,
                 year = year,
+                artists = artists.orEmpty().mapNotNull { artist -> artist.id?.let { ArtistRef(it, artist.name) } },
             )
         is ArtistItem -> Item(id, ItemKind.ARTIST, title, null, thumbnail, explicit)
         is PlaylistItem -> Item(id, ItemKind.PLAYLIST, title, author?.name ?: songCountText, thumbnail, explicit)

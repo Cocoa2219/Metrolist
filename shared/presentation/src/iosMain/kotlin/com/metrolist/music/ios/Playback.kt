@@ -53,4 +53,5 @@ fun itemOf(track: PlayerTrack): Item =
         albumId = track.albumId,
         metadata = track.metadata,
         isVideo = track.isVideo,
+        artists = track.metadata?.artists.orEmpty().mapNotNull { artist -> artist.id?.let { ArtistRef(it, artist.name) } },
     )

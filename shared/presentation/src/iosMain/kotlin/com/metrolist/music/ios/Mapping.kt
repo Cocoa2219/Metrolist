@@ -23,6 +23,7 @@ internal fun Song.toItem(): Item {
         year = song.year,
         metadata = metadata,
         isVideo = song.isVideo,
+        artists = metadata.artists.mapNotNull { artist -> artist.id?.let { ArtistRef(it, artist.name) } },
     )
 }
 
@@ -34,12 +35,13 @@ internal fun Album.toItem(): Item =
         artist = artists.firstOrNull()?.name,
         artistId = artists.firstOrNull()?.id,
         year = album.year,
+        artists = artists.map { ArtistRef(it.id, it.name) },
     )
 
 internal fun Artist.toItem(): Item = Item(id, ItemKind.ARTIST, title, null, thumbnailUrl, false)
 
 internal fun Playlist.toItem(): Item =
-    Item(id, ItemKind.PLAYLIST, title, null, thumbnails.firstOrNull(), false, isEditable = playlist.isEditable)
+    Item(id, ItemKind.PLAYLIST, title, null, thumbnails.firstOrNull(), false, isEditable = playlist.isEditable, browseId = playlist.browseId)
 
 internal fun LocalItem.toItem(): Item =
     when (this) {

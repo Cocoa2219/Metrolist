@@ -911,15 +911,7 @@ struct NowPlayingTitleMenu: View {
                 Image(systemName: "square.stack")
             }
         }
-        if let artistId: String = track.artistId {
-            Button {
-                app.open(Route.artist(artistId))
-            } label: {
-                Text("view_artist")
-                Text(verbatim: track.artist ?? "")
-                Image(systemName: "music.microphone")
-            }
-        }
+        ArtistLinks(artists: PlaybackKt.itemOf(track: track).artists, fallbackId: track.artistId, fallbackName: track.artist, app: app)
     }
 }
 
@@ -952,7 +944,7 @@ struct NowPlayingFavouriteButton: View {
     }
 }
 
-/// The ellipsis: the shared item actions plus the player's own (radio, lyrics, details, sleep timer).
+/// The ellipsis: the shared song actions that the player does not show elsewhere, plus its own (lyrics, details, sleep timer).
 struct NowPlayingMoreMenu: View {
     let track: PlayerTrack
     let showsCircle: Bool
@@ -964,32 +956,14 @@ struct NowPlayingMoreMenu: View {
         let item: Item = PlaybackKt.itemOf(track: track)
         let timerActive: Bool = NowPlayingSession.shared.isSleepTimerActive
         Menu {
-            ItemMenu(item: item, app: app, player: player)
+            ItemMenu(item: item, app: app, player: player, inNowPlaying: true)
             Section {
-                Button {
-                    PlaybackKt.playSong(item: item)
-                } label: {
-                    Label("start_radio", systemImage: "dot.radiowaves.left.and.right")
-                }
                 Button {
                     withAnimation(.spring(duration: 0.45, bounce: 0.15)) {
                         app.nowPlayingPanel = NowPlayingPanel.lyrics
                     }
                 } label: {
                     Label("lyrics", systemImage: "quote.bubble")
-                }
-                if !app.sampleMode {
-                    Button {
-                        withAnimation(.spring(duration: 0.45, bounce: 0.15)) {
-                            app.nowPlayingPanel = NowPlayingPanel.lyrics
-                        }
-                        let trackID: String = track.id
-                        Task {
-                            try? await LyricsKt.refetchLyrics(trackId: trackID)
-                        }
-                    } label: {
-                        Label("refetch", systemImage: "arrow.clockwise")
-                    }
                 }
                 Button {
                     NowPlayingSession.shared.showDetails = true
@@ -1640,6 +1614,20 @@ struct NowPlayingDetailsSheet: View {
                             }
                         } label: {
                             Label("lyrics", systemImage: "quote.bubble")
+                        }
+                        if !app.sampleMode {
+                            Button {
+                                dismiss()
+                                withAnimation(.spring(duration: 0.45, bounce: 0.15)) {
+                                    app.nowPlayingPanel = NowPlayingPanel.lyrics
+                                }
+                                let trackID: String = track.id
+                                Task {
+                                    try? await LyricsKt.refetchLyrics(trackId: trackID)
+                                }
+                            } label: {
+                                Label("refetch", systemImage: "arrow.clockwise")
+                            }
                         }
                     }
                     Section {

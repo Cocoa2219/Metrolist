@@ -81,6 +81,19 @@ fun likedIds(): Flow<List<String>> =
         emit(emptyList())
     }.flowOn(Dispatchers.Default)
 
+/** The songs added to the library, for the song menu's "Add to library". */
+fun librarySongIds(): Flow<List<String>> =
+    flow { emitAll(SharedDependencies.database.librarySongIds()) }
+        .catch {
+            Logger.e(it, "LibraryActions") { "The library songs could not be read" }
+            emit(emptyList())
+        }.flowOn(Dispatchers.Default)
+
+/** Adds a song to the library or takes it out, storing it first if the library has never seen it. */
+fun toggleSongInLibrary(item: Item) {
+    if (!sampleMode && item.kind == ItemKind.SONG) IosPlayerController.toggleLibrary(item.toMediaMetadata())
+}
+
 /** As Android's PlaylistMenu: the user's own playlists and the Liked / Downloaded ones have no like. */
 fun canLike(item: Item): Boolean =
     item.kind != ItemKind.PLAYLIST ||
