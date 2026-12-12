@@ -349,10 +349,25 @@ internal object SampleData {
         while (time < duration - 12) {
             val text = lyricLines[next % lyricLines.size]
             // An empty line is an instrumental break.
-            if (text.isEmpty()) time += 6.0 else lines += LyricLine(time, text)
+            val index = next % lyricLines.size
+            if (text.isEmpty()) {
+                time += 6.0
+            } else {
+                // The second verse is a duet, and two lines have background vocals, to try the Accompanist view on.
+                val background = if (index == 2 || index == 6) listOf(sampleLine(time + 2.2, "(oh, oh)", isEnd = index == 6, sing = 1.8)) else emptyList()
+                lines += sampleLine(time, text, isEnd = index in 5..8 && index % 2 == 0, sing = 3.6).copy(background = background)
+            }
             time += 4.2
             next++
         }
         return lines
+    }
+
+    /** A line sung evenly word by word over [sing] seconds. */
+    private fun sampleLine(start: Double, text: String, isEnd: Boolean, sing: Double): LyricLine {
+        val parts = text.split(" ")
+        val step = sing / parts.size
+        val words = parts.mapIndexed { i, part -> LyricWord(if (i < parts.lastIndex) "$part " else part, start + i * step, start + (i + 1) * step) }
+        return LyricLine(start, text, words, start + sing, isEnd)
     }
 }

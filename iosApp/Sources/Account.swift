@@ -694,6 +694,7 @@ private struct LyricsSettingsPage: View {
         Form {
             providerSection
             appearanceSection
+            accompanistSection
         }
         .navigationTitle("lyrics")
         .navigationBarTitleDisplayMode(.inline)
@@ -738,6 +739,22 @@ private struct LyricsSettingsPage: View {
         }
     }
 
+    private var accompanistSection: some View {
+        Section {
+            SettingsToggle("accompanist_lyrics", detail: "accompanist_lyrics_desc", isOn: settings.binding(BoolSetting.accompanistLyrics))
+            if settings.isOn(BoolSetting.accompanistLyrics) {
+                SettingsLink("accompanist_settings", systemImage: "music.mic") {
+                    AccompanistSettingsPage()
+                }
+            }
+            SettingsToggle(
+                "respect_agent_positioning",
+                detail: "respect_agent_positioning_desc",
+                isOn: settings.binding(BoolSetting.respectAgentPositioning)
+            )
+        }
+    }
+
     private var textSize: Binding<Int> {
         Binding<Int>(
             get: { Int(settings.float(FloatSetting.lyricsTextSize).rounded()) },
@@ -751,6 +768,61 @@ private struct LyricsSettingsPage: View {
             get: { Int((settings.float(FloatSetting.lyricsLineSpacing) * 100).rounded()) },
             set: { (value: Int) in settings.set(FloatSetting.lyricsLineSpacing, to: Float(value) / 100) }
         )
+    }
+}
+
+/// Android's Accompanist settings, with its ranges, steps and labels; sliders write when let go, as there.
+private struct AccompanistSettingsPage: View {
+    private let settings: AppSettings = AppSettings.shared
+
+    var body: some View {
+        Form {
+            Section {
+                DynamicBackgroundSlider(title: "accompanist_font_size", setting: FloatSetting.accompanistFontSize, range: 20...48, step: 1) { (value: Float) in
+                    "\(Int(value.rounded())) pt"
+                }
+                DynamicBackgroundSlider(title: "accompanist_line_height", setting: FloatSetting.accompanistLineHeight, range: 1...2, step: 0.1) { (value: Float) in
+                    String(format: "%.1f×", value)
+                }
+                DynamicBackgroundSlider(title: "accompanist_item_spacing", setting: FloatSetting.accompanistItemSpacing, range: 0...32, step: 2) { (value: Float) in
+                    "\(Int(value.rounded())) pt"
+                }
+            } header: {
+                Text("accompanist_text_and_spacing")
+            }
+            Section {
+                SettingsToggle("accompanist_blur", isOn: settings.binding(BoolSetting.accompanistBlur))
+                DynamicBackgroundSlider(title: "accompanist_blur_strength", setting: FloatSetting.accompanistBlurStrength, range: 0.5...8, step: 0.5) { (value: Float) in
+                    String(format: "%.1f", value)
+                }
+                .disabled(!settings.isOn(BoolSetting.accompanistBlur))
+                SettingsToggle(
+                    "accompanist_additive_blend",
+                    detail: "accompanist_additive_blend_desc",
+                    isOn: settings.binding(BoolSetting.accompanistAdditiveBlend)
+                )
+                DynamicBackgroundSlider(title: "accompanist_sung_line_opacity", setting: FloatSetting.accompanistSungLineOpacity, range: 0...1, step: 0.05) { (value: Float) in
+                    "\(Int((value * 100).rounded()))%"
+                }
+            } header: {
+                Text("accompanist_effects")
+            }
+            Section {
+                DynamicBackgroundSlider(title: "accompanist_focus_position", setting: FloatSetting.accompanistFocusPosition, range: 0.1...0.6, step: 0.05) { (value: Float) in
+                    "\(Int((value * 100).rounded()))%"
+                }
+                DynamicBackgroundSlider(title: "accompanist_scroll_duration", setting: FloatSetting.accompanistScrollDuration, range: 200...1200, step: 50) { (value: Float) in
+                    "\(Int(value.rounded())) ms"
+                }
+                DynamicBackgroundSlider(title: "accompanist_auto_resume", setting: FloatSetting.accompanistAutoResume, range: 0...10, step: 1) { (value: Float) in
+                    Int(value.rounded()) == 0 ? String(localized: "accompanist_auto_resume_off") : "\(Int(value.rounded())) s"
+                }
+            } header: {
+                Text("accompanist_scrolling")
+            }
+        }
+        .navigationTitle("accompanist_settings")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

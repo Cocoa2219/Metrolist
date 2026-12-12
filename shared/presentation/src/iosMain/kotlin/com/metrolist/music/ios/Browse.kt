@@ -114,8 +114,21 @@ data class LibraryOverview(val pinned: List<Item>, val recentlyAdded: List<Item>
 /** A timed word of a [LyricLine]. [text] ends with the space that follows the word, if there is one. */
 data class LyricWord(val text: String, val startSeconds: Double, val endSeconds: Double)
 
-/** [words] is empty when the lyrics are only timed by line; otherwise the words make up the line. */
-data class LyricLine(val startSeconds: Double, val text: String, val words: List<LyricWord> = emptyList())
+/**
+ * [words] is empty when the lyrics are only timed by line; otherwise the words make up the line.
+ * [endSeconds] is when the line is over, by Android's Accompanist rule: its last word's end, else the
+ * next line's start (a blank line too, which is how a break is told), else five seconds on.
+ * [isEnd] is a duet's second voice (agent v2). [background] holds the background vocals sung with a
+ * line with words, as written (Accompanist strips their parentheses when it draws them).
+ */
+data class LyricLine(
+    val startSeconds: Double,
+    val text: String,
+    val words: List<LyricWord> = emptyList(),
+    val endSeconds: Double = startSeconds,
+    val isEnd: Boolean = false,
+    val background: List<LyricLine> = emptyList(),
+)
 
 data class BrowseCategory(val id: String, val title: String, val colorHex: Long)
 

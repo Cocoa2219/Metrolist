@@ -310,6 +310,13 @@ object IosPlayer {
 
     val state: StateFlow<PlayerState> = mutableState.asStateFlow()
 
+    /**
+     * Counts seeks and track changes, bumped before the state that shows them, so that a view can tell
+     * a jump of the position from the position moving on.
+     */
+    var discontinuities: Int = 0
+        private set
+
     init {
         InnerTubeXPlayer.initialize(PlatformContext.INSTANCE, NoTokenProvider)
         AVAudioSession.sharedInstance().setCategory(AVAudioSessionCategoryPlayback, error = null)
@@ -635,6 +642,7 @@ object IosPlayer {
     fun seek(seconds: Double) {
         endCrossfade()
         if (player.currentItem == null) pendingStartSeconds = seconds else player.seekToTime(seconds(seconds))
+        discontinuities++
         mutate { it.copy(positionSeconds = seconds) }
         mutableEvents.tryEmit(PlayerEvent.Seek((seconds * 1000).toLong()))
     }
@@ -787,6 +795,7 @@ object IosPlayer {
 
     private fun load(index: Int, reason: TransitionReason = TransitionReason.SEEK, startSeconds: Double = 0.0) {
         val track = state.value.queue.getOrNull(index) ?: return
+        discontinuities++
         unload()
         // Kept until the item is in the player, so that a seek made while it loads moves the start.
         pendingStartSeconds = startSeconds
@@ -970,6 +979,7 @@ object IosPlayer {
         artwork = null
         streamClient.value = next.streamClient
         failedInARow = 0
+        discontinuities++
         mutate(TransitionReason.AUTO) {
             it.copy(
                 index = target,

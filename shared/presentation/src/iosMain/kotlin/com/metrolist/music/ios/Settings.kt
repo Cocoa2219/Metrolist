@@ -4,6 +4,25 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import co.touchlab.kermit.Logger
 import com.metrolist.lastfm.LastFM
+import com.metrolist.music.constants.AccompanistAdditiveBlendKey
+import com.metrolist.music.constants.AccompanistAutoResumeDefault
+import com.metrolist.music.constants.AccompanistAutoResumeKey
+import com.metrolist.music.constants.AccompanistBlurKey
+import com.metrolist.music.constants.AccompanistBlurStrengthDefault
+import com.metrolist.music.constants.AccompanistBlurStrengthKey
+import com.metrolist.music.constants.AccompanistFocusPositionDefault
+import com.metrolist.music.constants.AccompanistFocusPositionKey
+import com.metrolist.music.constants.AccompanistFontSizeDefault
+import com.metrolist.music.constants.AccompanistFontSizeKey
+import com.metrolist.music.constants.AccompanistItemSpacingDefault
+import com.metrolist.music.constants.AccompanistItemSpacingKey
+import com.metrolist.music.constants.AccompanistLineHeightDefault
+import com.metrolist.music.constants.AccompanistLineHeightKey
+import com.metrolist.music.constants.AccompanistLyricsKey
+import com.metrolist.music.constants.AccompanistScrollDurationDefault
+import com.metrolist.music.constants.AccompanistScrollDurationKey
+import com.metrolist.music.constants.AccompanistSungLineOpacityDefault
+import com.metrolist.music.constants.AccompanistSungLineOpacityKey
 import com.metrolist.music.constants.AddToPlaylistPosition
 import com.metrolist.music.constants.AddToPlaylistPositionKey
 import com.metrolist.music.constants.AudioNormalizationKey
@@ -71,6 +90,7 @@ import com.metrolist.music.constants.QuickPicks
 import com.metrolist.music.constants.QuickPicksKey
 import com.metrolist.music.constants.RandomizeHomeOrderKey
 import com.metrolist.music.constants.RememberShuffleAndRepeatKey
+import com.metrolist.music.constants.RespectAgentPositioningKey
 import com.metrolist.music.constants.SYSTEM_DEFAULT
 import com.metrolist.music.constants.ScrobbleDelayPercentKey
 import com.metrolist.music.constants.ScrobbleDelaySecondsKey
@@ -138,6 +158,11 @@ enum class BoolSetting(internal val key: Preferences.Key<Boolean>, internal val 
     LYRICS_CLICK(LyricsClickKey, true),
     LYRICS_SCROLL(LyricsScrollKey, true),
     LYRICS_GLOW(LyricsGlowEffectKey, false),
+    /** On by default on iOS only: the iOS lyrics view is the Accompanist port (item 69); Android keeps its own default. */
+    ACCOMPANIST_LYRICS(AccompanistLyricsKey, true),
+    ACCOMPANIST_BLUR(AccompanistBlurKey, true),
+    ACCOMPANIST_ADDITIVE_BLEND(AccompanistAdditiveBlendKey, true),
+    RESPECT_AGENT_POSITIONING(RespectAgentPositioningKey, true),
     PAUSE_LISTEN_HISTORY(PauseListenHistoryKey, false),
     PAUSE_SEARCH_HISTORY(PauseSearchHistoryKey, false),
     ENABLE_SONG_CACHE(EnableSongCacheKey, true),
@@ -216,6 +241,28 @@ enum class FloatSetting(internal val key: Preferences.Key<Float>, internal val d
 
     /** Kawase blur passes on the cover texture, 0 to 16. */
     DYNAMIC_BACKGROUND_BLUR(DynamicBackgroundBlurKey, DynamicBackgroundBlurDefault),
+
+    /** In points, as Android's sp. */
+    ACCOMPANIST_FONT_SIZE(AccompanistFontSizeKey, AccompanistFontSizeDefault),
+
+    /** A multiple of the font size. */
+    ACCOMPANIST_LINE_HEIGHT(AccompanistLineHeightKey, AccompanistLineHeightDefault),
+
+    /** In points, as Android's dp. */
+    ACCOMPANIST_ITEM_SPACING(AccompanistItemSpacingKey, AccompanistItemSpacingDefault),
+
+    /** Android pixels of blur per line away from the focused one. */
+    ACCOMPANIST_BLUR_STRENGTH(AccompanistBlurStrengthKey, AccompanistBlurStrengthDefault),
+    ACCOMPANIST_SUNG_LINE_OPACITY(AccompanistSungLineOpacityKey, AccompanistSungLineOpacityDefault),
+
+    /** Where the focused line's top rests, as a share of the view's height. */
+    ACCOMPANIST_FOCUS_POSITION(AccompanistFocusPositionKey, AccompanistFocusPositionDefault),
+
+    /** In milliseconds. */
+    ACCOMPANIST_SCROLL_DURATION(AccompanistScrollDurationKey, AccompanistScrollDurationDefault),
+
+    /** In seconds; 0 waits for the resync button. */
+    ACCOMPANIST_AUTO_RESUME(AccompanistAutoResumeKey, AccompanistAutoResumeDefault),
 }
 
 /** The stored settings at one moment. */

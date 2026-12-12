@@ -71,17 +71,47 @@ suspend fun refetchLyrics(trackId: String) {
 private fun LyricsEntity.toState(): LyricsState {
     val entries = parseLyricsEntries(lyrics)
     val isSynced = entries.firstOrNull() === LyricsEntry.HEAD_LYRICS_ENTRY
-    val lines =
-        entries.filter { it.text.isNotBlank() }.map { entry ->
-            if (isSynced) LyricLine(entry.time / 1000.0, entry.text, entry.timedWords()) else LyricLine(-1.0, entry.text)
-        }
+    val lines = if (isSynced) entries.toSyncedLines() else entries.filter { it.text.isNotBlank() }.map { LyricLine(-1.0, it.text) }
     return LyricsState(isLoading = false, lines = lines, isSynced = isSynced, provider = provider)
 }
 
+/**
+ * Android's AccompanistLyrics.toSyncedLyrics: the ends are found before blank lines are dropped, and
+ * background vocals with words go under the last line with words, unless a line without words came
+ * between; without such a line they are ordinary lines.
+ */
+internal fun List<LyricsEntry>.toSyncedLines(): List<LyricLine> {
+    val lines = mutableListOf<LyricLine>()
+    var lastMain = -1
+    forEachIndexed { index, entry ->
+        if (entry.text.isBlank()) return@forEachIndexed
+        val start = entry.time
+        val end =
+            (entry.words?.lastOrNull()?.let { (it.endTime * 1000).toLong() }
+                ?: subList(index + 1, size).firstOrNull { !it.isBackground }?.time
+                ?: (start + LAST_LINE_MS)).coerceAtLeast(start)
+        val words = entry.timedWords()
+        val line = LyricLine(start / 1000.0, entry.text, words, end / 1000.0, entry.agent == "v2")
+        val main = lines.getOrNull(lastMain)
+        if (entry.isBackground && words.isNotEmpty() && main != null) {
+            lines[lastMain] = main.copy(background = main.background + line.copy(isEnd = main.isEnd))
+        } else if (words.isNotEmpty()) {
+            lines += line
+            lastMain = lines.lastIndex
+        } else {
+            lines += line
+            if (!entry.isBackground) lastMain = -1
+        }
+    }
+    return lines
+}
+
+private const val LAST_LINE_MS = 5000L
+
 private fun LyricsEntry.timedWords(): List<LyricWord> {
     val words = words.orEmpty()
-    return words.mapIndexed { index, word ->
-        val text = if (word.hasTrailingSpace && index < words.lastIndex) "${word.text} " else word.text
-        LyricWord(text, word.startTime, word.endTime)
+    return words.map { word ->
+        val text = if (word.hasTrailingSpace) "${word.text} " else word.text
+        LyricWord(text, word.startTime, word.endTime.coerceAtLeast(word.startTime))
     }
 }

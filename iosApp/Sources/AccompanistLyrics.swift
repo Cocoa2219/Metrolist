@@ -1,0 +1,1450 @@
+import Shared
+import SwiftUI
+import UIKit
+
+// A port of Android's Accompanist lyrics renderer (accompanist-lyrics-ui with Metrolist's settings):
+// the followed line's top rests at the focus position, lines away from it blur and dim, words fill
+// with a soft edge and rise as they are sung, long words swell and glow, breaks show breathing dots,
+// duets sit on two sides and background vocals open under or over their line.
+
+/// Android's Accompanist settings.
+struct AccompanistStyle: Equatable {
+    let fontSize: CGFloat
+    let lineHeight: CGFloat
+    let spacing: CGFloat
+    let blur: Bool
+    /// Android pixels per line of distance.
+    let blurStrength: CGFloat
+    let additive: Bool
+    let sungOpacity: Double
+    let focus: CGFloat
+    let scrollSeconds: Double
+    /// 0 waits for the resync button.
+    let resumeSeconds: Double
+    let agents: Bool
+
+    @MainActor
+    static var current: AccompanistStyle {
+        let settings: AppSettings = AppSettings.shared
+        return AccompanistStyle(
+            fontSize: CGFloat(settings.float(FloatSetting.accompanistFontSize)),
+            lineHeight: CGFloat(settings.float(FloatSetting.accompanistLineHeight)),
+            spacing: CGFloat(settings.float(FloatSetting.accompanistItemSpacing)),
+            blur: settings.isOn(BoolSetting.accompanistBlur),
+            blurStrength: CGFloat(settings.float(FloatSetting.accompanistBlurStrength)),
+            additive: settings.isOn(BoolSetting.accompanistAdditiveBlend),
+            sungOpacity: Double(settings.float(FloatSetting.accompanistSungLineOpacity)),
+            focus: CGFloat(settings.float(FloatSetting.accompanistFocusPosition)),
+            scrollSeconds: Double(settings.float(FloatSetting.accompanistScrollDuration).rounded()) / 1000,
+            resumeSeconds: Double(settings.float(FloatSetting.accompanistAutoResume).rounded()),
+            agents: settings.isOn(BoolSetting.respectAgentPositioning)
+        )
+    }
+}
+
+// MARK: - Prepared lines
+
+/// A piece of a line drawn on its own: a timed word or syllable, or in a line without word times a
+/// word or a CJK character. Times are in ms, positions in points from the row's left edge.
+struct AccompanistUnit {
+    let text: String
+    let start: Double
+    let end: Double
+    /// When the unit's source word or syllable starts: the unit rises from then.
+    let rise: Double
+    let x: CGFloat
+    let width: CGFloat
+    /// The peak extra scale of a long word's swell, 0 for none.
+    let swell: CGFloat
+    let glow: Bool
+    let effectStart: Double
+    let effectDuration: Double
+    /// CJK words glow on one clock for the whole word.
+    let glowStart: Double?
+    /// The centre of the unit's word, which it swells about, from the unit's own left edge.
+    let pivot: CGFloat
+}
+
+struct AccompanistRow {
+    let units: [AccompanistUnit]
+    /// The row as one text, for when none of its units moves on its own.
+    let text: String
+    let x: CGFloat
+    let width: CGFloat
+    let start: Double
+    let sweepEnd: Double
+}
+
+struct AccompanistText {
+    let rows: [AccompanistRow]
+    let fontSize: CGFloat
+    let rowHeight: CGFloat
+    /// The width of the fill's soft edge: an "M" of the line's font.
+    let fade: CGFloat
+    /// False for a line without word times: never dimmed, filled or lifted.
+    let animated: Bool
+    let rtl: Bool
+    let width: CGFloat
+}
+
+/// Background vocals, shown while they or their line are sung.
+struct AccompanistVocal {
+    let text: AccompanistText
+    let visibleFrom: Double
+    let visibleUntil: Double
+    /// Opens upwards when it starts before its line.
+    let fromBottom: Bool
+    let rightAligned: Bool
+}
+
+/// One entry of the list: a line with its background vocals. `start` and `end` cover the vocals too.
+struct AccompanistItem: Identifiable {
+    let id: Int
+    let lineStart: Double
+    let start: Double
+    let end: Double
+    let rightAligned: Bool
+    let text: AccompanistText
+    let before: [AccompanistVocal]
+    let after: [AccompanistVocal]
+}
+
+enum AccompanistLayout {
+    private static let vocalSize: CGFloat = 22
+
+    static func items(lines: [LyricLine], width: CGFloat, fontSize: CGFloat, lineHeight: CGFloat, agents: Bool) -> [AccompanistItem] {
+        let sides: [Bool] = lines.map { (line: LyricLine) -> Bool in side(of: line, agents: agents) }
+        // A song sung from both sides wraps every line at 80 %, which leaves the duet its stagger.
+        let layoutWidth: CGFloat = sides.contains(true) && sides.contains(false) ? width * 0.8 : width
+        return lines.indices.map { (index: Int) -> AccompanistItem in
+            let line: LyricLine = lines[index]
+            let right: Bool = sides[index]
+            let start: Double = line.startSeconds * 1000
+            let end: Double = line.endSeconds * 1000
+            let main: AccompanistText = text(of: line, words: line.words, size: fontSize, rowHeight: fontSize * lineHeight, right: right, width: width, layoutWidth: layoutWidth, background: false)
+            let wordStart: Double = (line.words.map { (word: LyricWord) -> Double in word.startSeconds }.min() ?? line.startSeconds) * 1000
+            var before: [AccompanistVocal] = []
+            var after: [AccompanistVocal] = []
+            for vocal in line.background.sorted(by: { (a: LyricLine, b: LyricLine) -> Bool in a.startSeconds < b.startSeconds }) {
+                let vocalRight: Bool = (agents && vocal.isEnd) != isRTL(vocal.text)
+                let font: UIFont = UIFont.systemFont(ofSize: vocalSize, weight: .bold)
+                let prepared: AccompanistText = text(of: vocal, words: withoutParentheses(vocal.words), size: vocalSize, rowHeight: font.lineHeight, right: vocalRight, width: width, layoutWidth: layoutWidth, background: true)
+                let vocalStart: Double = (vocal.words.map { (word: LyricWord) -> Double in word.startSeconds }.min() ?? vocal.startSeconds) * 1000
+                let entry: AccompanistVocal = AccompanistVocal(
+                    text: prepared,
+                    visibleFrom: min(vocal.startSeconds * 1000, start),
+                    visibleUntil: max(vocal.endSeconds * 1000, end),
+                    fromBottom: vocal.startSeconds * 1000 < start,
+                    rightAligned: vocalRight
+                )
+                if vocalStart < wordStart {
+                    before.append(entry)
+                } else {
+                    after.append(entry)
+                }
+            }
+            let starts: [Double] = [start] + line.background.map { (vocal: LyricLine) -> Double in vocal.startSeconds * 1000 }
+            let ends: [Double] = [end] + line.background.map { (vocal: LyricLine) -> Double in vocal.endSeconds * 1000 }
+            return AccompanistItem(
+                id: index,
+                lineStart: start,
+                start: starts.min() ?? start,
+                end: ends.max() ?? end,
+                rightAligned: right,
+                text: main,
+                before: before,
+                after: after
+            )
+        }
+    }
+
+    /// True for the right side. Duets only move lines with word times; right-to-left text flips the side.
+    private static func side(of line: LyricLine, agents: Bool) -> Bool {
+        let rtl: Bool = isRTL(line.text)
+        return line.words.isEmpty ? rtl : (agents && line.isEnd) != rtl
+    }
+
+    /// Android's stripParentheses for background vocals: one "(" off the first word, and the last word
+    /// trimmed at its end and one ")" off it.
+    static func withoutParentheses(_ words: [LyricWord]) -> [LyricWord] {
+        words.indices.map { (index: Int) -> LyricWord in
+            let word: LyricWord = words[index]
+            var text: String = word.text
+            if index == 0, text.hasPrefix("(") {
+                text.removeFirst()
+            }
+            if index == words.count - 1 {
+                while let last = text.last, last.isWhitespace {
+                    text.removeLast()
+                }
+                if text.hasSuffix(")") {
+                    text.removeLast()
+                }
+            }
+            return LyricWord(text: text, startSeconds: word.startSeconds, endSeconds: word.endSeconds)
+        }
+    }
+
+    private struct Piece {
+        let text: String
+        let start: Double
+        let end: Double
+    }
+
+    private static func text(of line: LyricLine, words: [LyricWord], size: CGFloat, rowHeight: CGFloat, right: Bool, width: CGFloat, layoutWidth: CGFloat, background: Bool) -> AccompanistText {
+        let font: UIFont = UIFont.systemFont(ofSize: size, weight: .bold)
+        let animated: Bool = !words.isEmpty
+        let lineStart: Double = line.startSeconds * 1000
+        let pieces: [Piece] = animated
+            ? words.map { (word: LyricWord) -> Piece in Piece(text: word.text, start: word.startSeconds * 1000, end: word.endSeconds * 1000) }
+            : tokens(of: line.text).map { (token: String) -> Piece in Piece(text: token, start: lineStart, end: line.endSeconds * 1000) }
+        let rtl: Bool = isRTL(line.text)
+        // Words, as runs of pieces between the places a row may break.
+        var groups: [[Int]] = []
+        for index in pieces.indices {
+            if groups.isEmpty || breaks(after: pieces[index - 1].text, before: pieces[index].text) {
+                groups.append([index])
+            } else {
+                groups[groups.count - 1].append(index)
+            }
+        }
+        let advances: [CGFloat] = pieces.map { (piece: Piece) -> CGFloat in measure(piece.text, font) }
+        let inks: [CGFloat] = pieces.map { (piece: Piece) -> CGFloat in measure(trimmed(piece.text), font) }
+        let groupAdvances: [CGFloat] = groups.map { (group: [Int]) -> CGFloat in group.reduce(0) { $0 + advances[$1] } }
+        let groupInks: [CGFloat] = groups.indices.map { (g: Int) -> CGFloat in
+            let last: Int = groups[g][groups[g].count - 1]
+            return groupAdvances[g] - advances[last] + inks[last]
+        }
+        let rows: [Range<Int>] = balancedRows(advances: groupAdvances, inks: groupInks, maxWidth: layoutWidth)
+        let prepared: [AccompanistRow] = rows.map { (range: Range<Int>) -> AccompanistRow in
+            let rowWidth: CGFloat = range.isEmpty ? 0 : groupAdvances[range].reduce(0, +) - groupAdvances[range.upperBound - 1] + groupInks[range.upperBound - 1]
+            var units: [AccompanistUnit] = []
+            var cursor: CGFloat = 0
+            for g in range {
+                let group: [Int] = groups[g]
+                let first: Piece = pieces[group[0]]
+                let groupStart: Double = first.start
+                let groupEnd: Double = group.map { pieces[$0].end }.max() ?? first.end
+                let duration: Double = groupEnd - groupStart
+                let groupText: String = trimmed(group.map { pieces[$0].text }.joined())
+                let count: Int = groupText.count
+                let cjk: Bool = groupText.contains(where: isCJK)
+                let latin: Bool = !cjk && groupText.unicodeScalars.allSatisfy { (scalar: Unicode.Scalar) -> Bool in
+                    !scalar.properties.isAlphabetic || scalar.value < 0x250 || (0x1E00...0x1EFF).contains(scalar.value)
+                }
+                let effects: Bool = animated && !background && duration >= 1000
+                let swells: Bool = effects && latin && count > 1 && duration / Double(count) > 200
+                let glows: Bool = swells || (effects && cjk)
+                let effectDuration: Double = glows ? max(1, 0.8 * duration) : 700
+                let intensity: Double = min(1, max(0, (duration - 200 * Double(count)) / 1000))
+                let groupX: CGFloat = cursor
+                let groupWidth: CGFloat = groupInks[g]
+                let groupLeft: CGFloat = rtl ? rowWidth - groupX - groupWidth : groupX
+                // Latin words are drawn letter by letter, each letter sung in an even share of its syllable's time.
+                let perLetter: Bool = animated && latin && !rtl
+                var parts: [(text: String, start: Double, end: Double, rise: Double, x: CGFloat, width: CGFloat)] = []
+                for index in group {
+                    let piece: Piece = pieces[index]
+                    let end: Double = max(piece.end, piece.start)
+                    if perLetter {
+                        let letters: [Character] = Array(piece.text)
+                        let share: Double = end - piece.start
+                        for (k, letter) in letters.enumerated() where !letter.isWhitespace {
+                            // From prefix widths, so that kerning stays as the whole word has it.
+                            let before: CGFloat = measure(String(letters[..<k]), font)
+                            let through: CGFloat = measure(String(letters[...k]), font)
+                            parts.append((
+                                text: String(letter),
+                                start: piece.start + (share * Double(k) / Double(letters.count)).rounded(.down),
+                                end: piece.start + (share * Double(k + 1) / Double(letters.count)).rounded(.down),
+                                rise: piece.start,
+                                x: cursor + before,
+                                width: through - before
+                            ))
+                        }
+                    } else {
+                        let x: CGFloat = rtl ? rowWidth - cursor - inks[index] : cursor
+                        parts.append((text: trimmed(piece.text), start: piece.start, end: end, rise: piece.start, x: x, width: inks[index]))
+                    }
+                    cursor += advances[index]
+                }
+                // Long words swell unit after unit over their first fifth, a ripple through the word.
+                let staggered: Bool = swells && parts.count > 1
+                for (k, part) in parts.enumerated() {
+                    units.append(
+                        AccompanistUnit(
+                            text: part.text,
+                            start: part.start,
+                            end: part.end,
+                            rise: part.rise,
+                            x: part.x,
+                            width: part.width,
+                            swell: swells ? CGFloat(0.1 * intensity) : 0,
+                            glow: glows,
+                            effectStart: staggered ? groupStart + (duration - effectDuration) * Double(k) / Double(parts.count - 1) : part.rise,
+                            effectDuration: effectDuration,
+                            glowStart: cjk ? groupStart : nil,
+                            pivot: groupLeft + groupWidth / 2 - part.x
+                        )
+                    )
+                }
+            }
+            return AccompanistRow(
+                units: units,
+                text: trimmed(range.flatMap { (g: Int) -> [Int] in groups[g] }.map { (index: Int) -> String in pieces[index].text }.joined()),
+                x: right ? width - rowWidth : 0,
+                width: rowWidth,
+                start: units.map { (unit: AccompanistUnit) -> Double in unit.start }.min() ?? lineStart,
+                sweepEnd: units.map { (unit: AccompanistUnit) -> Double in unit.end }.max() ?? lineStart
+            )
+        }
+        return AccompanistText(rows: prepared, fontSize: size, rowHeight: rowHeight, fade: measure("M", font), animated: animated, rtl: rtl, width: width)
+    }
+
+    /// Breaks that keep the rows' widths even, as Android does: the least sum of the squared room left
+    /// on each row, the last one included. A word too wide for a row gets a row of its own.
+    static func balancedRows(advances: [CGFloat], inks: [CGFloat], maxWidth: CGFloat) -> [Range<Int>] {
+        let count: Int = advances.count
+        guard count > 0 else { return [] }
+        var best: [Double] = Array(repeating: Double.infinity, count: count + 1)
+        var from: [Int] = Array(repeating: 0, count: count + 1)
+        best[0] = 0
+        for end in 1...count {
+            var width: CGFloat = inks[end - 1]
+            var start: Int = end - 1
+            while start >= 0 {
+                if width > maxWidth && end - start > 1 {
+                    break
+                }
+                let room: Double = Double(maxWidth - width)
+                let cost: Double = best[start] + (width > maxWidth ? 1e9 : room * room)
+                if cost < best[end] {
+                    best[end] = cost
+                    from[end] = start
+                }
+                start -= 1
+                if start >= 0 {
+                    width += advances[start]
+                }
+            }
+        }
+        var rows: [Range<Int>] = []
+        var end: Int = count
+        while end > 0 {
+            rows.insert(from[end]..<end, at: 0)
+            end = from[end]
+        }
+        return rows
+    }
+
+    /// The fill's centre along a row at `time`: it runs through each unit while it is sung and rests
+    /// at the far edge of the last one between them.
+    static func sweepCentre(of row: AccompanistRow, at time: Double, fade: CGFloat, rtl: Bool) -> CGFloat {
+        let units: [AccompanistUnit] = row.units
+        guard !units.isEmpty else { return 0 }
+        let index: Int = units.lastIndex { (unit: AccompanistUnit) -> Bool in unit.start <= time } ?? 0
+        let unit: AccompanistUnit = units[index]
+        let progress: Double = unit.end <= unit.start
+            ? (time >= unit.start ? 1 : 0)
+            : min(1, max(0, (time - unit.start) / (unit.end - unit.start)))
+        let direction: CGFloat = rtl ? -1 : 1
+        let from: CGFloat = (rtl ? unit.x + unit.width : unit.x) - (index == 0 ? direction * fade / 2 : 0)
+        let to: CGFloat = (rtl ? unit.x : unit.x + unit.width) + (index == units.count - 1 ? direction * fade / 2 : 0)
+        return from + (to - from) * CGFloat(progress)
+    }
+
+    /// Words with the spaces after them; CJK characters each on their own.
+    private static func tokens(of text: String) -> [String] {
+        var tokens: [String] = []
+        var current: String = ""
+        for character in text {
+            if !character.isWhitespace, let last = current.last, last.isWhitespace || isCJK(last) || isCJK(character) {
+                tokens.append(current)
+                current = ""
+            }
+            current.append(character)
+        }
+        if !current.isEmpty {
+            tokens.append(current)
+        }
+        return tokens
+    }
+
+    private static func breaks(after previous: String, before next: String) -> Bool {
+        guard let last = previous.last, let first = next.first else { return true }
+        return last.isWhitespace || isCJK(last) || isCJK(first)
+    }
+
+    /// Han, kana and CJK punctuation, which may break anywhere. Hangul keeps its words whole.
+    private static func isCJK(_ character: Character) -> Bool {
+        character.unicodeScalars.contains { (scalar: Unicode.Scalar) -> Bool in
+            (0x3000...0x30FF).contains(scalar.value) || (0x3400...0x4DBF).contains(scalar.value)
+                || (0x4E00...0x9FFF).contains(scalar.value) || (0xF900...0xFAFF).contains(scalar.value)
+        }
+    }
+
+    /// By the first letter: Hebrew, Arabic and the scripts around them run right to left.
+    static func isRTL(_ text: String) -> Bool {
+        guard let letter = text.unicodeScalars.first(where: { (scalar: Unicode.Scalar) -> Bool in scalar.properties.isAlphabetic }) else {
+            return false
+        }
+        return (0x0590...0x08FF).contains(letter.value) || (0xFB1D...0xFDFF).contains(letter.value) || (0xFE70...0xFEFF).contains(letter.value)
+    }
+
+    private static func trimmed(_ text: String) -> String {
+        text.trimmingCharacters(in: CharacterSet.whitespaces)
+    }
+
+    private static func measure(_ text: String, _ font: UIFont) -> CGFloat {
+        (text as NSString).size(withAttributes: [NSAttributedString.Key.font: font]).width
+    }
+}
+
+// MARK: - Focus
+
+/// A break of more than five seconds, before the first line or between two, shown as breathing dots
+/// at the top of the line that follows it.
+struct AccompanistBreak: Equatable {
+    let item: Int
+    let start: Double
+    let end: Double
+}
+
+/// The lines being sung at a moment, and the one the list follows: the first of them, or in a break
+/// the next line, or after the last line the last one.
+struct AccompanistFocus: Equatable {
+    var focused: [Int] = []
+    var target: Int = 0
+    var dots: AccompanistBreak?
+
+    private static let breakMs: Double = 5000
+
+    init() {}
+
+    init(items: [AccompanistItem], time: Double) {
+        focused = items.filter { (item: AccompanistItem) -> Bool in item.end > item.start && item.start <= time && time < item.end }
+            .map { (item: AccompanistItem) -> Int in item.id }
+        let next: AccompanistItem? = items.first(where: { (item: AccompanistItem) -> Bool in item.start > time })
+        target = focused.first ?? next?.id ?? max(0, items.count - 1)
+        guard let first = items.first else { return }
+        if first.start > AccompanistFocus.breakMs, time >= 0, time < first.start {
+            dots = AccompanistBreak(item: 0, start: 0, end: first.start)
+            return
+        }
+        for index in items.indices.dropFirst() {
+            let start: Double = items[index - 1].end
+            let end: Double = items[index].start
+            if end - start > AccompanistFocus.breakMs, start <= time, time < end {
+                dots = AccompanistBreak(item: index, start: start, end: end)
+                return
+            }
+        }
+    }
+
+    /// The next time after `time` at which the focus can change.
+    static func nextBoundary(of items: [AccompanistItem], after time: Double) -> Double {
+        var next: Double = Double.infinity
+        for item in items {
+            if item.start > time {
+                next = min(next, item.start)
+            }
+            if item.end > time {
+                next = min(next, item.end)
+            }
+        }
+        return next
+    }
+}
+
+/// The playback position in ms between the player's reports, which come twice a second. Small steps
+/// back are held, as on Android, unless the player says it jumped (a seek or a track change).
+/// Not observable on purpose: lines read it once a frame.
+@MainActor
+final class AccompanistClock {
+    private var position: Double = 0
+    private var reported: Date = Date.distantPast
+    private var running: Bool = false
+    private var shown: Int64 = 0
+    private var jump: Bool = true
+    private var last: Double = 0
+    private var lastDate: Date = Date.distantPast
+
+    func report(seconds: Double, running: Bool, jump: Bool) {
+        // Before the check below: a seek to where the player already was is still followed.
+        if jump {
+            self.jump = true
+        }
+        guard seconds * 1000 != position || running != self.running else { return }
+        position = seconds * 1000
+        self.running = running
+        reported = Date.now
+    }
+
+    /// Runs on for at most a second past the last report, so a stalled player does not sing ahead.
+    func ms(at date: Date) -> Double {
+        // ponytail: plays at normal speed; IosPlayer keeps its rate internal (only Listen Together changes it).
+        let elapsed: Double = running ? min(1, max(0, date.timeIntervalSince(reported))) : 0
+        let candidate: Int64 = Int64((position + elapsed * 1000).rounded())
+        shown = AccompanistKt.heldPosition(previous: shown, candidate: candidate, jump: jump)
+        jump = false
+        return Double(shown)
+    }
+
+    /// The position now, and whether it got there unlike playback would: Android takes a step back of
+    /// over 1 ms or ahead of over 600 ms as a seek.
+    func step() -> (time: Double, seek: Bool) {
+        let now: Date = Date.now
+        let time: Double = ms(at: now)
+        let expected: Double = last + (running ? now.timeIntervalSince(lastDate) * 1000 : 0)
+        let seek: Bool = time < last - 1 || time - expected > 600
+        last = time
+        lastDate = now
+        return (time, seek)
+    }
+}
+
+// MARK: - Scrolling
+
+/// Compose's FastOutSlowInEasing, cubic-bezier(0.4, 0, 0.2, 1).
+private enum AccompanistEasing {
+    static func value(_ x: Double) -> Double {
+        bezier(parameter(x), 0, 1)
+    }
+
+    /// dy/dx at `x`.
+    static func slope(_ x: Double) -> Double {
+        let s: Double = parameter(x)
+        return derivative(s, 0, 1) / max(1e-9, derivative(s, 0.4, 0.2))
+    }
+
+    private static func parameter(_ x: Double) -> Double {
+        // x(s) only grows, so halving finds s to well under a millionth.
+        var low: Double = 0
+        var high: Double = 1
+        for _ in 0..<24 {
+            let mid: Double = (low + high) / 2
+            if bezier(mid, 0.4, 0.2) < x {
+                low = mid
+            } else {
+                high = mid
+            }
+        }
+        return (low + high) / 2
+    }
+
+    private static func bezier(_ s: Double, _ p1: Double, _ p2: Double) -> Double {
+        3 * (1 - s) * (1 - s) * s * p1 + 3 * (1 - s) * s * s * p2 + s * s * s
+    }
+
+    private static func derivative(_ s: Double, _ p1: Double, _ p2: Double) -> Double {
+        3 * (1 - s) * (1 - s) * p1 + 6 * (1 - s) * s * (p2 - p1) + 3 * s * s * (1 - p2)
+    }
+}
+
+/// Android's follow tween: always `duration` long. A tween that replaces a running one starts at its
+/// velocity, through a correction that is gone by the end (LyricsFollowRetargetSpec).
+private struct AccompanistLeader {
+    let from: Double
+    let to: Double
+    let start: CFTimeInterval
+    let duration: Double
+    let carry: Double
+
+    init(from: Double, to: Double, start: CFTimeInterval, duration: Double, velocity: Double) {
+        self.from = from
+        self.to = to
+        self.start = start
+        self.duration = max(0.001, duration)
+        carry = velocity - (to - from) * AccompanistEasing.slope(0) / self.duration
+    }
+
+    func done(at time: CFTimeInterval) -> Bool {
+        time - start >= duration
+    }
+
+    func value(at time: CFTimeInterval) -> Double {
+        let u: Double = progress(at: time)
+        return from + (to - from) * AccompanistEasing.value(u) + carry * duration * u * (1 - u) * (1 - u)
+    }
+
+    /// In points a second.
+    func velocity(at time: CFTimeInterval) -> Double {
+        let u: Double = progress(at: time)
+        return (to - from) * AccompanistEasing.slope(u) / duration + carry * (1 - u) * (1 - 3 * u)
+    }
+
+    private func progress(at time: CFTimeInterval) -> Double {
+        min(1, max(0, (time - start) / duration))
+    }
+}
+
+/// Calls back once a display frame.
+@MainActor
+private final class AccompanistFrames: NSObject {
+    private let tick: @MainActor (CFTimeInterval) -> Void
+
+    init(_ tick: @escaping @MainActor (CFTimeInterval) -> Void) {
+        self.tick = tick
+    }
+
+    @objc func step(_ link: CADisplayLink) {
+        tick(link.timestamp)
+    }
+}
+
+/// Android's follow scroll (LyricsLazyListState) and the springs the lines after the followed ones
+/// trail on (LyricsScrollChainState), run by one display link while either moves. Positions are the
+/// scroll offset, at which the top of the line at that height rests at the focus position.
+@MainActor
+@Observable
+final class AccompanistScroller {
+    /// How far each line is drawn below its place.
+    private(set) var offsets: [CGFloat] = []
+
+    /// Sets the scroll view's offset.
+    @ObservationIgnored var scroll: (CGFloat) -> Void = { (_: CGFloat) in }
+    /// The scroll view's offset as it reports it, where a follow starts from after the user scrolled.
+    @ObservationIgnored var live: CGFloat = 0
+    /// Waits to follow again after the user scrolled.
+    @ObservationIgnored var resume: Task<Void, Never>?
+
+    @ObservationIgnored private var heights: [CGFloat] = []
+    @ObservationIgnored private var spacing: CGFloat = 0
+    @ObservationIgnored private var viewport: CGFloat = 0
+    @ObservationIgnored private var anchor: CGFloat = 0
+    @ObservationIgnored private var duration: Double = 0.65
+    @ObservationIgnored private var target: Int?
+    @ObservationIgnored private var destination: Double?
+    @ObservationIgnored private var leader: AccompanistLeader?
+    @ObservationIgnored private var value: Double = 0
+    /// Until the next follow, a change of layout moves the list at once rather than by a tween.
+    @ObservationIgnored private var snapping: Bool = true
+    /// After the user scrolled, the next tween starts from where they left the list.
+    @ObservationIgnored private var fromLive: Bool = true
+    @ObservationIgnored private var base: Double = 0
+    @ObservationIgnored private var positions: [Double] = []
+    @ObservationIgnored private var velocities: [Double] = []
+    @ObservationIgnored private var focusEnd: Int = 0
+    @ObservationIgnored private var trailing: Bool = false
+    @ObservationIgnored private var link: CADisplayLink?
+    @ObservationIgnored private var lastFrame: CFTimeInterval = 0
+
+    private static let threshold: Double = 0.5
+    private static let keepAlive: CGFloat = 100
+
+    func offset(of index: Int) -> CGFloat {
+        index < offsets.count ? offsets[index] : 0
+    }
+
+    /// Rows only report heights that change, so the ones that stay keep theirs.
+    func reset(count: Int) {
+        heights = Array(heights.prefix(count)) + Array(repeating: 0, count: max(0, count - heights.count))
+        leader = nil
+        target = nil
+        destination = nil
+        resetTrail()
+    }
+
+    func configure(viewport: CGFloat, anchor: CGFloat, spacing: CGFloat, duration: Double) {
+        self.viewport = viewport
+        self.anchor = anchor
+        self.spacing = spacing
+        self.duration = duration
+    }
+
+    func setHeight(_ height: CGFloat, of index: Int) {
+        guard index < heights.count, heights[index] != height else { return }
+        heights[index] = height
+        layoutChanged()
+    }
+
+    /// Puts line `index` at the focus position at once; -1 for none.
+    func jump(index: Int, end: Int) {
+        leader = nil
+        focusEnd = max(0, end)
+        snapping = true
+        guard index >= 0, index < heights.count else {
+            target = nil
+            destination = nil
+            return
+        }
+        target = index
+        snap(to: destination(of: index))
+    }
+
+    /// Follows line `index`, -1 to stop following, with the lines through `end` moving as one.
+    func follow(index: Int, end: Int) {
+        snapping = false
+        let now: CFTimeInterval = CACurrentMediaTime()
+        let velocity: Double = leader?.velocity(at: now) ?? 0
+        if end >= 0, end != focusEnd {
+            focusAt(end, velocity: velocity)
+        }
+        guard index >= 0, index < heights.count else {
+            cancel()
+            return
+        }
+        if heights.prefix(index + 1).contains(0) {
+            // Not laid out yet: placed as soon as it is, rather than tweened from the top.
+            jump(index: index, end: end)
+            return
+        }
+        target = index
+        let next: Double = destination(of: index)
+        if destination.map({ (old: Double) -> Bool in abs(next - old) >= AccompanistScroller.threshold }) ?? true {
+            start(to: next, velocity: velocity, now: now)
+        }
+        destination = next
+    }
+
+    /// The user took the list: the follow stops where it is; trailing lines settle.
+    func cancel() {
+        leader = nil
+        target = nil
+        destination = nil
+        fromLive = true
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+        lastFrame = 0
+    }
+
+    /// Off screen: nothing is left moving or displaced for when the list comes back.
+    func pause() {
+        stop()
+        leader = nil
+        resetTrail()
+    }
+
+    /// The lines within a quarter of the view's height of it once the list rests on `index`: only
+    /// these are blurred, as on Android.
+    func near(_ index: Int) -> Range<Int> {
+        guard index < heights.count, viewport > 0 else { return 0..<heights.count }
+        let rest: CGFloat = CGFloat(destination(of: index))
+        let low: CGFloat = rest - anchor - viewport / 4
+        let high: CGFloat = rest - anchor + viewport * 5 / 4
+        var top: CGFloat = 0
+        var first: Int = heights.count
+        var last: Int = -1
+        for row in heights.indices {
+            let bottom: CGFloat = top + heights[row]
+            if bottom >= low && top <= high {
+                first = min(first, row)
+                last = row
+            }
+            top = bottom + spacing
+        }
+        return first <= last ? first..<(last + 1) : 0..<0
+    }
+
+    private func destination(of index: Int) -> Double {
+        var top: CGFloat = 0
+        for row in 0..<index {
+            top += heights[row] + spacing
+        }
+        return min(Double(top), maxPosition)
+    }
+
+    /// The content is the anchor's room, the lines, and the view's height and 100 pt below them.
+    private var maxPosition: Double {
+        let lines: CGFloat = heights.reduce(0, +) + spacing * CGFloat(max(0, heights.count - 1))
+        return Double(max(0, anchor + lines + AccompanistScroller.keepAlive))
+    }
+
+    private func layoutChanged() {
+        guard let target, let old = destination else { return }
+        let next: Double = destination(of: target)
+        guard abs(next - old) >= AccompanistScroller.threshold else { return }
+        destination = next
+        if snapping {
+            snap(to: next)
+        } else {
+            let now: CFTimeInterval = CACurrentMediaTime()
+            start(to: next, velocity: leader?.velocity(at: now) ?? 0, now: now)
+        }
+    }
+
+    private func snap(to position: Double) {
+        destination = position
+        value = position
+        base = position
+        fromLive = false
+        resetTrail()
+        scroll(CGFloat(position))
+    }
+
+    private func start(to position: Double, velocity: Double, now: CFTimeInterval) {
+        if leader == nil && fromLive {
+            fromLive = false
+            let from: Double = Double(live)
+            let shift: Double = from - base
+            base = from
+            positions = positions.map { (p: Double) -> Double in p + shift }
+            value = from
+        }
+        leader = AccompanistLeader(from: value, to: position, start: now, duration: duration, velocity: velocity)
+        run()
+    }
+
+    // MARK: Trailing lines
+
+    private func resetTrail() {
+        positions = Array(repeating: base, count: heights.count)
+        velocities = Array(repeating: 0, count: heights.count)
+        trailing = false
+        if offsets.contains(where: { (offset: CGFloat) -> Bool in offset != 0 }) || offsets.count != heights.count {
+            offsets = Array(repeating: 0, count: heights.count)
+        }
+    }
+
+    /// A line that stops moving with the scroll keeps its speed, and one that starts loses it.
+    private func focusAt(_ end: Int, velocity: Double) {
+        for row in velocities.indices {
+            let was: Bool = row <= focusEnd
+            let now: Bool = row <= end
+            if was && !now {
+                velocities[row] += velocity
+            } else if !was && now {
+                velocities[row] -= velocity
+            }
+        }
+        focusEnd = end
+    }
+
+    /// The followed lines and those above them move with the scroll; the others stay and trail.
+    private func scrolled(by delta: Double) {
+        guard delta != 0 else { return }
+        base += delta
+        let limit: Double = Double(viewport)
+        for row in positions.indices {
+            if row <= focusEnd {
+                positions[row] += delta
+            }
+            positions[row] = base - min(limit, max(-limit, base - positions[row]))
+        }
+        trailing = true
+    }
+
+    /// Each line springs towards 65 % of the offset of the line above it, more softly the further it
+    /// is below the followed ones; in steps of at most 1/240 s.
+    private func advance(_ frame: Double) {
+        let dt: Double = min(frame, 0.05)
+        let steps: Int = max(1, Int((dt * 240).rounded(.up)))
+        let h: Double = dt / Double(steps)
+        let limit: Double = Double(viewport)
+        for _ in 0..<steps {
+            for row in stride(from: positions.count - 1, through: 0, by: -1) {
+                let distance: Double = Double(max(0, row - focusEnd))
+                let response: Double = min(1, max(0.35, 1 - 0.25 * distance))
+                let stiffness: Double = 100 * response
+                let damping: Double = 12 * pow(response, 0.3)
+                let neighbour: Double = row > focusEnd && row > 0 ? positions[row - 1] - base : 0
+                let goal: Double = base + 0.65 * neighbour
+                let acceleration: Double = -stiffness * (positions[row] - goal) - damping * velocities[row]
+                velocities[row] += acceleration * h
+                positions[row] += velocities[row] * h
+                if abs(positions[row] - base) > limit {
+                    positions[row] = base + (positions[row] > base ? limit : -limit)
+                    velocities[row] = 0
+                }
+            }
+        }
+        let resting: Bool = positions.indices.allSatisfy { (row: Int) -> Bool in
+            abs(positions[row] - base) <= 0.08 && abs(velocities[row]) <= 0.08
+        }
+        if resting {
+            resetTrail()
+        }
+    }
+
+    // MARK: Frames
+
+    private func run() {
+        guard link == nil else { return }
+        let frames: AccompanistFrames = AccompanistFrames { [weak self] (time: CFTimeInterval) in
+            self?.frame(at: time)
+        }
+        let link: CADisplayLink = CADisplayLink(target: frames, selector: #selector(AccompanistFrames.step(_:)))
+        link.add(to: RunLoop.main, forMode: RunLoop.Mode.common)
+        self.link = link
+    }
+
+    private func frame(at time: CFTimeInterval) {
+        let dt: Double = lastFrame == 0 ? 1.0 / 60 : time - lastFrame
+        lastFrame = time
+        if let leader {
+            let next: Double = min(maxPosition, max(0, leader.value(at: time)))
+            scrolled(by: next - value)
+            value = next
+            scroll(CGFloat(next))
+            if leader.done(at: time) {
+                self.leader = nil
+                // The line moved while the list went to it: one more tween, from rest.
+                if let target {
+                    let rest: Double = destination(of: target)
+                    destination = rest
+                    if abs(rest - value) >= AccompanistScroller.threshold {
+                        self.leader = AccompanistLeader(from: value, to: rest, start: time, duration: duration, velocity: 0)
+                    }
+                }
+            }
+        }
+        if trailing {
+            advance(dt)
+            let next: [CGFloat] = positions.map { (p: Double) -> CGFloat in CGFloat(base - p) }
+            if next != offsets {
+                offsets = next
+            }
+        }
+        if leader == nil && !trailing {
+            stop()
+        }
+    }
+}
+
+// MARK: - List
+
+private struct AccompanistTap {
+    let start: Double
+    let date: Date
+}
+
+/// What the lines are laid out from; the other settings do not move them.
+private struct AccompanistLayoutKey: Equatable {
+    let lines: [LyricLine]
+    let width: CGFloat
+    let fontSize: CGFloat
+    let lineHeight: CGFloat
+    let agents: Bool
+}
+
+private struct AccompanistPlacement: Equatable {
+    let revision: Int
+    let height: CGFloat
+    let focus: CGFloat
+    let spacing: CGFloat
+    let duration: Double
+}
+
+/// The line to follow (-1 for none), the last line that moves with it, and seeks, which ask again.
+private struct AccompanistRequest: Equatable {
+    let index: Int
+    let end: Int
+    let seek: Int
+}
+
+private struct AccompanistWatch: Equatable {
+    let revision: Int
+    let playing: Bool
+}
+
+/// Synced lyrics drawn as Android's Accompanist renderer draws them.
+struct AccompanistLyricsLines: View {
+    let lines: [LyricLine]
+
+    @Environment(PlayerModel.self) private var player: PlayerModel
+    @State private var clock: AccompanistClock = AccompanistClock()
+    @State private var scroller: AccompanistScroller = AccompanistScroller()
+    @State private var position: ScrollPosition = ScrollPosition(edge: .top)
+    @State private var items: [AccompanistItem] = []
+    @State private var revision: Int = 0
+    @State private var size: CGSize = CGSize.zero
+    @State private var focus: AccompanistFocus = AccompanistFocus()
+    /// True after the user scrolls: the list stops following until it resumes or a line is tapped.
+    @State private var manual: Bool = false
+    /// A tapped line, followed until playback reaches it or for 1.5 s.
+    @State private var clickTarget: Int?
+    @State private var tapped: AccompanistTap?
+    @State private var seekRevision: Int = 0
+
+    private static let clickTimeout: TimeInterval = 1.5
+
+    private var request: AccompanistRequest {
+        let end: Int = clickTarget ?? focus.focused.last ?? focus.target
+        return AccompanistRequest(index: manual ? -1 : (clickTarget ?? focus.target), end: end, seek: seekRevision)
+    }
+
+    var body: some View {
+        let style: AccompanistStyle = AccompanistStyle.current
+        let background: String = AppSettings.shared.text(TextSetting.playerBackgroundStyle)
+        let additive: Bool = style.additive && background != "DEFAULT"
+        let anchorY: CGFloat = size.height * style.focus
+        let near: Range<Int> = scroller.near(clickTarget ?? focus.target)
+        ScrollView {
+            VStack(alignment: .leading, spacing: style.spacing) {
+                ForEach(items) { (item: AccompanistItem) in
+                    itemView(item, style: style, near: near.contains(item.id))
+                        .equatable()
+                        .onGeometryChange(for: CGFloat.self) { (geometry: GeometryProxy) -> CGFloat in
+                            geometry.size.height
+                        } action: { (height: CGFloat) in
+                            scroller.setHeight(height, of: item.id)
+                        }
+                        .modifier(AccompanistTrail(scroller: scroller, index: item.id))
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, anchorY)
+            .padding(.bottom, size.height + 100)
+        }
+        .scrollPosition($position)
+        .scrollIndicators(.hidden)
+        .onScrollGeometryChange(for: CGFloat.self) { (geometry: ScrollGeometry) -> CGFloat in
+            geometry.contentOffset.y + geometry.contentInsets.top
+        } action: { (_: CGFloat, offset: CGFloat) in
+            scroller.live = offset
+        }
+        .onScrollPhaseChange { (_: ScrollPhase, phase: ScrollPhase) in
+            if phase == ScrollPhase.interacting {
+                scroller.cancel()
+                manual = true
+                clickTarget = nil
+            }
+            // Android's auto-resume: once the finger is up and the fling over, after the set delay.
+            scroller.resume?.cancel()
+            let seconds: Double = AccompanistStyle.current.resumeSeconds
+            if manual, phase == ScrollPhase.idle, seconds > 0 {
+                scroller.resume = Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(seconds))
+                    if !Task.isCancelled {
+                        manual = false
+                    }
+                }
+            }
+        }
+        .onChange(of: request) { (_: AccompanistRequest, next: AccompanistRequest) in
+            scroller.follow(index: next.index, end: next.end)
+        }
+        .onChange(of: AccompanistPlacement(revision: revision, height: size.height, focus: style.focus, spacing: style.spacing, duration: style.scrollSeconds)) {
+            scroller.configure(viewport: size.height, anchor: anchorY, spacing: style.spacing, duration: style.scrollSeconds)
+            scroller.jump(index: request.index, end: request.end)
+        }
+        .onGeometryChange(for: CGSize.self) { (geometry: GeometryProxy) -> CGSize in
+            geometry.size
+        } action: { (next: CGSize) in
+            size = next
+        }
+        .mask {
+            // Fades in down to just above the focused line, and out over the lower half.
+            if size.height > 0 {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [Color.clear, Color.black], startPoint: .top, endPoint: .bottom)
+                        .frame(height: max(0, anchorY - 16))
+                    Color.black
+                }
+            }
+        }
+        .mask {
+            LinearGradient(
+                stops: [
+                    Gradient.Stop(color: Color.black, location: 0.5),
+                    Gradient.Stop(color: Color.clear, location: 1)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        .compositingGroup()
+        .blendMode(additive ? BlendMode.plusLighter : BlendMode.normal)
+        .overlay(alignment: .bottomTrailing) {
+            if manual {
+                Button {
+                    manual = false
+                } label: {
+                    Label("resync", systemImage: "arrow.down.to.line")
+                        .labelStyle(.iconOnly)
+                        .padding(4)
+                }
+                .buttonStyle(.glass)
+                .padding(16)
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: manual)
+        .onAppear {
+            scroller.scroll = { (y: CGFloat) in
+                position.scrollTo(y: y)
+            }
+        }
+        .onDisappear {
+            scroller.pause()
+        }
+        .onChange(of: AccompanistLayoutKey(lines: lines, width: size.width - 32, fontSize: style.fontSize, lineHeight: style.lineHeight, agents: style.agents), initial: true) { (_: AccompanistLayoutKey, key: AccompanistLayoutKey) in
+            guard key.width > 0 else { return }
+            items = AccompanistLayout.items(lines: key.lines, width: key.width, fontSize: key.fontSize, lineHeight: key.lineHeight, agents: key.agents)
+            scroller.reset(count: items.count)
+            focus = AccompanistFocus(items: items, time: clock.ms(at: Date.now))
+            revision += 1
+        }
+        .task {
+            var discontinuities: Int32 = IosPlayer.shared.discontinuities
+            var track: String? = nil
+            for await state in IosPlayer.shared.state {
+                // Bumped before the state that carries the seek or the new track.
+                let marker: Int32 = IosPlayer.shared.discontinuities
+                let id: String? = state.current?.id
+                clock.report(seconds: state.positionSeconds, running: state.isPlaying && !state.isLoading, jump: marker != discontinuities || id != track)
+                discontinuities = marker
+                track = id
+                tick()
+            }
+        }
+        .task(id: AccompanistWatch(revision: revision, playing: player.isPlaying)) {
+            // While paused the focus only moves when the player reports, which ticks above.
+            tick()
+            while player.isPlaying && !Task.isCancelled {
+                let time: Double = clock.ms(at: Date.now)
+                let boundary: Double = AccompanistFocus.nextBoundary(of: items, after: time)
+                try? await Task.sleep(for: .seconds(min(0.25, max(0.004, (boundary - time) / 1000))))
+                tick()
+            }
+        }
+        .task(id: clickTarget) {
+            guard clickTarget != nil else { return }
+            try? await Task.sleep(for: .seconds(AccompanistLyricsLines.clickTimeout))
+            if !Task.isCancelled {
+                clickTarget = nil
+            }
+        }
+    }
+
+    private func itemView(_ item: AccompanistItem, style: AccompanistStyle, near: Bool) -> AccompanistItemView {
+        let first: Int = focus.focused.first ?? focus.target
+        let last: Int = focus.focused.last ?? focus.target
+        let focused: Bool = focus.focused.contains(item.id)
+        let dots: AccompanistBreak? = focus.dots?.item == item.id ? focus.dots : nil
+        return AccompanistItemView(
+            item: item,
+            layout: revision,
+            focused: focused,
+            sung: item.id < first,
+            distance: max(0, first - item.id, item.id - last),
+            dots: dots,
+            near: near,
+            running: (focused || dots != nil) && player.isPlaying,
+            manual: manual,
+            revision: focused ? seekRevision : 0,
+            style: style,
+            clock: clock
+        ) {
+            tap(item)
+        }
+    }
+
+    /// Moves the focus and notices seeks; runs on each player report and at the focus's boundaries.
+    private func tick() {
+        let step: (time: Double, seek: Bool) = clock.step()
+        if step.seek {
+            seeked(to: step.time)
+        }
+        let next: AccompanistFocus = AccompanistFocus(items: items, time: step.time)
+        if next != focus {
+            focus = next
+        }
+        if let clicked = clickTarget, focus.target == clicked {
+            clickTarget = nil
+        }
+    }
+
+    /// The seek a tapped line asked for is already being followed.
+    private func seeked(to time: Double) {
+        if let tapped, Date.now.timeIntervalSince(tapped.date) < AccompanistLyricsLines.clickTimeout, abs(time - tapped.start) <= 600 {
+            return
+        }
+        seekRevision += 1
+    }
+
+    private func tap(_ item: AccompanistItem) {
+        manual = false
+        clickTarget = item.id
+        tapped = AccompanistTap(start: item.lineStart, date: Date.now)
+        guard AppSettings.shared.isOn(BoolSetting.lyricsClick) else { return }
+        player.seek(to: item.lineStart / 1000)
+    }
+}
+
+/// Draws a line where its spring has it while the lines trail; only this reads the springs each frame.
+private struct AccompanistTrail: ViewModifier {
+    let scroller: AccompanistScroller
+    let index: Int
+
+    func body(content: Content) -> some View {
+        content.offset(y: scroller.offset(of: index))
+    }
+}
+
+// MARK: - Line
+
+private struct AccompanistItemView: View, Equatable {
+    let item: AccompanistItem
+    /// The layout `item` comes from.
+    let layout: Int
+    let focused: Bool
+    let sung: Bool
+    let distance: Int
+    let dots: AccompanistBreak?
+    /// Within a quarter of the view's height of the screen: only these lines blur.
+    let near: Bool
+    let running: Bool
+    let manual: Bool
+    /// Redraws a paused line after a seek.
+    let revision: Int
+    let style: AccompanistStyle
+    let clock: AccompanistClock
+    let onTap: () -> Void
+
+    @Environment(\.displayScale) private var displayScale: CGFloat
+
+    private static let maxBlur: CGFloat = 12
+    private static let reveal: Animation = Animation.interpolatingSpring(mass: 1, stiffness: 180, damping: 26.83)
+
+    nonisolated static func == (lhs: AccompanistItemView, rhs: AccompanistItemView) -> Bool {
+        lhs.layout == rhs.layout && lhs.item.id == rhs.item.id && lhs.focused == rhs.focused && lhs.sung == rhs.sung
+            && lhs.distance == rhs.distance && lhs.dots == rhs.dots && lhs.near == rhs.near && lhs.running == rhs.running
+            && lhs.manual == rhs.manual && lhs.revision == rhs.revision && lhs.style == rhs.style
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let dots {
+                AccompanistDots(
+                    start: dots.start,
+                    end: dots.end,
+                    rightAligned: item.rightAligned,
+                    height: style.fontSize * style.lineHeight,
+                    spacing: style.spacing,
+                    running: running,
+                    clock: clock
+                )
+            }
+            Button(action: onTap) {
+                // A line without word times has nothing that moves between focus changes.
+                TimelineView(.animation(paused: !(focused && running && item.text.animated))) { context in
+                    line(at: clock.ms(at: context.date))
+                }
+            }
+            .buttonStyle(AccompanistPress())
+            .animation(Animation.interpolatingSpring(mass: 1, stiffness: 1500, damping: 77.46)) { content in
+                content.opacity(focused ? 1 : (sung ? style.sungOpacity : 0.4))
+            }
+            .animation(focused ? Animation.timingCurve(0, 0, 0.2, 1, duration: 0.6) : Animation.timingCurve(0.42, 0, 0.58, 1, duration: 0.3)) { content in
+                content.scaleEffect(focused ? 1 : 0.98, anchor: item.rightAligned ? UnitPoint.bottomTrailing : UnitPoint.bottomLeading)
+            }
+            .animation(Animation.timingCurve(0.4, 0, 0.2, 1, duration: manual ? 0.1 : 0.3)) { content in
+                content.blur(radius: manual || !near ? 0 : blurRadius)
+            }
+        }
+    }
+
+    /// Android's radius is in pixels and drawn in steps of two.
+    private var blurRadius: CGFloat {
+        let pixels: CGFloat = style.blur ? min(CGFloat(distance) * style.blurStrength, AccompanistItemView.maxBlur) : 0
+        let stepped: CGFloat = pixels < 0.5 ? 0 : max(1, (pixels / 2).rounded()) * 2
+        return stepped / displayScale
+    }
+
+    private func line(at live: Double) -> some View {
+        // A line that is not sung is either over or still to come, as a whole.
+        let time: Double = focused ? live : (live >= item.end ? Double.infinity : -Double.infinity)
+        let shown: [Bool] = (item.before + item.after).map { (vocal: AccompanistVocal) -> Bool in
+            vocal.visibleFrom <= time && time < vocal.visibleUntil
+        }
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(item.before.indices, id: \.self) { (index: Int) in
+                vocal(item.before[index], time: time)
+            }
+            AccompanistTextView(text: item.text, time: time, scale: displayScale)
+            ForEach(item.after.indices, id: \.self) { (index: Int) in
+                vocal(item.after[index], time: time)
+            }
+        }
+        .animation(AccompanistItemView.reveal, value: shown)
+    }
+
+    @ViewBuilder
+    private func vocal(_ vocal: AccompanistVocal, time: Double) -> some View {
+        if vocal.visibleFrom <= time && time < vocal.visibleUntil {
+            let anchor: UnitPoint = UnitPoint(x: vocal.rightAligned ? 1 : 0, y: vocal.fromBottom ? 1 : 0)
+            AccompanistTextView(text: vocal.text, time: time, scale: displayScale)
+                .padding(.vertical, 8)
+                .opacity(0.6)
+                .transition(.modifier(active: AccompanistReveal(progress: 0, anchor: anchor), identity: AccompanistReveal(progress: 1, anchor: anchor)))
+        }
+    }
+}
+
+/// How background vocals open: from 80 % size, fading in over the first 65 % and sharpening from an
+/// 8 pt blur, all on the one spring's progress.
+private struct AccompanistReveal: ViewModifier, Animatable {
+    var progress: CGFloat
+    let anchor: UnitPoint
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(0.8 + 0.2 * progress, anchor: anchor)
+            .opacity(min(1, max(0, progress / 0.65)))
+            .blur(radius: 8 * max(0, 1 - progress))
+    }
+}
+
+/// A rounded highlight while a line is pressed, reaching 8 pt above and below it.
+private struct AccompanistPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .contentShape(Rectangle().inset(by: -8))
+            .background {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.white.opacity(configuration.isPressed ? 0.12 : 0))
+                    .padding(.vertical, -8)
+            }
+    }
+}
+
+/// The rows of a line, word-synced ones filling as they are sung.
+private struct AccompanistTextView: View {
+    let text: AccompanistText
+    /// Playback time in ms: infinite for a line that is over, minus infinite for one still to come.
+    let time: Double
+    let scale: CGFloat
+
+    /// Room around a row for its rising, swelling and glowing words, which its fill mask must not cut.
+    private static let margin: CGFloat = 24
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(text.rows.indices, id: \.self) { (index: Int) in
+                row(text.rows[index])
+                    .padding(.leading, text.rows[index].x)
+            }
+        }
+        .frame(width: text.width, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func row(_ row: AccompanistRow) -> some View {
+        if time.isFinite {
+            liveRow(row)
+        } else {
+            // Over or still to come: every word is at rest, so the row is one text, 4 px low and dim until sung.
+            let waiting: Bool = text.animated && time < 0
+            Text(verbatim: row.text)
+                .font(.system(size: text.fontSize, weight: .bold))
+                .foregroundStyle(Color.white)
+                .fixedSize()
+                .frame(width: row.width, height: text.rowHeight, alignment: .leading)
+                .offset(y: waiting ? 4 / scale : 0)
+                .opacity(waiting ? 0.2 : 1)
+        }
+    }
+
+    @ViewBuilder
+    private func liveRow(_ row: AccompanistRow) -> some View {
+        let words = ZStack(alignment: .topLeading) {
+            ForEach(row.units.indices, id: \.self) { (index: Int) in
+                unit(row.units[index])
+            }
+        }
+        .frame(width: row.width, height: text.rowHeight, alignment: .topLeading)
+        if !text.animated || time >= row.sweepEnd {
+            words
+        } else if time < row.start {
+            words.opacity(0.2)
+        } else {
+            words
+                .padding(AccompanistTextView.margin)
+                .mask {
+                    sweep(row)
+                }
+                .padding(-AccompanistTextView.margin)
+        }
+    }
+
+    /// Lit up to the fill's centre, unlit (0.2) past it, with a soft edge one "M" wide.
+    private func sweep(_ row: AccompanistRow) -> LinearGradient {
+        let centre: CGFloat = AccompanistLayout.sweepCentre(of: row, at: time, fade: text.fade, rtl: text.rtl)
+        let total: CGFloat = max(1, row.width + 2 * AccompanistTextView.margin)
+        let from: CGFloat = (centre - text.fade / 2 + AccompanistTextView.margin) / total
+        let to: CGFloat = (centre + text.fade / 2 + AccompanistTextView.margin) / total
+        let lit: Color = Color.white
+        let unlit: Color = Color.white.opacity(0.2)
+        return LinearGradient(
+            colors: text.rtl ? [unlit, lit] : [lit, unlit],
+            startPoint: UnitPoint(x: from, y: 0.5),
+            endPoint: UnitPoint(x: to, y: 0.5)
+        )
+    }
+
+    private func unit(_ unit: AccompanistUnit) -> some View {
+        // Words start 4 px low and rise over 700 ms.
+        let rise: CGFloat = CGFloat(progress(from: unit.rise, over: 700))
+        let lift: CGFloat = text.animated ? 4 * (1 - rise) * (1 - rise) / scale : 0
+        let swell: CGFloat = CGFloat(progress(from: unit.effectStart, over: unit.effectDuration))
+        let glowProgress: CGFloat = unit.glowStart.map { (start: Double) -> CGFloat in CGFloat(progress(from: start, over: unit.effectDuration)) } ?? swell
+        // Rises to full by 30 % of the word and fades from 70 %, in 64 steps.
+        let glow: CGFloat = unit.glow ? (min(1, glowProgress * (1 - glowProgress) / 0.21) * 64).rounded(.down) / 64 : 0
+        return Text(verbatim: unit.text)
+            .font(.system(size: text.fontSize, weight: .bold))
+            .foregroundStyle(Color.white)
+            .fixedSize()
+            .frame(width: unit.width, height: text.rowHeight, alignment: .leading)
+            .shadow(color: Color.white.opacity(0.4 * glow), radius: 10 * glow / scale)
+            .scaleEffect(1 + 4 * unit.swell * swell * (1 - swell), anchor: UnitPoint(x: unit.pivot / max(1, unit.width), y: 1))
+            .offset(x: unit.x, y: lift)
+    }
+
+    private func progress(from start: Double, over duration: Double) -> Double {
+        min(1, max(0, (time - start) / max(1, duration)))
+    }
+}
+
+/// Three dots that breathe through a break, on the side of the line after it.
+private struct AccompanistDots: View {
+    let start: Double
+    let end: Double
+    let rightAligned: Bool
+    let height: CGFloat
+    let spacing: CGFloat
+    let running: Bool
+    let clock: AccompanistClock
+
+    private static let count: Int = 3
+    private static let diameter: CGFloat = 16
+    private static let gap: CGFloat = 12
+
+    var body: some View {
+        let dots: BreathingDots = BreathingDots(durationMs: end - start)
+        TimelineView(.animation(paused: !running)) { context in
+            let time: Double = clock.ms(at: context.date) - start
+            let scale: CGFloat = CGFloat(dots.scale(time: time))
+            let alpha: Double = dots.alpha(time: time)
+            Canvas { (canvas: inout GraphicsContext, size: CGSize) in
+                guard scale > 0, alpha > 0 else { return }
+                let count: Int = AccompanistDots.count
+                let diameter: CGFloat = AccompanistDots.diameter
+                let total: CGFloat = diameter * CGFloat(count) + AccompanistDots.gap * CGFloat(count - 1)
+                let origin: CGFloat = rightAligned ? size.width - total : 0
+                let centre: CGFloat = origin + total / 2
+                let radius: CGFloat = diameter / 2 * scale
+                for index in 0..<count {
+                    // The dots also draw together as they shrink.
+                    let x: CGFloat = origin + diameter / 2 + (diameter + AccompanistDots.gap) * CGFloat(index)
+                    let centreX: CGFloat = centre + (x - centre) * scale
+                    let circle: CGRect = CGRect(x: centreX - radius, y: size.height / 2 - radius, width: radius * 2, height: radius * 2)
+                    let opacity: Double = alpha * dots.dotAlpha(index: Int32(index), time: time)
+                    canvas.fill(Path(ellipseIn: circle), with: .color(Color.white.opacity(opacity)))
+                }
+            }
+            .frame(height: height)
+            .padding(.bottom, spacing)
+            // Opens and closes over 220 ms; the dots are not cut while it does.
+            .frame(height: (height + spacing) * CGFloat(dots.visibility(time: time)), alignment: .top)
+        }
+    }
+}

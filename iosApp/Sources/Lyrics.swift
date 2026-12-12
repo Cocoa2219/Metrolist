@@ -14,8 +14,10 @@ struct LyricsView: View {
         Group {
             if lines.isEmpty {
                 placeholder
+            } else if synced && AppSettings.shared.isOn(BoolSetting.accompanistLyrics) {
+                AccompanistLyricsLines(lines: lines)
             } else {
-                LyricsLines(lines: lines, synced: synced, margin: margin)
+                LyricsLines(lines: LyricsView.flattened(lines), synced: synced, margin: margin)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -32,6 +34,17 @@ struct LyricsView: View {
                 loaded = !state.isLoading
             }
         }
+    }
+
+    /// Background vocals are kept with their line for Accompanist; here they are lines of their own
+    /// again, in time order (ties in source order) so that the active line moves on through them.
+    static func flattened(_ lines: [LyricLine]) -> [LyricLine] {
+        lines.flatMap { (line: LyricLine) -> [LyricLine] in [line] + line.background }
+            .enumerated()
+            .sorted { (a: (offset: Int, element: LyricLine), b: (offset: Int, element: LyricLine)) -> Bool in
+                (a.element.startSeconds, a.offset) < (b.element.startSeconds, b.offset)
+            }
+            .map { (entry: (offset: Int, element: LyricLine)) -> LyricLine in entry.element }
     }
 
     @ViewBuilder
