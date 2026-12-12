@@ -111,11 +111,23 @@ struct MainTabs: View {
                     .environment(player)
             }
             .sheet(isPresented: $showNewPlaylist) {
-                LibraryNewPlaylistSheet(onCreated: { (created: Item) in
+                PlaylistDetailsSheet(onCreated: { (created: Item) in
                     playlistCreated(created)
                 })
                 .environment(app)
                 .environment(player)
+            }
+            .sheet(isPresented: Binding<Bool>(
+                get: { app.editingPlaylist != nil },
+                set: { (shown: Bool) in
+                    if !shown {
+                        app.editingPlaylist = nil
+                    }
+                }
+            )) {
+                if let playlist: Item = app.editingPlaylist {
+                    PlaylistDetailsSheet(playlist: playlist)
+                }
             }
             .playlistPickerSheet(inNowPlaying: false)
             .modifier(ConnectLinkAlerts(isActive: !app.showAccount))
@@ -216,8 +228,19 @@ struct MainTabs: View {
 
     /// A sidebar destination; the user can tick it on or off and drag it to the top tab bar.
     private func sidebarTab(_ tab: AppTab, shown: Bool) -> some TabContent<AppTab> {
-        Tab(tab.titleKey, systemImage: tab.symbol, value: tab) {
+        let tile: UIImage? = tab == AppTab.liked ? AppModel.likedTile : tab == AppTab.downloaded ? AppModel.downloadedTile : nil
+        return Tab(value: tab) {
             root(tab)
+        } label: {
+            Label {
+                Text(tab.titleKey)
+            } icon: {
+                if let tile {
+                    Image(uiImage: tile).renderingMode(.original)
+                } else {
+                    Image(systemName: tab.symbol)
+                }
+            }
         }
         .customizationID(tab.customizationID)
         .defaultVisibility(shown ? Visibility.visible : Visibility.hidden, for: .sidebar)
@@ -232,7 +255,11 @@ struct MainTabs: View {
             Label {
                 Text(verbatim: playlist.title)
             } icon: {
-                Image(systemName: tab.symbol)
+                if let cover: UIImage = playlist.thumbnail == nil ? AppModel.emptyPlaylistTile : app.sidebarCovers[playlist.thumbnail ?? ""] {
+                    Image(uiImage: cover).renderingMode(.original)
+                } else {
+                    Image(systemName: tab.symbol)
+                }
             }
         }
         .customizationID(tab.customizationID)

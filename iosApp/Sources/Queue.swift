@@ -256,6 +256,7 @@ struct QueueHeader: View {
     let canClear: Bool
 
     @Environment(PlayerModel.self) private var player: PlayerModel
+    @State private var confirmClear: Bool = false
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
@@ -264,9 +265,7 @@ struct QueueHeader: View {
                 .foregroundStyle(Color.white)
             Spacer(minLength: 8)
             Button {
-                withAnimation(.snappy) {
-                    player.clearUpcoming()
-                }
+                confirmClear = true
             } label: {
                 Text("clear")
                     .font(Theme.Fonts.rowTitle)
@@ -276,6 +275,13 @@ struct QueueHeader: View {
             }
             .buttonStyle(.plain)
             .disabled(!canClear)
+            .confirmationDialog(Text("clear_queue_confirm"), isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("clear_queue", role: .destructive) {
+                    withAnimation(.snappy) {
+                        player.clearUpcoming()
+                    }
+                }
+            }
             QueueModeButtons(pillWidth: 52)
         }
         .accessibilityAddTraits(.isHeader)

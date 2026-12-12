@@ -27,10 +27,12 @@ import com.metrolist.music.viewmodels.OnlinePodcastStateHolder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 // The album, artist and playlist pages.
@@ -243,7 +245,7 @@ class PlaylistModel(private val playlistId: String) : DetailModel() {
                 DetailState(
                     detail = playlist?.let {
                         libraryDetail(it.title, it.thumbnails.firstOrNull(), songs.map { each -> each.song })
-                            .copy(isEditable = it.playlist.isEditable)
+                            .copy(isEditable = it.playlist.isEditable, browseId = it.playlist.browseId)
                     },
                     isLoading = playlist == null,
                     inLibrary = playlist?.playlist?.bookmarkedAt != null,
@@ -329,17 +331,25 @@ class ArtistItemsModel(endpoint: String) : ScreenModel() {
     private val holder =
         ArtistItemsStateHolder(scope, PlatformContext.INSTANCE, endpoint.substringBefore(':'), endpoint.substringAfter(':', "").ifEmpty { null })
 
-    private val _items = MutableStateFlow<List<Item>>(emptyList())
-
-    /** Empty until the first page is in, and for good when it cannot be loaded. */
-    val items: StateFlow<List<Item>> = _items.asStateFlow()
-
-    init {
-        scope.launch { holder.itemsPage.collect { page -> _items.value = page?.items.orEmpty().toItems() } }
-    }
+    val state: StateFlow<ArtistItemsState> =
+        combine(holder.itemsPage, holder.failed) { page, failed ->
+            ArtistItemsState(page?.items.orEmpty().toItems(), page != null, failed, !failed && page?.continuation != null, page?.continuation)
+        }.stateIn(scope, SharingStarted.Eagerly, ArtistItemsState())
 
     fun loadMore() = holder.loadMore()
 }
+
+/**
+ * [items] is empty until the first page is in; [hasMore] says a further page is there to load.
+ * [continuation] changes with every page, even one that adds no items once filtered.
+ */
+data class ArtistItemsState(
+    val items: List<Item> = emptyList(),
+    val loaded: Boolean = false,
+    val failed: Boolean = false,
+    val hasMore: Boolean = false,
+    val continuation: String? = null,
+)
 
 /** The songs an item stands for: itself, all of an album's or playlist's tracks, or an artist's top songs. */
 @Throws(Throwable::class)

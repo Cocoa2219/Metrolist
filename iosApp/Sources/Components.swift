@@ -902,6 +902,15 @@ struct ItemMenu: View {
                 downloadButton
             }
         }
+        if item.kind == ItemKind.playlist, item.isEditable, !app.sampleMode {
+            Section {
+                Button {
+                    app.editingPlaylist = item
+                } label: {
+                    Label("edit_details", systemImage: "pencil")
+                }
+            }
+        }
     }
 
     private var playNextButton: some View {
@@ -1091,7 +1100,7 @@ struct ShelfView: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.headerToContent) {
             // A shelf YouTube sends without a title (New releases' featured item) has no heading.
             if !shelf.title.isEmpty {
-                SectionHeader(title: shelf.title, route: shelf.style == ShelfStyle.topPicks ? nil : Route.items(title: shelf.title, items: shelf.items, more: shelf.moreEndpoint))
+                SectionHeader(title: shelf.title, route: shelf.moreEndpoint.map { (more: String) -> Route in Route.items(title: shelf.title, items: shelf.items, more: more) })
             }
             content
         }
@@ -1182,39 +1191,54 @@ struct SongColumns: View {
     }
 }
 
-/// The "see all" page behind a section header: song rows, or a grid of cards.
+/// The "see all" page behind a section header: song rows under Play and Shuffle, or a grid of cards.
 struct ItemListView: View {
     let title: String
     let items: [Item]
-    /// Called when the end of the list comes on screen.
+    /// Shows a spinner at the end that calls `onEnd` as it comes on screen.
+    var hasMore: Bool = false
+    /// Restarts the spinner's load when it changes; a page can add no items once filtered.
+    var pageKey: String? = nil
     var onEnd: (() -> Void)? = nil
 
     var body: some View {
-        ScrollView {
-            if items.allSatisfy({ $0.kind == ItemKind.song }) {
-                LazyVStack(spacing: 0) {
-                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                        ItemLink(item: item, siblings: items) {
-                            ItemRow(item: item)
-                        }
-                        .songSwipe(item)
-                        Divider().padding(.leading, Theme.Size.rowArtwork + Theme.Spacing.rowTextGap)
-                    }
-                    if let onEnd {
-                        Color.clear
-                            .frame(height: 1)
-                            .task(id: items.count) {
-                                onEnd()
+        Group {
+            if items.isEmpty && !hasMore {
+                ContentUnavailableView("no_results_found", systemImage: "music.note.list")
+            } else {
+                ScrollView {
+                    // Lazy, so that the spinner is only built (and asks for a page) once it is scrolled to.
+                    LazyVStack(spacing: 0) {
+                        if !items.isEmpty && items.allSatisfy({ (item: Item) -> Bool in item.kind == ItemKind.song }) {
+                            LazyVStack(spacing: 0) {
+                                LibraryPlayButtons(items: items)
+                                    .padding(.vertical, 8)
+                                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                                    ItemLink(item: item, siblings: items) {
+                                        ItemRow(item: item)
+                                    }
+                                    .songSwipe(item)
+                                    Divider().padding(.leading, Theme.Size.rowArtwork + Theme.Spacing.rowTextGap)
+                                }
                             }
+                            .padding(.horizontal, Theme.Spacing.listMargin)
+                        } else {
+                            ItemGrid(items: items)
+                        }
+                        if hasMore, let onEnd {
+                            ProgressView()
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 16)
+                                .task(id: pageKey ?? String(items.count)) {
+                                    onEnd()
+                                }
+                        }
                     }
                 }
-                .padding(.horizontal, Theme.Spacing.listMargin)
-            } else {
-                ItemGrid(items: items, onEnd: onEnd)
             }
         }
         .navigationTitle(Text(verbatim: title))
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(.large)
     }
 }
 
@@ -1223,23 +1247,49 @@ struct ItemListView: View {
 struct ArtistItemsView: View {
     let title: String
     let preview: [Item]
+    let endpoint: String
 
     @State private var box: ScreenBox<ArtistItemsModel>
-    @State private var loaded: [Item] = []
+    /// nil until the model has answered.
+    @State private var state: ArtistItemsState?
+    /// Bumped by Retry, which starts over with a new model.
+    @State private var attempt: Int = 0
 
     init(title: String, preview: [Item], endpoint: String) {
         self.title = title
         self.preview = preview
+        self.endpoint = endpoint
         _box = State(initialValue: ScreenBox<ArtistItemsModel> { ArtistItemsModel(endpoint: endpoint) })
     }
 
     var body: some View {
-        ItemListView(title: title, items: loaded.isEmpty ? preview : loaded) {
-            box.model.loadMore()
+        let loaded: [Item] = state?.items ?? []
+        let items: [Item] = loaded.isEmpty ? preview : loaded
+        Group {
+            if !items.isEmpty || state?.loaded == true {
+                ItemListView(title: title, items: items, hasMore: state?.hasMore == true, pageKey: state?.continuation) {
+                    box.model.loadMore()
+                }
+            } else if state?.failed == true {
+                ContentUnavailableView {
+                    Label(ScreenModelKt.isOnline() ? String(localized: "page_load_failed") : String(localized: "error_no_internet"), systemImage: "wifi.exclamationmark")
+                } actions: {
+                    Button("retry") {
+                        let again: String = endpoint
+                        box = ScreenBox<ArtistItemsModel> { ArtistItemsModel(endpoint: again) }
+                        state = nil
+                        attempt += 1
+                    }
+                }
+            } else {
+                SkeletonRows()
+            }
         }
-        .task {
-            for await items in box.model.items {
-                loaded = items
+        .navigationTitle(Text(verbatim: title))
+        .navigationBarTitleDisplayMode(.large)
+        .task(id: attempt) {
+            for await next in box.model.state {
+                state = next
             }
         }
     }
@@ -1248,8 +1298,6 @@ struct ArtistItemsView: View {
 /// Cards in as many 180 pt columns as fit (two on an iPhone).
 struct ItemGrid: View {
     let items: [Item]
-    /// Called when the end of the grid comes on screen.
-    var onEnd: (() -> Void)? = nil
 
     var body: some View {
         LazyVGrid(
@@ -1264,13 +1312,6 @@ struct ItemGrid: View {
                 ItemLink(item: item, siblings: items) {
                     SquareCard(item: item, size: nil)
                 }
-            }
-            if let onEnd {
-                Color.clear
-                    .frame(height: 1)
-                    .task(id: items.count) {
-                        onEnd()
-                    }
             }
         }
         .padding(.horizontal, Theme.Spacing.listMargin)
@@ -1518,30 +1559,53 @@ struct AccountAvatar: View {
 
 // MARK: - Add to playlist
 
-/// The sheet behind "Add to playlist": pick one of the library playlists or create one.
+/// The sheet behind "Add to playlist": pick one of the user's playlists, several with Select, or create one.
 struct PlaylistPickerView: View {
     let items: [Item]
 
     @Environment(\.dismiss) private var dismiss: DismissAction
     @State private var showCreate: Bool = false
-    @State private var newName: String = ""
     /// nil until the library has answered.
     @State private var playlists: [Item]?
+    /// The songs of `items`; nil until they are known, empty when they could not be fetched.
+    @State private var songs: [Item]?
+    @State private var songCount: Int = 0
+    /// How many of the songs each playlist has already.
+    @State private var duplicates: [String: Int] = [:]
+    @State private var query: String = ""
+    @State private var selecting: Bool = false
+    @State private var chosen: Set<String> = []
+    /// The playlists waiting for the duplicates question.
+    @State private var asking: [Item] = []
+    /// The playlists the songs could not be added to, offered again with Retry.
+    @State private var failed: [Item] = []
+    /// Set while the songs are being added, so that a second tap does not add them twice.
+    @State private var adding: Bool = false
 
     var body: some View {
         NavigationStack {
             Group {
                 if let playlists {
-                    list(playlists)
+                    if playlists.count > 10 {
+                        list(playlists)
+                            .searchable(text: $query, prompt: Text("search"))
+                    } else {
+                        list(playlists)
+                    }
                 } else {
                     SkeletonRows(artwork: Theme.Size.playlistRowArtwork)
                 }
             }
             .task {
-                for await items in LibraryKt.libraryItems(kind: LibraryKind.playlists) {
-                    // Nothing can be added to the downloads by hand.
-                    playlists = items.filter { (playlist: Item) -> Bool in playlist.id != downloadedSongsID }
+                for await found in LibraryKt.addablePlaylists() {
+                    // A playlist is not offered as a place for its own songs.
+                    playlists = found.filter { (playlist: Item) -> Bool in
+                        !items.contains { (item: Item) -> Bool in item.id == playlist.id }
+                    }
                 }
+            }
+            .task {
+                await loadSongs()
             }
             .navigationTitle("add_to_playlist")
             .navigationBarTitleDisplayMode(.inline)
@@ -1553,54 +1617,181 @@ struct PlaylistPickerView: View {
                         Image(systemName: "xmark")
                     }
                 }
+                ToolbarItem(placement: .confirmationAction) {
+                    if selecting {
+                        Button("add") {
+                            add(to: (playlists ?? []).filter { (playlist: Item) -> Bool in chosen.contains(playlist.id) })
+                        }
+                        .disabled(chosen.isEmpty || songs == nil || adding)
+                    } else {
+                        Button("select_playlists") {
+                            selecting = true
+                        }
+                    }
+                }
             }
-            .alert("create_playlist", isPresented: $showCreate) {
-                TextField("playlist_name", text: $newName)
-                Button("cancel", role: .cancel) {
-                    newName = ""
+            .sheet(isPresented: $showCreate) {
+                PlaylistDetailsSheet(onCreated: { (created: Item) in
+                    add(to: [created])
+                })
+            }
+            .alert(
+                "duplicates",
+                isPresented: Binding<Bool>(
+                    get: { !asking.isEmpty },
+                    set: { (shown: Bool) in
+                        if !shown {
+                            asking = []
+                        }
+                    }
+                )
+            ) {
+                let targets: [Item] = asking
+                Button("add_anyway") {
+                    perform(targets, skipDuplicates: false)
                 }
-                Button("create_playlist") {
-                    create()
+                if songCount > 1 {
+                    Button("skip_duplicates") {
+                        perform(targets, skipDuplicates: true)
+                    }
                 }
+                Button("cancel", role: .cancel) {}
+            } message: {
+                Text(verbatim: duplicatesMessage)
+            }
+            .alert(
+                Text(verbatim: String(format: String(localized: "add_to_playlist_failed"), titles(failed))),
+                isPresented: Binding<Bool>(
+                    get: { !failed.isEmpty },
+                    set: { (shown: Bool) in
+                        if !shown {
+                            failed = []
+                        }
+                    }
+                )
+            ) {
+                let targets: [Item] = failed
+                Button("retry") {
+                    retry(targets)
+                }
+                Button("cancel", role: .cancel) {}
             }
         }
         .presentationDetents([.medium, .large])
     }
 
     private func list(_ playlists: [Item]) -> some View {
-        List {
-            Button {
-                showCreate = true
-            } label: {
-                Label("create_playlist", systemImage: "plus")
-            }
-            ForEach(Array(playlists.enumerated()), id: \.offset) { _, playlist in
+        let shown: [Item] = query.isEmpty ? playlists : playlists.filter { (playlist: Item) -> Bool in
+            playlist.title.localizedStandardContains(query)
+        }
+        return List {
+            if !selecting {
                 Button {
-                    add(to: playlist.id)
+                    showCreate = true
                 } label: {
-                    ItemRow(item: playlist, artworkSize: Theme.Size.rowArtwork, showsAccessory: false)
+                    Label("new_playlist", systemImage: "plus")
+                }
+                .disabled(songs == nil || adding)
+            }
+            ForEach(shown, id: \.id) { (playlist: Item) in
+                Button {
+                    if selecting {
+                        if chosen.contains(playlist.id) {
+                            chosen.remove(playlist.id)
+                        } else {
+                            chosen.insert(playlist.id)
+                        }
+                    } else {
+                        add(to: [playlist])
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        ItemRow(item: playlist, artworkSize: Theme.Size.rowArtwork, showsAccessory: false)
+                        if selecting {
+                            Image(systemName: chosen.contains(playlist.id) ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(chosen.contains(playlist.id) ? Theme.accent : Color.secondary)
+                        } else if songCount > 0, duplicates[playlist.id] == songCount {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(Theme.accent)
+                        }
+                    }
+                    .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .disabled(songs == nil || adding)
             }
         }
         .listStyle(.plain)
     }
 
-    private func add(to playlistId: String) {
-        Task {
-            let songs: [Item] = await ItemActions.tracks(of: items)
-            try? await LibraryActionsKt.addToPlaylist(playlistId: playlistId, songs: songs)
-            dismiss()
+    private var duplicatesMessage: String {
+        let count: Int = asking.map { (playlist: Item) -> Int in duplicates[playlist.id] ?? 0 }.max() ?? 0
+        return count == 1
+            ? String(localized: "duplicates_description_single")
+            : String(format: String(localized: "duplicates_description_multiple"), count)
+    }
+
+    private func titles(_ playlists: [Item]) -> String {
+        ListFormatter.localizedString(byJoining: playlists.map { (playlist: Item) -> String in playlist.title })
+    }
+
+    private func loadSongs() async {
+        let found: [Item] = await ItemActions.tracks(of: items)
+        let ids: [String] = found.map { (song: Item) -> String in song.id }
+        if let counts: [String: KotlinInt] = try? await LibraryActionsKt.playlistDuplicateCounts(songIds: ids) {
+            duplicates = counts.mapValues { (count: KotlinInt) -> Int in Int(count.intValue) }
+        }
+        songCount = Set(ids).count
+        songs = found
+    }
+
+    /// Asks first when any of `targets` has some of the songs already.
+    private func add(to targets: [Item]) {
+        guard let songs, !songs.isEmpty else {
+            failed = targets
+            return
+        }
+        if targets.contains(where: { (playlist: Item) -> Bool in (duplicates[playlist.id] ?? 0) > 0 }) {
+            asking = targets
+        } else {
+            perform(targets, skipDuplicates: false)
         }
     }
 
-    private func create() {
-        let name: String = newName
-        newName = ""
+    private func perform(_ targets: [Item], skipDuplicates: Bool) {
+        guard let songs else { return }
+        adding = true
         Task {
-            if let created: Item = try? await LibraryActionsKt.createPlaylist(name: name) {
-                add(to: created.id)
+            var missed: [Item] = []
+            for playlist in targets {
+                do {
+                    try await LibraryActionsKt.addToPlaylist(playlistId: playlist.id, songs: songs, skipDuplicates: skipDuplicates)
+                } catch {
+                    missed.append(playlist)
+                }
             }
+            let added: [Item] = targets.filter { (playlist: Item) -> Bool in
+                !missed.contains { (other: Item) -> Bool in other.id == playlist.id }
+            }
+            if !added.isEmpty {
+                NoticeCenter.shared.show(String(format: String(localized: "added_to_playlist_notice"), titles(added)), symbol: "text.badge.plus")
+            }
+            adding = false
+            if missed.isEmpty {
+                dismiss()
+            } else {
+                failed = missed
+            }
+        }
+    }
+
+    private func retry(_ targets: [Item]) {
+        Task {
+            // The songs of an album or playlist could not be fetched; they are asked for again.
+            if songs?.isEmpty == true {
+                await loadSongs()
+            }
+            add(to: targets)
         }
     }
 }

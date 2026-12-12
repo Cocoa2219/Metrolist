@@ -1907,7 +1907,8 @@ interface DatabaseDao {
             playlistEntity.copy(
                 name = playlistItem.title,
                 browseId = playlistItem.id,
-                thumbnailUrl = playlistItem.thumbnail,
+                // A cover chosen on iOS stays on the device; Android never stores a file: URL.
+                thumbnailUrl = playlistEntity.thumbnailUrl?.takeIf { it.startsWith("file:") } ?: playlistItem.thumbnail,
                 isEditable = playlistItem.isEditable,
                 remoteSongCount = playlistItem.songCountText?.let { Regex("""\d+""").find(it)?.value?.toIntOrNull() },
                 playEndpointParams = playlistItem.playEndpoint?.params,

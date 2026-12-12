@@ -148,6 +148,7 @@ enum Route: Hashable {
 struct SidebarPlaylist: Identifiable, Equatable {
     let id: String
     let title: String
+    let thumbnail: String?
 }
 
 enum NowPlayingPanel: Hashable {
@@ -286,6 +287,19 @@ final class AppModel {
     private(set) var padLayout: Bool = UIDevice.current.userInterfaceIdiom == .pad
     /// The library playlists listed in the sidebar.
     private(set) var sidebarPlaylists: [SidebarPlaylist] = []
+    /// The sidebar playlists' covers by thumbnail URL, ready to draw as tab icons.
+    private(set) var sidebarCovers: [String: UIImage] = [:]
+    /// The icon tile of a playlist without a cover.
+    static let emptyPlaylistTile: UIImage? = sidebarTile("music.note.list")
+    static let likedTile: UIImage? = sidebarTile(builtInTileSymbol(id: likedSongsID, thumbnail: nil) ?? "star.fill")
+    static let downloadedTile: UIImage? = sidebarTile(builtInTileSymbol(id: downloadedSongsID, thumbnail: nil) ?? "arrow.down")
+
+    private static func sidebarTile(_ symbol: String) -> UIImage? {
+        let side: CGFloat = AppModel.sidebarCoverSide
+        let renderer: ImageRenderer<AnyView> = ImageRenderer(content: AnyView(LikedSongsArtwork(radius: 6, symbol: symbol).frame(width: side, height: side)))
+        renderer.scale = 3
+        return renderer.uiImage?.withRenderingMode(.alwaysOriginal)
+    }
     /// A playlist to select as a sidebar tab once the library lists it (one that was just created).
     var playlistToSelect: String?
 
@@ -301,6 +315,8 @@ final class AppModel {
     var showAccount: Bool = false
     /// Set to offer the "add to playlist" sheet for an item.
     var playlistPickerItem: Item?
+    /// Set to offer Edit details for a playlist of the user's own.
+    var editingPlaylist: Item?
 
     /// Moods and genres shared by Search and Explore, with the reloadKey they were loaded under.
     @ObservationIgnored private var browseCategoriesCache: (key: String, value: [BrowseCategory])?
@@ -374,9 +390,14 @@ final class AppModel {
             // The liked and downloaded songs have their tabs in the Library section.
             let fresh: [SidebarPlaylist] = items
                 .filter { (item: Item) -> Bool in item.id != likedSongsID && item.id != downloadedSongsID }
-                .map { (item: Item) -> SidebarPlaylist in SidebarPlaylist(id: item.id, title: item.title) }
+                .map { (item: Item) -> SidebarPlaylist in SidebarPlaylist(id: item.id, title: item.title, thumbnail: item.thumbnail) }
             if fresh != sidebarPlaylists {
                 sidebarPlaylists = fresh
+                for playlist: SidebarPlaylist in fresh {
+                    if let thumbnail: String = playlist.thumbnail, sidebarCovers[thumbnail] == nil {
+                        Task { await loadSidebarCover(thumbnail) }
+                    }
+                }
             }
             if let wanted: String = playlistToSelect, fresh.contains(where: { (playlist: SidebarPlaylist) -> Bool in playlist.id == wanted }) {
                 playlistToSelect = nil
@@ -387,6 +408,24 @@ final class AppModel {
                 selectedTab = padLayout ? AppTab.allPlaylists : AppTab.library
             }
         }
+    }
+
+    private static let sidebarCoverSide: CGFloat = 28
+
+    /// Fetched as `ArtworkPalette.load` does, which also finds covers chosen on this device; a failed
+    /// load leaves the playlist on its symbol.
+    private func loadSidebarCover(_ thumbnail: String) async {
+        let side: CGFloat = AppModel.sidebarCoverSide
+        guard let small: String = BrowseKt.artworkUrl(url: thumbnail, pixels: Int32(side * 3)),
+              let address: URL = URL(string: small),
+              let response: (Data, URLResponse) = try? await URLSession.shared.data(from: address),
+              let image: UIImage = UIImage(data: response.0) else { return }
+        let bounds: CGRect = CGRect(x: 0, y: 0, width: side, height: side)
+        let cover: UIImage = UIGraphicsImageRenderer(size: bounds.size).image { (_: UIGraphicsImageRendererContext) in
+            UIBezierPath(roundedRect: bounds, cornerRadius: 6).addClip()
+            image.draw(in: bounds)
+        }
+        sidebarCovers[thumbnail] = cover.withRenderingMode(.alwaysOriginal)
     }
 
     /// Pushes a page on the current tab, closing Now Playing if it is up.

@@ -40,14 +40,6 @@ struct AccountView: View {
                 app.account = name
             }
         }
-        .alert(Text("action_logout"), isPresented: $confirmLogout) {
-            Button("action_logout", role: .destructive) {
-                logOut()
-            }
-            Button("cancel", role: .cancel) {}
-        } message: {
-            Text("logout_confirm_message")
-        }
         .onChange(of: AppSettings.shared.text(TextSetting.darkMode), initial: true) { (_: String, mode: String) in
             SettingsAppearance.apply(mode)
         }
@@ -71,6 +63,12 @@ struct AccountView: View {
                     }
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
+                    // On the button, so that on iPad the question points at it.
+                    .confirmationDialog(Text("logout_confirm_message"), isPresented: $confirmLogout, titleVisibility: .visible) {
+                        Button("action_logout", role: .destructive) {
+                            logOut()
+                        }
+                    }
                     .padding(.top, 10)
                 } else {
                     Text(verbatim: "YouTube Music")

@@ -15,6 +15,9 @@ import com.metrolist.music.utils.higherResThumbnailCandidates
 import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
+import platform.Foundation.NSDocumentDirectory
+import platform.Foundation.NSSearchPathForDirectoriesInDomains
+import platform.Foundation.NSUserDomainMask
 
 // ponytail: flat browse models for the SwiftUI screens, loaded by plain suspend calls;
 // the calls move onto the shared:presentation state holders as those are ported (Detail.kt, Explore.kt, Library.kt).
@@ -93,13 +96,15 @@ data class Detail(
     val tracksMoreEndpoint: String? = null,
     /** A playlist of the user's own, which can be renamed and deleted. */
     val isEditable: Boolean = false,
+    /** A library playlist's YouTube id, when it has one. */
+    val browseId: String? = null,
 ) {
     val trackCount: Int get() = tracks.size
     val durationSeconds: Int get() = tracks.sumOf { it.durationSeconds }
 
     /** The page as an item, for menus and actions that take one. */
     fun asItem(): Item =
-        Item(id, kind, title, artist ?: subtitle, thumbnail, isExplicit, durationSeconds, artist, artistId, year = year, isEditable = isEditable)
+        Item(id, kind, title, artist ?: subtitle, thumbnail, isExplicit, durationSeconds, artist, artistId, year = year, isEditable = isEditable, browseId = browseId)
 }
 
 enum class LibraryKind { PLAYLISTS, ARTISTS, ALBUMS, SONGS, DOWNLOADED, HISTORY }
@@ -123,9 +128,17 @@ internal const val PODCAST_ID_PREFIX = "MPSP"
 private val DEEZER_SIZE = Regex("/\\d+x\\d+-")
 private val ARTWORK_SIZES = listOf(120, 250, 500, 1200)
 
+/** The documents folder PlaylistDetailsSheet.coversFolder writes the covers chosen on this device to. */
+private const val PLAYLIST_COVERS_FOLDER = "PlaylistCovers"
+
 /** [url] at the smallest available size that covers [pixels] (a square edge in device pixels). */
 fun artworkUrl(url: String?, pixels: Int): String? {
     if (url == null) return null
+    // A cover chosen on this device: the app's documents move when the app is updated, so only the file name is kept.
+    if (url.startsWith("file:")) {
+        val documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, true).first() as String
+        return "file://$documents/$PLAYLIST_COVERS_FOLDER/${url.substringAfterLast('/')}"
+    }
     val size = ARTWORK_SIZES.firstOrNull { it >= pixels } ?: ARTWORK_SIZES.last()
     return if ("dzcdn.net" in url) url.replace(DEEZER_SIZE, "/${size}x$size-") else url.resize(size, size)
 }

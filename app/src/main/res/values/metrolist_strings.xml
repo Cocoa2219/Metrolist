@@ -1170,4 +1170,22 @@
     <string name="library_pinned">Pinned</string>
     <string name="library_recently_added">Recently added</string>
     <string name="sort">Sort</string>
+    <string name="new_playlist">New playlist</string>
+    <string name="edit_details">Edit details</string>
+    <string name="sync_with_youtube">Sync with YouTube</string>
+    <string name="playlist_cover_photo">Photo</string>
+    <string name="playlist_cover_failed">Couldn\'t use this picture as the cover</string>
+    <string name="playlist_create_failed">Couldn\'t create the playlist</string>
+    <string name="playlist_save_failed">Couldn\'t save the playlist</string>
+    <string name="playlist_rename_failed">Saved on this device, but YouTube Music didn\'t take the new name</string>
+    <string name="delete_playlist">Delete playlist</string>
+    <string name="delete_playlist_device_confirm">Delete \"%1$s\"? It\'s only on this device, so it can\'t be recovered.</string>
+    <string name="delete_playlist_synced_confirm">Delete \"%1$s\" from this device and from YouTube Music?</string>
+    <string name="remove_download_confirm">Remove the downloaded songs of \"%1$s\" from this device?</string>
+    <string name="clear_queue_confirm">Clear the songs up next?</string>
+    <string name="clear_queue">Clear queue</string>
+    <string name="select_playlists">Select</string>
+    <string name="add">Add</string>
+    <string name="added_to_playlist_notice">Added to %1$s</string>
+    <string name="add_to_playlist_failed">Couldn\'t add to %1$s</string>
 </resources>

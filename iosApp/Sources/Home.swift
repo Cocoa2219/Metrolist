@@ -148,14 +148,15 @@ struct HomeChipsBar: View {
     }
 }
 
-/// One home shelf: its header (a "see all" link except on top picks) and its carousel.
+/// One home shelf: its header and its carousel.
 struct HomeShelfSection: View {
     let shelf: Shelf
     let metrics: HomeMetrics
 
     var body: some View {
         VStack(alignment: .leading, spacing: headerGap) {
-            SectionHeader(title: shelf.title, route: seeAll)
+            // No "see all" link: a home shelf already shows all of its items.
+            SectionHeader(title: shelf.title)
                 // SectionHeader brings the compact margin itself.
                 .padding(.horizontal, metrics.margin - Theme.Spacing.margin)
             carousel
@@ -171,10 +172,6 @@ struct HomeShelfSection: View {
 
     private var gapBelow: CGFloat {
         shelf.style == ShelfStyle.cards ? 10 : 24
-    }
-
-    private var seeAll: Route? {
-        shelf.style == ShelfStyle.topPicks ? nil : Route.items(title: shelf.title, items: shelf.items)
     }
 
     @ViewBuilder

@@ -368,8 +368,6 @@ struct DetailPage: View {
     @State private var palette: ArtworkPalette?
     @State private var showsTitle: Bool = false
     @State private var showsAbout: Bool = false
-    @State private var renaming: Bool = false
-    @State private var newName: String = ""
     @State private var deleting: Bool = false
     @Environment(\.dismiss) private var dismiss: DismissAction
     @Environment(\.colorScheme) private var colorScheme: ColorScheme
@@ -403,20 +401,20 @@ struct DetailPage: View {
                     app: app,
                     player: player,
                     showsAbout: $showsAbout,
-                    onRename: renameAction,
                     onDelete: deleteAction
                 )
                 // On the menu, so that on iPad the question points at it rather than at the middle of the page.
                 .confirmationDialog(
-                    Text(verbatim: String(format: String(localized: "delete_playlist_confirm"), detail.title)),
+                    Text(verbatim: playlistDeleteQuestion([detail.title], synced: detail.browseId != nil)),
                     isPresented: $deleting,
                     titleVisibility: .visible
                 ) {
                     Button(role: .destructive) {
                         LibraryActionsKt.deletePlaylist(playlistId: detail.id)
+                        PlaylistDetailsSheet.removeCover(detail.thumbnail)
                         dismiss()
                     } label: {
-                        Text("delete")
+                        Text("delete_playlist")
                     }
                 }
             }
@@ -424,13 +422,6 @@ struct DetailPage: View {
         .tint(Color.primary)
         .sheet(isPresented: $showsAbout) {
             DetailAboutSheet(detail: detail)
-        }
-        .alert("edit_playlist", isPresented: $renaming) {
-            TextField("playlist_name", text: $newName)
-            Button("cancel", role: .cancel) {}
-            Button("save") {
-                LibraryActionsKt.renamePlaylist(playlistId: detail.id, name: newName)
-            }
         }
         .task(id: detail.thumbnail) {
             let loaded: ArtworkPalette? = await ArtworkPalette.load(detail.thumbnail)
@@ -442,17 +433,9 @@ struct DetailPage: View {
 
     private var isWide: Bool { sizeClass == .regular }
 
-    /// Only a playlist of the user's own can be renamed or deleted.
-    private var renameAction: (() -> Void)? {
-        guard detail.isEditable else { return nil }
-        return {
-            newName = detail.title
-            renaming = true
-        }
-    }
-
+    /// Only a playlist of the user's own can be deleted.
     private var deleteAction: (() -> Void)? {
-        guard detail.isEditable else { return nil }
+        guard detail.isEditable, !app.sampleMode else { return nil }
         return {
             deleting = true
         }
@@ -839,11 +822,17 @@ struct DetailDownloadButton: View {
     let detail: Detail
     let tint: DetailTint
 
+    @State private var removing: Bool = false
+
     var body: some View {
         let store: DetailDownloadStore = DetailDownloadStore.shared
         let status: DetailDownloadStore.Status = store.status(key: detail.id, ids: detail.trackIds)
         return Button {
-            store.toggle(key: detail.id, items: detail.tracks)
+            if status == DetailDownloadStore.Status.done || status == DetailDownloadStore.Status.running {
+                removing = true
+            } else {
+                store.toggle(key: detail.id, items: detail.tracks)
+            }
         } label: {
             ZStack {
                 if status == DetailDownloadStore.Status.running {
@@ -860,6 +849,17 @@ struct DetailDownloadButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(DetailDownloadButton.title(status)))
+        .confirmationDialog(
+            Text(verbatim: String(format: String(localized: "remove_download_confirm"), detail.title)),
+            isPresented: $removing,
+            titleVisibility: .visible
+        ) {
+            Button(role: .destructive) {
+                store.toggle(key: detail.id, items: detail.tracks)
+            } label: {
+                Text("remove_download")
+            }
+        }
     }
 
     static func title(_ status: DetailDownloadStore.Status) -> LocalizedStringKey {
@@ -932,8 +932,9 @@ struct DetailMoreMenu: View {
     let player: PlayerModel
     @Binding var showsAbout: Bool
     /// Set for a playlist of the user's own.
-    var onRename: (() -> Void)? = nil
     var onDelete: (() -> Void)? = nil
+
+    @State private var removingDownload: Bool = false
 
     var body: some View {
         let store: DetailDownloadStore = DetailDownloadStore.shared
@@ -946,7 +947,11 @@ struct DetailMoreMenu: View {
             Section {
                 if !isArtist && detail.id != downloadedSongsID {
                     Button {
-                        store.toggle(key: detail.id, items: detail.tracks)
+                        if downloaded {
+                            removingDownload = true
+                        } else {
+                            store.toggle(key: detail.id, items: detail.tracks)
+                        }
                     } label: {
                         Label(downloadTitle, systemImage: downloaded ? "checkmark.circle" : "arrow.down.circle")
                     }
@@ -959,22 +964,28 @@ struct DetailMoreMenu: View {
                     }
                 }
             }
-            if let rename: (() -> Void) = onRename, let delete: (() -> Void) = onDelete {
+            if let delete: (() -> Void) = onDelete {
                 Section {
-                    Button {
-                        rename()
-                    } label: {
-                        Label("edit_playlist", systemImage: "pencil")
-                    }
                     Button(role: .destructive) {
                         delete()
                     } label: {
-                        Label("delete", systemImage: "trash")
+                        Label("delete_playlist", systemImage: "trash")
                     }
                 }
             }
         } label: {
             Image(systemName: "ellipsis")
+        }
+        .confirmationDialog(
+            Text(verbatim: String(format: String(localized: "remove_download_confirm"), detail.title)),
+            isPresented: $removingDownload,
+            titleVisibility: .visible
+        ) {
+            Button(role: .destructive) {
+                store.toggle(key: detail.id, items: detail.tracks)
+            } label: {
+                Text("remove_download")
+            }
         }
     }
 }
@@ -1484,7 +1495,7 @@ struct DetailTopSongs: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.headerToContent) {
-            SectionHeader(title: "Top Songs", route: Route.items(title: "Top Songs", items: tracks, more: more))
+            SectionHeader(title: "Top Songs", route: more.map { (more: String) -> Route in Route.items(title: "Top Songs", items: tracks, more: more) })
             Carousel(spacing: Theme.Spacing.cardGap) {
                 ForEach(Array(columns.enumerated()), id: \.offset) { columnIndex, column in
                     DetailTopSongsColumn(tracks: tracks, column: column, firstIndex: columnIndex * DetailMetrics.songsPerColumn, tint: tint)

@@ -292,12 +292,18 @@ internal object SampleData {
         return playlist.item()
     }
 
-    fun addToPlaylist(playlistId: String, added: List<Item>) {
+    fun addablePlaylists(): List<Item> = playlists.filter { it.author == OWNER }.reversed().map { it.item() }
+
+    fun duplicateCounts(songIds: List<String>): Map<String, Int> =
+        playlists.filter { it.author == OWNER }.associate { playlist -> playlist.id to playlist.songs.map { it.id }.distinct().count { it in songIds } }
+
+    fun addToPlaylist(playlistId: String, added: List<Item>, skipDuplicates: Boolean) {
         val songsToAdd = added.filter { it.kind == ItemKind.SONG }
         if (playlistId == LIKED_SONGS_ID) {
             IosPlayer.setFavourites(IosPlayer.state.value.favouriteIds + songsToAdd.map { it.id })
         } else {
-            playlists.firstOrNull { it.id == playlistId }?.songs?.addAll(songsToAdd)
+            val songs = playlists.firstOrNull { it.id == playlistId }?.songs ?: return
+            songs.addAll(if (skipDuplicates) songsToAdd.filterNot { song -> songs.any { it.id == song.id } } else songsToAdd)
             version.value++
         }
     }

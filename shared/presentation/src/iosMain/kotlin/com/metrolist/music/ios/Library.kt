@@ -92,6 +92,17 @@ fun libraryItems(kind: LibraryKind): Flow<List<Item>> =
         }
     }
 
+/** The playlists songs can be added to, the user's own, most recently changed first: adding songs counts as a change. */
+fun addablePlaylists(): Flow<List<Item>> =
+    if (sampleMode) {
+        sampleFlow { addablePlaylists() }
+    } else {
+        holderFlow(emptyList()) {
+            SharedDependencies.database.playlistsByUpdatedDateAsc()
+                .map { playlists -> playlists.filter { it.playlist.isEditable && it.playlist.browseId != YOUTUBE_LIKED_ID }.reversed().map(Playlist::toItem) }
+        }
+    }
+
 /** The Library tab's root: the first playlists as pins, then everything saved, newest first. */
 fun libraryOverview(): Flow<LibraryOverview> =
     if (sampleMode) {

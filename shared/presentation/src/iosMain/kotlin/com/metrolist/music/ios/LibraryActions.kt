@@ -250,38 +250,65 @@ private suspend fun syncsWithAccount(): Boolean {
     return (settings[YtmSyncKey] ?: true) && "SAPISID" in parseCookieString(settings[InnerTubeCookieKey].orEmpty())
 }
 
+/** Whether a new playlist can also be created on YouTube Music: an account is logged in and sync is on. */
+fun canSyncPlaylists(): Boolean =
+    !sampleMode &&
+        try {
+            // Read once as the sheet opens; it is two settings.
+            runBlocking(ioDispatcher) { syncsWithAccount() }
+        } catch (e: Throwable) {
+            Logger.w("Could not read the sync settings", e, "LibraryActions")
+            false
+        }
+
 /**
- * The new playlist, also created on YouTube Music when an account is logged in and sync is on;
- * null when it could not be stored.
+ * The new playlist, also created on YouTube Music when [syncWithYouTube] and [canSyncPlaylists];
+ * its browseId is null when YouTube Music did not take it. Null when it could not be stored.
+ * [cover] is the file URL of a cover chosen on this device, null for the first song's artwork.
  */
 @Throws(Throwable::class)
-suspend fun createPlaylist(name: String): Item? {
+suspend fun createPlaylist(name: String, cover: String?, syncWithYouTube: Boolean): Item? {
     if (sampleMode) return sample { createPlaylist(name) }
-    val playlist = PlaylistEntity(name = name, bookmarkedAt = nowLocalDateTime(), isEditable = true)
-    val syncWithYouTube = syncsWithAccount()
+    val playlist = PlaylistEntity(name = name, bookmarkedAt = nowLocalDateTime(), isEditable = true, thumbnailUrl = cover)
+    val sync = syncWithYouTube && syncsWithAccount()
     // No answer comes if the row could not be written, hence the limit.
     val id =
         withTimeoutOrNull(30_000) {
-            suspendCancellableCoroutine { continuation ->
-                syncUtils.createPlaylist(playlist, syncWithYouTube) { id, _ -> continuation.resume(id) }
+            suspendCancellableCoroutine<String> { continuation ->
+                syncUtils.createPlaylist(playlist, sync) { id, _ -> continuation.resume(id) }
             }
-        }
-    return id?.let { Item(it, ItemKind.PLAYLIST, name, null, null, false) }
+        } ?: return null
+    val browseId = database.playlistBlocking(id)?.playlist?.browseId
+    return Item(id, ItemKind.PLAYLIST, name, null, cover, false, isEditable = true, browseId = browseId)
 }
 
-/** Adds the songs among [songs] that the playlist does not have yet; [LIKED_SONGS_ID] likes them instead. */
+/** How many of [songIds] each of the [addablePlaylists] has already; those with none are left out. */
 @Throws(Throwable::class)
-suspend fun addToPlaylist(playlistId: String, songs: List<Item>) {
-    if (sampleMode) return SampleData.addToPlaylist(playlistId, songs)
+suspend fun playlistDuplicateCounts(songIds: List<String>): Map<String, Int> {
+    if (sampleMode) return SampleData.duplicateCounts(songIds)
+    val ids = songIds.distinct()
+    return database.playlistsByUpdatedDateAsc().first()
+        .filter { it.playlist.isEditable }
+        .associate { playlist -> playlist.id to ids.chunked(500).sumOf { database.playlistDuplicates(playlist.id, it).distinct().size } }
+        .filterValues { it > 0 }
+}
+
+/**
+ * Adds [songs] to the playlist, each once, and when [skipDuplicates] only those it does not have
+ * yet; [LIKED_SONGS_ID] likes them instead. Throws when the playlist is gone.
+ */
+@Throws(Throwable::class)
+suspend fun addToPlaylist(playlistId: String, songs: List<Item>, skipDuplicates: Boolean) {
+    if (sampleMode) return SampleData.addToPlaylist(playlistId, songs, skipDuplicates)
     val metadata = songs.filter { it.kind == ItemKind.SONG }.map { it.toMediaMetadata() }.distinctBy { it.id }
     if (playlistId == LIKED_SONGS_ID) {
         metadata.forEach { if (database.songEntity(it.id)?.liked != true) IosPlayerController.toggleLike(it) }
         return
     }
-    val playlist = database.playlistBlocking(playlistId) ?: return
+    val playlist = database.playlistBlocking(playlistId) ?: error("Playlist $playlistId is gone")
     database.withTransaction { metadata.forEach { insert(it) } }
-    // ponytail: Android asks before adding a song twice; there is no such dialog here, so it is left out.
-    val present = metadata.map { it.id }.chunked(500).flatMap { database.playlistDuplicates(playlistId, it) }.toSet()
+    val present =
+        if (skipDuplicates) metadata.map { it.id }.chunked(500).flatMap { database.playlistDuplicates(playlistId, it) }.toSet() else emptySet()
     val ids = metadata.map { it.id }.filterNot { it in present }
     if (ids.isEmpty()) return
     val position = PlatformContext.INSTANCE.dataStore.data.first()[AddToPlaylistPositionKey].toEnum(AddToPlaylistPosition.BEGINNING)
@@ -294,13 +321,19 @@ suspend fun addToPlaylist(playlistId: String, songs: List<Item>) {
 private suspend fun editablePlaylist(playlistId: String): PlaylistEntity? =
     database.playlistBlocking(playlistId)?.playlist?.takeIf { it.isEditable }
 
-fun renamePlaylist(playlistId: String, name: String) {
-    if (sampleMode || name.isBlank()) return
-    act {
-        val playlist = editablePlaylist(playlistId) ?: return@act
-        database.update(playlist.copy(name = name, lastUpdateTime = nowLocalDateTime()))
-        playlist.browseId?.let { YouTube.renamePlaylist(it, name) }
-    }
+/**
+ * Saves Edit details. [cover] is the file URL of a cover chosen on this device, null for the first
+ * song's artwork; it is only stored when [coverChanged] and stays on this device. Throws when
+ * nothing was saved; false when YouTube Music did not take the new name, which the database has all the same.
+ */
+@Throws(Throwable::class)
+suspend fun editPlaylist(playlistId: String, name: String, cover: String?, coverChanged: Boolean): Boolean {
+    if (sampleMode || name.isBlank()) error("Playlist $playlistId can't be edited")
+    val playlist = editablePlaylist(playlistId) ?: error("Playlist $playlistId can't be edited")
+    val thumbnailUrl = if (coverChanged) cover else playlist.thumbnailUrl
+    database.update(playlist.copy(name = name, thumbnailUrl = thumbnailUrl, lastUpdateTime = nowLocalDateTime()))
+    val browseId = playlist.browseId ?: return true
+    return name == playlist.name || YouTube.renamePlaylist(browseId, name).isSuccess
 }
 
 /** Also deletes the playlist on YouTube Music when it is one of the account's. */

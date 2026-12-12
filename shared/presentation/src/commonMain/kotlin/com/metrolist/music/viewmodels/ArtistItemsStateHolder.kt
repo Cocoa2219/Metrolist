@@ -30,6 +30,9 @@ class ArtistItemsStateHolder(
     val title = MutableStateFlow("")
     val itemsPage = MutableStateFlow<ItemsPage?>(null)
 
+    /** Set when a page could not be loaded. */
+    val failed = MutableStateFlow(false)
+
     init {
         scope.launch {
             YouTube
@@ -52,6 +55,7 @@ class ArtistItemsStateHolder(
                             continuation = artistItemsPage.continuation,
                         )
                 }.onFailure {
+                    failed.value = true
                     reportException(it)
                 }
         }
@@ -78,6 +82,7 @@ class ArtistItemsStateHolder(
                         )
                     }
                 }.onFailure {
+                    failed.value = true
                     reportException(it)
                 }
         }

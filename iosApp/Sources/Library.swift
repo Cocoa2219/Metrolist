@@ -1,5 +1,7 @@
+import PhotosUI
 import Shared
 import SwiftUI
+import UIKit
 
 /// Library measurements from library_search.md that the shared theme does not carry.
 private enum LibraryMetrics {
@@ -14,9 +16,6 @@ private enum LibraryMetrics {
     static let categoryIconWidth: CGFloat = 28
     static let categoryIconGap: CGFloat = 10
     static let coverSize: CGFloat = 180
-    static let coverGap: CGFloat = 10
-    static let coverDot: CGFloat = 7
-    static let coverDotGap: CGFloat = 9
     /// Extra space above and below a 60 pt playlist row, for the 76 pt pitch.
     static let playlistRowInset: CGFloat = 4
 }
@@ -68,7 +67,7 @@ struct LibraryView: View {
             AccountToolbarItem()
         }
         .sheet(isPresented: $showNewPlaylist) {
-            LibraryNewPlaylistSheet(onCreated: { (created: Item) in
+            PlaylistDetailsSheet(onCreated: { (created: Item) in
                 playlistCreated(created)
             })
             .environment(app)
@@ -431,8 +430,8 @@ struct LibraryListView: View {
     @State private var pickerItems: [Item] = []
     @State private var showNewPlaylist: Bool = false
     @State private var confirmClear: Bool = false
-    /// The artists waiting for the Unfollow question.
-    @State private var unfollowing: [Item] = []
+    /// What waits for the Unfollow or Delete playlist question: the artists, or playlists among which some are the user's own.
+    @State private var asking: [Item] = []
 
     init(kind: LibraryKind, isRoot: Bool = false) {
         self.kind = kind
@@ -608,46 +607,11 @@ struct LibraryListView: View {
                 reversed = false
             }
             .sheet(isPresented: $showNewPlaylist) {
-                LibraryNewPlaylistSheet(onCreated: { (created: Item) in
+                PlaylistDetailsSheet(onCreated: { (created: Item) in
                     playlistCreated(created)
                 })
                 .environment(app)
                 .environment(player)
-            }
-            .sheet(isPresented: Binding<Bool>(
-                get: { !pickerItems.isEmpty },
-                set: { (shown: Bool) in
-                    if !shown {
-                        pickerItems = []
-                    }
-                }
-            )) {
-                PlaylistPickerView(items: pickerItems)
-                    .environment(app)
-                    .environment(player)
-            }
-            .alert(
-                Text(verbatim: String(
-                    format: String(localized: "unfollow_confirm"),
-                    ListFormatter.localizedString(byJoining: unfollowing.map { (item: Item) -> String in item.title })
-                )),
-                isPresented: Binding<Bool>(
-                    get: { !unfollowing.isEmpty },
-                    set: { (shown: Bool) in
-                        if !shown {
-                            unfollowing = []
-                        }
-                    }
-                ),
-                presenting: unfollowing
-            ) { (artists: [Item]) in
-                Button("unfollow", role: .destructive) {
-                    withAnimation {
-                        remove(IndexSet(integersIn: 0..<artists.count), from: artists)
-                    }
-                    stopEditing()
-                }
-                Button("cancel", role: .cancel) {}
             }
     }
 
@@ -719,18 +683,31 @@ struct LibraryListView: View {
 
     private func rows(_ group: [Item], siblings: [Item]) -> some View {
         ForEach(group, id: \.id) { (item: Item) in
-            if kind == LibraryKind.artists {
+            if asks(item) {
                 row(item, siblings: siblings)
                     .swipeActions(edge: .trailing) {
                         if !editMode.isEditing {
                             // Not destructive: that role would take the row away before the question is answered.
                             Button {
-                                unfollowing = [item]
+                                asking = [item]
                             } label: {
-                                Label("unfollow", systemImage: "person.crop.circle.badge.minus")
+                                if kind == LibraryKind.artists {
+                                    Label("unfollow", systemImage: "person.crop.circle.badge.minus")
+                                } else {
+                                    Label("delete_playlist", systemImage: "trash")
+                                }
                             }
                             .tint(Color.red)
                         }
+                    }
+                    // On the row, so that on iPad the question points at it.
+                    .confirmationDialog(
+                        questionTitle,
+                        isPresented: questionShown { !editMode.isEditing && asking.first?.id == item.id },
+                        titleVisibility: .visible,
+                        presenting: asking
+                    ) { (items: [Item]) in
+                        questionButton(items)
                     }
             } else {
                 row(item, siblings: siblings)
@@ -750,8 +727,8 @@ struct LibraryListView: View {
             }
         }
         .listRowInsets(rowInsets)
-        // Artists are unfollowed from their own swipe action, after a question.
-        .deleteDisabled(editMode.isEditing || item.id == likedSongsID || kind == LibraryKind.artists)
+        // Artists and the user's own playlists go from their own swipe action, after a question.
+        .deleteDisabled(editMode.isEditing || item.id == likedSongsID || asks(item))
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             if item.kind == ItemKind.song && !editMode.isEditing {
                 Button {
@@ -925,24 +902,48 @@ struct LibraryListView: View {
             if kind != LibraryKind.artists {
                 Button {
                     pickerItems = chosen
-                    stopEditing()
                 } label: {
                     Label("add_to_playlist", systemImage: "text.badge.plus")
                         .frame(maxWidth: .infinity)
                 }
+                // A popover from this button on iPad, a sheet on Phone; editing ends when it closes.
+                .popover(isPresented: Binding<Bool>(
+                    get: { !pickerItems.isEmpty },
+                    set: { (shown: Bool) in
+                        if !shown {
+                            pickerItems = []
+                            stopEditing()
+                        }
+                    }
+                )) {
+                    PlaylistPickerView(items: pickerItems)
+                        .labelStyle(.automatic)
+                        .font(.body)
+                        .frame(idealWidth: 360, idealHeight: 520)
+                        .environment(app)
+                        .environment(player)
+                }
             }
             Button(role: .destructive) {
-                if kind == LibraryKind.artists {
-                    unfollowing = chosen
-                } else {
-                    withAnimation {
-                        remove(IndexSet(integersIn: 0..<chosen.count), from: chosen)
-                    }
+                let others: [Item] = chosen.filter { (item: Item) -> Bool in !asks(item) }
+                withAnimation {
+                    remove(IndexSet(integersIn: 0..<others.count), from: others)
+                }
+                asking = chosen.filter(asks)
+                if asking.isEmpty {
                     stopEditing()
                 }
             } label: {
                 Label(removeTitle, systemImage: kind == LibraryKind.artists ? "person.crop.circle.badge.minus" : "trash")
                     .frame(maxWidth: .infinity)
+            }
+            .confirmationDialog(
+                questionTitle,
+                isPresented: questionShown { editMode.isEditing && !asking.isEmpty },
+                titleVisibility: .visible,
+                presenting: asking
+            ) { (items: [Item]) in
+                questionButton(items)
             }
         }
         .labelStyle(.iconOnly)
@@ -952,6 +953,51 @@ struct LibraryListView: View {
         .disabled(chosen.isEmpty)
         .padding(.horizontal, margin)
         .padding(.bottom, 10)
+    }
+
+    /// An artist is unfollowed and a playlist of the user's own deleted only once the user agrees.
+    private func asks(_ item: Item) -> Bool {
+        kind == LibraryKind.artists || (kind == LibraryKind.playlists && item.isEditable && item.id != likedSongsID)
+    }
+
+    private var questionTitle: Text {
+        let titles: [String] = asking.map { (item: Item) -> String in item.title }
+        if kind == LibraryKind.artists {
+            return Text(verbatim: String(format: String(localized: "unfollow_confirm"), ListFormatter.localizedString(byJoining: titles)))
+        }
+        let synced: Bool = asking.contains { (item: Item) -> Bool in item.browseId != nil }
+        return Text(verbatim: playlistDeleteQuestion(titles, synced: synced))
+    }
+
+    private func questionShown(_ shown: @escaping () -> Bool) -> Binding<Bool> {
+        Binding<Bool>(
+            get: shown,
+            set: { (presented: Bool) in
+                if !presented {
+                    asking = []
+                }
+            }
+        )
+    }
+
+    /// Unfollows the artists, or deletes the user's own playlists.
+    private func questionButton(_ items: [Item]) -> some View {
+        let title: LocalizedStringKey = kind == LibraryKind.artists ? "unfollow" : "delete_playlist"
+        return Button(role: .destructive) {
+            if kind == LibraryKind.artists {
+                withAnimation {
+                    remove(IndexSet(integersIn: 0..<items.count), from: items)
+                }
+            } else {
+                for playlist in items {
+                    LibraryActionsKt.deletePlaylist(playlistId: playlist.id)
+                    PlaylistDetailsSheet.removeCover(playlist.thumbnail)
+                }
+            }
+            stopEditing()
+        } label: {
+            Text(title)
+        }
     }
 
     private var removeTitle: LocalizedStringKey {
@@ -1288,42 +1334,79 @@ struct LibraryPlayButtons: View {
     }
 }
 
-// MARK: - New playlist
+// MARK: - New playlist and Edit details
 
-/// The New Playlist sheet: a cover carousel, page dots and the title field.
-struct LibraryNewPlaylistSheet: View {
-    let onCreated: (Item) -> Void
+/// The cover chosen in the playlist sheet.
+private enum PlaylistCoverChoice: Equatable {
+    /// What the playlist already shows (Edit details).
+    case current
+    /// The first songs' artwork: nothing is stored.
+    case auto
+    case gradient(Int)
+    case photo
+}
+
+/// New playlist, and Edit details for a playlist of the user's own. A gradient or a photo is
+/// written as an image file in the app's documents, so it stays on this device.
+struct PlaylistDetailsSheet: View {
+    /// The playlist to edit; nil creates one.
+    var playlist: Item? = nil
+    var onCreated: (Item) -> Void = { (_: Item) in }
 
     @Environment(\.dismiss) private var dismiss: DismissAction
     @State private var name: String = ""
-    @State private var cover: Int? = 0
+    @State private var cover: PlaylistCoverChoice = .auto
+    @State private var photo: UIImage?
+    @State private var photoItem: PhotosPickerItem?
+    @State private var sync: Bool = false
+    @State private var canSync: Bool = false
     @State private var saving: Bool = false
-    @State private var unavailable: Bool = false
+    @State private var failure: LocalizedStringKey?
     @FocusState private var focused: Bool
 
+    /// Kept in step with the folder Browse.kt's artworkUrl looks in.
+    static let coversFolder: URL = URL.documentsDirectory.appending(path: "PlaylistCovers", directoryHint: .isDirectory)
+
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                carousel
-                    .padding(.top, 20)
-                dots
-                    .padding(.top, 18)
-                field
-                    .padding(.top, 26)
-                Divider()
-                    .padding(.horizontal, Theme.Spacing.listMargin)
-                    .padding(.top, 14)
-                if unavailable {
-                    Text("error_unknown")
-                        .font(Theme.Fonts.footnote)
-                        .foregroundStyle(.secondary)
+        let title: LocalizedStringKey = playlist == nil ? "new_playlist" : "edit_details"
+        let confirm: LocalizedStringKey = playlist == nil ? "create" : "save"
+        return NavigationStack {
+            ScrollView {
+                VStack(spacing: 0) {
+                    preview
+                        .frame(width: LibraryMetrics.coverSize, height: LibraryMetrics.coverSize)
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+                        .padding(.top, 20)
+                    TextField("playlist_name", text: $name)
+                        .font(Theme.Fonts.rowTitle)
                         .multilineTextAlignment(.center)
+                        .focused($focused)
+                        .submitLabel(.done)
+                        .onSubmit {
+                            save()
+                        }
+                        .padding(.horizontal, Theme.Spacing.listMargin)
+                        .padding(.top, 22)
+                    Divider()
                         .padding(.horizontal, Theme.Spacing.listMargin)
                         .padding(.top, 14)
+                    coverRow
+                        .padding(.top, 18)
+                    syncRow
+                        .padding(.horizontal, Theme.Spacing.listMargin)
+                        .padding(.top, 18)
+                    if let failure {
+                        Text(failure)
+                            .font(Theme.Fonts.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, Theme.Spacing.listMargin)
+                            .padding(.top, 14)
+                    }
                 }
-                Spacer(minLength: 0)
+                .padding(.bottom, 20)
             }
-            .navigationTitle("create_playlist")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1332,120 +1415,267 @@ struct LibraryNewPlaylistSheet: View {
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(role: .confirm) {
-                        create()
+                    Button(confirm, role: .confirm) {
+                        save()
                     }
-                    .disabled(saving)
+                    .disabled(saving || trimmedName.isEmpty)
                 }
             }
         }
+        .presentationDetents([.medium, .large])
+        .presentationSizing(.form)
         .presentationDragIndicator(.visible)
         .onAppear {
-            focused = true
+            if let playlist {
+                name = playlist.title
+                cover = initialCover
+            } else {
+                canSync = LibraryActionsKt.canSyncPlaylists()
+                focused = true
+            }
+        }
+        .onChange(of: photoItem) { (_: PhotosPickerItem?, item: PhotosPickerItem?) in
+            guard let item else { return }
+            Task {
+                if let data: Data = try? await item.loadTransferable(type: Data.self), let image: UIImage = UIImage(data: data) {
+                    photo = image
+                    cover = .photo
+                    failure = nil
+                } else {
+                    failure = "playlist_cover_failed"
+                }
+                photoItem = nil
+            }
         }
     }
 
-    private var coverTitle: String {
-        let trimmed: String = name.trimmingCharacters(in: .whitespaces)
-        return trimmed.isEmpty ? String(localized: "playlist_name") : trimmed
+    private var trimmedName: String {
+        name.trimmingCharacters(in: .whitespaces)
     }
 
-    private var carousel: some View {
-        GeometryReader { (proxy: GeometryProxy) in
-            ScrollView(.horizontal) {
-                HStack(spacing: LibraryMetrics.coverGap) {
-                    ForEach(0..<LibraryPlaylistCover.styleCount, id: \.self) { (index: Int) in
-                        LibraryPlaylistCover(style: index, title: coverTitle)
-                            .frame(width: LibraryMetrics.coverSize, height: LibraryMetrics.coverSize)
+    private func isCustom(_ url: String?) -> Bool {
+        url?.hasPrefix("file:") == true
+    }
+
+    /// What the sheet opens on: a cover chosen on this device, or else nothing stored.
+    private var initialCover: PlaylistCoverChoice {
+        isCustom(playlist?.thumbnail) ? .current : .auto
+    }
+
+    /// The first songs' artwork, when what the playlist shows is not a cover chosen on this device.
+    private var autoArtwork: String? {
+        isCustom(playlist?.thumbnail) ? nil : playlist?.thumbnail
+    }
+
+    @ViewBuilder
+    private var preview: some View {
+        switch cover {
+        case .current:
+            RemoteImage(url: playlist?.thumbnail, pixels: 600)
+        case .auto:
+            RemoteImage(url: autoArtwork, pixels: 600)
+        case .gradient, .photo:
+            chosenArt
+        }
+    }
+
+    /// The gradient or photo that is written to the cover file.
+    @ViewBuilder
+    private var chosenArt: some View {
+        if case .gradient(let style) = cover {
+            LibraryPlaylistCover.gradient(style)
+        } else if let photo {
+            Image(uiImage: photo)
+                .resizable()
+                .scaledToFill()
+        }
+    }
+
+    private var coverRow: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 10) {
+                if initialCover == .current {
+                    coverTile(.current, label: "playlist_cover_photo") {
+                        RemoteImage(url: playlist?.thumbnail, pixels: 150)
                     }
                 }
-                .scrollTargetLayout()
-            }
-            .scrollTargetBehavior(.viewAligned)
-            .scrollPosition(id: $cover, anchor: .center)
-            .scrollIndicators(.hidden)
-            // Side margins that put the selected cover in the middle, its neighbours peeking in.
-            .contentMargins(
-                .horizontal,
-                max(0, (proxy.size.width - LibraryMetrics.coverSize) / 2),
-                for: .scrollContent
-            )
-        }
-        .frame(height: LibraryMetrics.coverSize)
-    }
-
-    private var dots: some View {
-        HStack(spacing: LibraryMetrics.coverDotGap) {
-            ForEach(0..<LibraryPlaylistCover.styleCount, id: \.self) { (index: Int) in
-                Button {
-                    withAnimation {
-                        cover = index
+                coverTile(.auto, label: "audio_quality_auto") {
+                    if autoArtwork != nil {
+                        RemoteImage(url: autoArtwork, pixels: 150)
+                            .overlay {
+                                Image(systemName: "square.grid.2x2")
+                                    .font(.title3)
+                                    .foregroundStyle(Color.white)
+                                    .shadow(radius: 2)
+                            }
+                    } else {
+                        ZStack {
+                            Rectangle().fill(.quaternary)
+                            Image(systemName: "square.grid.2x2")
+                                .font(.title3)
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                } label: {
-                    Circle()
-                        .fill(index == (cover ?? 0) ? Color.primary : Color.secondary.opacity(0.45))
-                        .frame(width: LibraryMetrics.coverDot, height: LibraryMetrics.coverDot)
-                        .contentShape(.rect)
+                }
+                ForEach(0..<LibraryPlaylistCover.styleCount, id: \.self) { (style: Int) in
+                    coverTile(.gradient(style), label: "dynamic_background_color") {
+                        LibraryPlaylistCover.gradient(style)
+                    }
+                }
+                PhotosPicker(selection: $photoItem, matching: .images) {
+                    ZStack {
+                        Rectangle().fill(.quaternary)
+                        Image(systemName: "photo.badge.plus")
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(width: 56, height: 56)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
+                    .overlay {
+                        selectionRing(cover == .photo)
+                    }
                 }
                 .buttonStyle(.plain)
-            }
-        }
-        .accessibilityHidden(true)
-    }
-
-    private var field: some View {
-        TextField("playlist_name", text: $name)
-            .font(Theme.Fonts.rowTitle)
-            .multilineTextAlignment(.center)
-            .focused($focused)
-            .submitLabel(.done)
-            .onSubmit {
-                create()
+                .accessibilityLabel(Text("playlist_cover_photo"))
             }
             .padding(.horizontal, Theme.Spacing.listMargin)
+            .padding(.vertical, 3)
+        }
+        .scrollIndicators(.hidden)
     }
 
-    private func create() {
-        guard !saving else { return }
-        saving = true
-        let title: String = name
-        Task {
-            let created: Item? = try? await LibraryActionsKt.createPlaylist(name: title)
-            saving = false
-            if let created {
-                dismiss()
-                onCreated(created)
-            } else {
-                unavailable = true
+    private func coverTile<Content: View>(
+        _ choice: PlaylistCoverChoice,
+        label: LocalizedStringKey,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        Button {
+            withAnimation {
+                cover = choice
+            }
+        } label: {
+            content()
+                .frame(width: 56, height: 56)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
+                .overlay {
+                    selectionRing(cover == choice)
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(label))
+        .accessibilityAddTraits(cover == choice ? .isSelected : [])
+    }
+
+    private func selectionRing(_ selected: Bool) -> some View {
+        RoundedRectangle(cornerRadius: Theme.Radius.button + 3, style: .continuous)
+            .strokeBorder(selected ? Color.primary : Color.clear, lineWidth: 2)
+            .padding(-3)
+    }
+
+    /// Off by default and only offered while YouTube Music sync is possible; a playlist's sync is
+    /// chosen when it is created, as on Android, so Edit details only shows it.
+    @ViewBuilder
+    private var syncRow: some View {
+        if let playlist {
+            if playlist.browseId != nil {
+                Toggle("sync_with_youtube", isOn: .constant(true))
+                    .disabled(true)
+            }
+        } else if canSync {
+            Toggle("sync_with_youtube", isOn: $sync)
+        }
+    }
+
+    private func save() {
+        let title: String = trimmedName
+        guard !saving, !title.isEmpty else { return }
+        let coverChanged: Bool = cover != initialCover
+        var file: String? = nil
+        if coverChanged && cover != .auto {
+            file = writeCover()
+            if file == nil {
+                failure = "playlist_cover_failed"
+                return
             }
         }
+        saving = true
+        failure = nil
+        Task {
+            if let playlist {
+                guard let renamed: KotlinBoolean = try? await LibraryActionsKt.editPlaylist(
+                    playlistId: playlist.id, name: title, cover: file, coverChanged: coverChanged
+                ) else {
+                    PlaylistDetailsSheet.removeCover(file)
+                    saving = false
+                    failure = "playlist_save_failed"
+                    return
+                }
+                if !renamed.boolValue {
+                    NoticeCenter.shared.show(String(localized: "playlist_rename_failed"), symbol: "exclamationmark.triangle")
+                }
+                if coverChanged {
+                    PlaylistDetailsSheet.removeCover(playlist.thumbnail)
+                }
+                dismiss()
+                return
+            }
+            let synced: Bool = sync && canSync
+            guard let created: Item = try? await LibraryActionsKt.createPlaylist(name: title, cover: file, syncWithYouTube: synced) else {
+                PlaylistDetailsSheet.removeCover(file)
+                saving = false
+                failure = "playlist_create_failed"
+                return
+            }
+            if synced && created.browseId == nil {
+                NoticeCenter.shared.show(String(localized: "playlist_created_locally"), symbol: "exclamationmark.triangle")
+            }
+            dismiss()
+            onCreated(created)
+        }
+    }
+
+    /// The chosen gradient or photo as a square JPEG; its file URL, or nil when it could not be written.
+    private func writeCover() -> String? {
+        let renderer: ImageRenderer<AnyView> = ImageRenderer(content: AnyView(chosenArt.frame(width: 600, height: 600).clipped()))
+        renderer.scale = 1
+        guard let data: Data = renderer.uiImage?.jpegData(compressionQuality: 0.85) else { return nil }
+        // A new name each time, as images are cached by their URL.
+        let file: URL = PlaylistDetailsSheet.coversFolder.appending(path: UUID().uuidString + ".jpg")
+        do {
+            try FileManager.default.createDirectory(at: PlaylistDetailsSheet.coversFolder, withIntermediateDirectories: true)
+            try data.write(to: file)
+        } catch {
+            return nil
+        }
+        return file.absoluteString
+    }
+
+    /// Deletes a cover chosen on this device; the stored URL's folder may be out of date, its name is not.
+    static func removeCover(_ url: String?) {
+        guard let url, url.hasPrefix("file:"), let name: String = URL(string: url)?.lastPathComponent else { return }
+        try? FileManager.default.removeItem(at: coversFolder.appending(path: name))
     }
 }
 
-/// A generated playlist cover: a two-colour gradient with the title in the corner.
-struct LibraryPlaylistCover: View {
-    let style: Int
-    let title: String
+/// The Delete playlist question: a device-only playlist is gone for good, a synced one also leaves YouTube Music.
+func playlistDeleteQuestion(_ titles: [String], synced: Bool) -> String {
+    let key: String.LocalizationValue = synced ? "delete_playlist_synced_confirm" : "delete_playlist_device_confirm"
+    return String(format: String(localized: key), ListFormatter.localizedString(byJoining: titles))
+}
 
+/// The colour-gradient playlist covers.
+enum LibraryPlaylistCover {
     static let styleCount: Int = 7
 
     private static let tops: [Int64] = [0x1C1C1E, 0xFF5E7A, 0x7A5AF8, 0x1F9D8B, 0xF2A33A, 0x2D7FF9, 0xC2409F]
     private static let bottoms: [Int64] = [0xD9D9DE, 0xFF2D55, 0x2B1E6B, 0x0B3D3A, 0xE0452B, 0x12306B, 0x4A1240]
 
-    var body: some View {
-        let index: Int = min(max(style, 0), LibraryPlaylistCover.styleCount - 1)
-        LinearGradient(
-            colors: [Color(hex: LibraryPlaylistCover.tops[index]), Color(hex: LibraryPlaylistCover.bottoms[index])],
+    static func gradient(_ style: Int) -> LinearGradient {
+        let index: Int = min(max(style, 0), styleCount - 1)
+        return LinearGradient(
+            colors: [Color(hex: tops[index]), Color(hex: bottoms[index])],
             startPoint: index % 2 == 0 ? UnitPoint.top : UnitPoint.topLeading,
             endPoint: index % 2 == 0 ? UnitPoint.bottom : UnitPoint.bottomTrailing
         )
-        .overlay(alignment: .topLeading) {
-            Text(verbatim: title)
-                .font(Theme.Fonts.detailTitle)
-                .foregroundStyle(Color.white)
-                .lineLimit(2)
-                .padding(14)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
     }
 }
