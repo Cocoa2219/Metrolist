@@ -316,7 +316,8 @@ object IosPlayer {
                 if (observed !== player) return@addPeriodicTimeObserverForInterval
                 // With nothing loaded the position is the one playback will start from.
                 val duration = player.currentItem?.let { durationOf(it, state.value.current) } ?: return@addPeriodicTimeObserverForInterval
-                mutate { it.copy(positionSeconds = secondsOf(time), durationSeconds = duration) }
+                // A stall can report the length as unknown again: keep the one already shown.
+                mutate { it.copy(positionSeconds = secondsOf(time), durationSeconds = duration.takeIf { d -> d > 0 } ?: it.durationSeconds) }
                 publishNowPlaying()
                 // So that an app killed mid-track comes back near where it was.
                 if (state.value.isPlaying && nowMs - savedAtMs >= POSITION_SAVE_INTERVAL_MILLIS) scheduleSave()

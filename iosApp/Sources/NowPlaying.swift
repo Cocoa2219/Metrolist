@@ -1098,7 +1098,8 @@ struct NowPlayingScrubber: View {
 
     var body: some View {
         let duration: Double = max(player.state.durationSeconds, 1)
-        let live: Double = min(1, max(0, player.state.positionSeconds / duration))
+        // While the length is unknown (a track loading) the bar stays empty, not full.
+        let live: Double = player.state.durationSeconds > 0 ? min(1, max(0, player.state.positionSeconds / duration)) : 0
         let fraction: Double = scrub ?? seeking ?? live
         let tint: Color = NowPlayingSession.shared.tint
         VStack(spacing: 2) {
