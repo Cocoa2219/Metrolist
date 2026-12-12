@@ -711,6 +711,7 @@ private struct PrivacySettingsPage: View {
 
 private struct StorageSettingsPage: View {
     private let settings: AppSettings = AppSettings.shared
+    @State private var songCacheBytes: Int64 = IosSongCacheKt.songCacheSizeBytes()
     @State private var imageCacheBytes: Int = StorageSettingsPage.imageCacheUsage()
 
     var body: some View {
@@ -735,6 +736,15 @@ private struct StorageSettingsPage: View {
                 Text("unlimited").tag(-1)
             }
             .disabled(!settings.isOn(BoolSetting.enableSongCache))
+            usageRow(ByteCountFormatter.string(fromByteCount: songCacheBytes, countStyle: .file))
+            SettingsClearButton(
+                title: "clear_song_cache",
+                question: "clear_song_cache_dialog",
+                action: {
+                    IosSongCacheKt.clearSongCache()
+                    songCacheBytes = 0
+                }
+            )
         } header: {
             Text("song_cache")
         }
