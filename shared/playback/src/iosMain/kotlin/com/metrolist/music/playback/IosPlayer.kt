@@ -790,8 +790,8 @@ object IosPlayer {
     /**
      * The track the current one fades into when it ends by itself, or null for a plain transition.
      * Android's rules: the track is longer than the fade, something follows it (itself with
-     * repeat-one), no end-of-song sleep timer waits, and with the gapless setting on the two are not
-     * from the same album.
+     * repeat-one), no end-of-song sleep timer waits, and with the gapless setting on it and the next
+     * track of the queue are not from the same album.
      */
     private fun crossfadeTarget(state: PlayerState, fadeSeconds: Double): PlayerTrack? {
         if (!setting(CrossfadeEnabledKey, false) || fadeSeconds <= 0 || state.durationSeconds <= fadeSeconds) return null
@@ -801,7 +801,9 @@ object IosPlayer {
             state.nextIndex(userInitiated = false)?.let(state.queue::getOrNull)
                 ?: state.autoplayQueue.firstOrNull()?.takeIf { state.autoplay }
                 ?: return null
-        if (setting(CrossfadeGaplessKey, true) && current.album != null && current.album == next.album) return null
+        // Android's gapless check looks at the track behind this one in the queue, also with repeat-one.
+        val following = if (state.repeatMode == RepeatMode.ONE) state.queue.getOrNull(state.index + 1) else next
+        if (setting(CrossfadeGaplessKey, true) && current.album != null && current.album == following?.album) return null
         return next
     }
 
