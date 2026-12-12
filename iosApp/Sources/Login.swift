@@ -79,7 +79,11 @@ private struct LoginWebView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> WKWebView {
-        let webView = WKWebView()
+        // YouTube Music turns away a web view's own user agent ("not optimized for this browser");
+        // with Safari's product tokens it is served as Safari is.
+        let configuration: WKWebViewConfiguration = WKWebViewConfiguration()
+        configuration.applicationNameForUserAgent = "Version/26.0 Mobile/15E148 Safari/604.1"
+        let webView = WKWebView(frame: CGRect.zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         let url = URL(string: "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmusic.youtube.com")!
         webView.load(URLRequest(url: url))
