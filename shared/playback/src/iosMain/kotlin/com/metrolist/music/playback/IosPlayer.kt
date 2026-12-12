@@ -93,6 +93,8 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 import platform.AVFAudio.AVAudioSession
 import platform.AVFAudio.AVAudioSessionCategoryPlayback
@@ -379,7 +381,7 @@ object IosPlayer {
         notifications.addObserverForName(AVAudioSessionInterruptionNotification, null, NSOperationQueue.mainQueue) { notification ->
             val type = (notification?.userInfo?.get(AVAudioSessionInterruptionTypeKey) as? NSNumber)?.unsignedIntegerValue
             if (type == AVAudioSessionInterruptionTypeBegan) {
-                resumesAfterInterruption = state.value.isPlaying
+                resumesAfterInterruption = state.value.isPlaying || haltedAt?.let { it.elapsedNow() < 1.seconds } == true
                 player.pause()
                 halted()
             } else if (type == AVAudioSessionInterruptionTypeEnded) {
@@ -537,7 +539,7 @@ object IosPlayer {
         if (player.rate == 0f) player.volume = 0f
         if (!startPlayer()) return
         fade(to = 1f)
-        mutate { it.copy(isPlaying = true) }
+        mutate { it.copy(isPlaying = true, error = null) }
         publishNowPlaying()
     }
 
@@ -560,26 +562,31 @@ object IosPlayer {
     private fun startPlayer(): Boolean {
         // Every time, not only on load: after a call or another app's playback the session can be inactive,
         // and play() would then start and stop at once, flipping the button to pause and back.
-        val refusal = activateSession()
-        if (refusal != null) {
+        if (!activateSession()) {
             player.volume = outputVolume
-            mutate { it.copy(isPlaying = false, error = refusal) }
+            // The session error's own text is an OSStatus code, not something to show.
+            mutate { it.copy(isPlaying = false, error = "Another app is using audio") }
             publishNowPlaying()
             return false
         }
-        player.play()
-        // play() always starts at normal speed.
-        if (speed != 1f) player.rate = speed
+        runPlayer()
         return true
     }
 
-    /** Null once the session is active, else why not, in the system's words. */
-    private fun activateSession(): String? =
+    private fun runPlayer() {
+        player.play()
+        // play() always starts at normal speed.
+        if (speed != 1f) player.rate = speed
+    }
+
+    private fun activateSession(): Boolean =
         memScoped {
             val error = alloc<ObjCObjectVar<NSError?>>()
-            if (AVAudioSession.sharedInstance().setActive(true, error.ptr)) null
-            else error.value?.localizedDescription ?: "Audio is unavailable"
+            AVAudioSession.sharedInstance().setActive(true, error.ptr)
         }
+
+    /** When [halted] last stopped a playing track: the rate change can arrive before the interruption that caused it. */
+    private var haltedAt: TimeMark? = null
 
     /** Whether the track was playing when an interruption (a call, an alarm) began. */
     private var resumesAfterInterruption = false
@@ -602,10 +609,13 @@ object IosPlayer {
      */
     private fun halted() {
         if (!state.value.isPlaying) return
+        haltedAt = TimeSource.Monotonic.markNow()
         fadeJob?.cancel()
         endCrossfade()
         player.volume = outputVolume
-        mutate { it.copy(isPlaying = false) }
+        // If the stop was the item failing, say so instead of only flipping the button.
+        val failure = player.currentItem?.takeIf { it.status == AVPlayerItemStatusFailed }?.error?.localizedDescription
+        mutate { it.copy(isPlaying = false, error = failure ?: it.error) }
         publishNowPlaying()
     }
 
@@ -953,7 +963,7 @@ object IosPlayer {
             mutableEvents.tryEmit(PlayerEvent.MediaItemTransition(next.track.toMediaMetadata(), TransitionReason.REPEAT))
             scrobble(state.value)
         }
-        startPlayer()
+        runPlayer()
         publishNowPlaying()
         loadMoreIfNeeded()
         loadJob = scope.launch { loadArtwork(next.track) }
