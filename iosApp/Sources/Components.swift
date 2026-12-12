@@ -1285,15 +1285,31 @@ extension View {
     }
 }
 
+/// A page opened from a tile zooms out of it, and back into it when it closes.
+private struct ZoomDestination: ViewModifier {
+    let source: UUID?
+    let namespace: Namespace.ID?
+
+    func body(content: Content) -> some View {
+        if let source, let namespace {
+            content.navigationTransition(.zoom(sourceID: source, in: namespace))
+        } else {
+            content
+        }
+    }
+}
+
 struct RouteView: View {
     let route: Route
 
     @Environment(AppModel.self) private var app: AppModel
+    @Environment(\.zoomNamespace) private var zoomNamespace: Namespace.ID?
     @State private var morphPage: MorphPage = MorphPage()
 
     var body: some View {
         page
             .offlineBanner()
+            .modifier(ZoomDestination(source: app.zoomSources[route], namespace: zoomNamespace))
             .environment(\.morphHeaderID, MorphID(route))
             .morphPage(morphPage)
             .background {

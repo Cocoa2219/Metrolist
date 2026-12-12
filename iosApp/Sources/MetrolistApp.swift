@@ -260,11 +260,13 @@ struct TabRoot: View {
 
     @Environment(AppModel.self) private var app: AppModel
     @State private var rootPage: MorphPage = MorphPage()
+    @Namespace private var zoomNamespace: Namespace.ID
 
     var body: some View {
         NavigationStack(path: path) {
             screen.offlineBanner().browseDestinations().morphPage(rootPage)
         }
+        .environment(\.zoomNamespace, zoomNamespace)
         // A different account or data source invalidates everything that was loaded.
         .id(app.reloadKey)
 

@@ -270,6 +270,8 @@ final class AppModel {
     /// One navigation path per tab.
     var paths: [AppTab: [Route]] = [:]
     let morph: MorphCoordinator = MorphCoordinator()
+    /// The tile each open page grew from.
+    @ObservationIgnored var zoomSources: [Route: UUID] = [:]
     /// Whether the iPad shell (sidebar or top tab bar) is up rather than the Phone tab bar.
     private(set) var padLayout: Bool = UIDevice.current.userInterfaceIdiom == .pad
     /// The library playlists listed in the sidebar.
@@ -383,7 +385,8 @@ final class AppModel {
         showAccount = false
         var path: [Route] = paths[selectedTab] ?? []
         guard path.last != route else { return }
-        morph.beginPush(route, from: anchor)
+        // The page grows from the tile with the system zoom; `RouteView` reads the source back.
+        zoomSources[route] = anchor?.slot?.zoomID
         path.append(route)
         paths[selectedTab] = path
     }

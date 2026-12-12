@@ -82,6 +82,8 @@ final class MorphAnchor {
     @ObservationIgnored var frame: CGRect = CGRect.zero
     @ObservationIgnored weak var page: MorphPage?
     @ObservationIgnored weak var morph: MorphCoordinator?
+    /// The opener a link anchor is in.
+    @ObservationIgnored weak var slot: MorphSlot?
     @ObservationIgnored private var url: String?
     @ObservationIgnored private var image: Image?
     @ObservationIgnored private var imageURL: String?
@@ -125,6 +127,8 @@ final class MorphAnchor {
 @MainActor
 final class MorphSlot {
     weak var anchor: MorphAnchor?
+    /// The zoom source of this opener: unique per tile, so an item on two shelves zooms from the one tapped.
+    let zoomID: UUID = UUID()
 }
 
 /// One navigation page.
@@ -401,6 +405,8 @@ extension EnvironmentValues {
     @Entry var morphHeaderID: MorphID? = nil
     /// Set on the mini player's neighbour rows: they are never the element that flies.
     @Entry var morphDisabled: Bool = false
+    /// Set by `TabRoot`: the namespace of the page zoom transitions.
+    @Entry var zoomNamespace: Namespace.ID? = nil
 }
 
 extension View {
@@ -431,10 +437,30 @@ private struct MorphAnchorModifier: ViewModifier {
     @Environment(\.morphSlot) private var slot: MorphSlot?
     @Environment(\.morphPage) private var page: MorphPage?
     @Environment(\.morphDisabled) private var disabled: Bool
+    @Environment(\.zoomNamespace) private var zoomNamespace: Namespace.ID?
 
     func body(content: Content) -> some View {
         if !disabled, let id, let morph: MorphCoordinator = app?.morph, role != MorphRole.link || slot != nil {
-            content.modifier(MorphAnchored(id: id, role: role, style: style, active: active, morph: morph, slot: slot, page: page))
+            content
+                .modifier(ZoomSource(slot: role == MorphRole.link ? slot : nil, namespace: zoomNamespace, style: style))
+                .modifier(MorphAnchored(id: id, role: role, style: style, active: active, morph: morph, slot: slot, page: page))
+        } else {
+            content
+        }
+    }
+}
+
+/// A tile's artwork is where its page grows from.
+private struct ZoomSource: ViewModifier {
+    let slot: MorphSlot?
+    let namespace: Namespace.ID?
+    let style: MorphStyle
+
+    func body(content: Content) -> some View {
+        if let slot, let namespace {
+            content.matchedTransitionSource(id: slot.zoomID, in: namespace) { (source: EmptyMatchedTransitionSourceConfiguration) in
+                source.clipShape(style.circular ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: style.radius, style: .continuous)))
+            }
         } else {
             content
         }
@@ -489,6 +515,7 @@ private struct MorphAnchored: ViewModifier {
         anchor.isActive = active
         anchor.page = page
         anchor.morph = morph
+        anchor.slot = slot
         return anchor
     }
 }
