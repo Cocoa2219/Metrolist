@@ -195,14 +195,20 @@ struct StatsView: View {
     }
 }
 
-/// The New releases sidebar destination: a grid of albums.
+/// The New releases sidebar destination: YouTube Music's featured release and new music videos.
 struct NewReleasesView: View {
     var body: some View {
         Loader {
-            try await ExploreKt.albumReleases()
-        } content: { (albums: [Item]) in
-            ScrollView {
-                ItemGrid(items: albums).padding(.vertical)
+            try await ExploreKt.releaseShelves()
+        } content: { (shelves: [Shelf]) in
+            if shelves.isEmpty {
+                ContentUnavailableView {
+                    Label("new_releases_unavailable", systemImage: AppTab.newReleases.symbol)
+                }
+            } else {
+                ScrollView {
+                    ShelfList(shelves: shelves).padding(.vertical)
+                }
             }
         }
         .rootTitle(Text(AppTab.newReleases.titleKey))

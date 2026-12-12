@@ -72,7 +72,7 @@ enum AppTab: Hashable {
         case .podcasts: return "filter_podcasts"
         case .stats: return "stats"
         case .charts: return "charts"
-        case .newReleases: return "new_release_albums"
+        case .newReleases: return "new_releases"
         case .moods: return "mood_and_genres"
         case .allPlaylists: return "all_playlists"
         }

@@ -4,7 +4,6 @@ import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.playback.SampleMode
 import com.metrolist.music.viewmodels.ChartsStateHolder
 import com.metrolist.music.viewmodels.MoodAndGenresStateHolder
-import com.metrolist.music.viewmodels.NewReleaseStateHolder
 import com.metrolist.music.viewmodels.YouTubeBrowseStateHolder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
@@ -52,14 +51,16 @@ suspend fun category(id: String): List<Shelf> =
         }
     }
 
-/** New release albums, the ones by artists the user plays first. Not called newReleases: Objective-C gives "new…" methods a meaning. */
+/**
+ * What YouTube Music lists as new: a featured release and new music videos. Its albums list
+ * (FEmusic_new_releases_albums) now answers "not found". Not called newReleases: Objective-C gives "new…" methods a meaning.
+ */
 @Throws(Throwable::class)
-suspend fun albumReleases(): List<Item> =
+suspend fun releaseShelves(): List<Shelf> =
     if (sampleMode) {
-        sample { home().flatMap { it.items }.filter { it.kind == ItemKind.ALBUM }.distinctBy { it.id } }
+        sample { home().filter { it.items.isNotEmpty() } }
     } else {
-        loaded { NewReleaseStateHolder(it, PlatformContext.INSTANCE, SharedDependencies.database) }
-            .newReleaseAlbums.value.toItems().ifEmpty { null }.orLoadFailure()
+        category("FEmusic_new_releases:").filter { it.items.isNotEmpty() }
     }
 
 data class ChartsState(

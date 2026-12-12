@@ -1142,4 +1142,6 @@
     <string name="login_prompt">Log in to see your library and recommendations.</string>
     <string name="logout_confirm_message">Your library and recommendations will no longer be shown on this device.</string>
     <string name="recognition_microphone_denied">Allow microphone access in Settings to recognize music</string>
+    <string name="new_releases">New releases</string>
+    <string name="new_releases_unavailable">New releases aren\'t available right now</string>
 </resources>

@@ -890,7 +890,10 @@ struct ShelfView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.headerToContent) {
-            SectionHeader(title: shelf.title, route: shelf.style == ShelfStyle.topPicks ? nil : Route.items(title: shelf.title, items: shelf.items, more: shelf.moreEndpoint))
+            // A shelf YouTube sends without a title (New releases' featured item) has no heading.
+            if !shelf.title.isEmpty {
+                SectionHeader(title: shelf.title, route: shelf.style == ShelfStyle.topPicks ? nil : Route.items(title: shelf.title, items: shelf.items, more: shelf.moreEndpoint))
+            }
             content
         }
     }
