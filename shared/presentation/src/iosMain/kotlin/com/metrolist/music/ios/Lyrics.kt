@@ -71,6 +71,17 @@ suspend fun refetchLyrics(trackId: String) {
 private fun LyricsEntity.toState(): LyricsState {
     val entries = parseLyricsEntries(lyrics)
     val isSynced = entries.firstOrNull() === LyricsEntry.HEAD_LYRICS_ENTRY
-    val lines = entries.filter { it.text.isNotBlank() }.map { LyricLine(if (isSynced) it.time / 1000.0 else -1.0, it.text) }
+    val lines =
+        entries.filter { it.text.isNotBlank() }.map { entry ->
+            if (isSynced) LyricLine(entry.time / 1000.0, entry.text, entry.timedWords()) else LyricLine(-1.0, entry.text)
+        }
     return LyricsState(isLoading = false, lines = lines, isSynced = isSynced, provider = provider)
+}
+
+private fun LyricsEntry.timedWords(): List<LyricWord> {
+    val words = words.orEmpty()
+    return words.mapIndexed { index, word ->
+        val text = if (word.hasTrailingSpace && index < words.lastIndex) "${word.text} " else word.text
+        LyricWord(text, word.startTime, word.endTime)
+    }
 }

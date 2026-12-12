@@ -96,7 +96,11 @@ enum class LibraryKind { PLAYLISTS, ARTISTS, ALBUMS, SONGS, DOWNLOADED, HISTORY 
 
 data class LibraryOverview(val pinned: List<Item>, val recentlyAdded: List<Item>)
 
-data class LyricLine(val startSeconds: Double, val text: String)
+/** A timed word of a [LyricLine]. [text] ends with the space that follows the word, if there is one. */
+data class LyricWord(val text: String, val startSeconds: Double, val endSeconds: Double)
+
+/** [words] is empty when the lyrics are only timed by line; otherwise the words make up the line. */
+data class LyricLine(val startSeconds: Double, val text: String, val words: List<LyricWord> = emptyList())
 
 data class BrowseCategory(val id: String, val title: String, val colorHex: Long)
 
