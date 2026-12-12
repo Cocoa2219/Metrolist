@@ -21,7 +21,6 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import okio.IOException
 import platform.Foundation.NSData
-import platform.Network._nw_content_context_default_message
 import platform.Network.nw_advertise_descriptor_create_bonjour_service
 import platform.Network.nw_advertise_descriptor_set_txt_record_object
 import platform.Network.nw_browse_descriptor_create_bonjour_service
@@ -48,6 +47,7 @@ import platform.Network.nw_connection_state_cancelled
 import platform.Network.nw_connection_state_failed
 import platform.Network.nw_connection_state_ready
 import platform.Network.nw_connection_t
+import platform.Network.nw_content_context_create
 import platform.Network.nw_endpoint_get_bonjour_service_name
 import platform.Network.nw_endpoint_t
 import platform.Network.nw_listener_cancel
@@ -138,7 +138,9 @@ class NetworkLink(
         // A null destructor makes dispatch_data_create copy the buffer.
         val data = wire.usePinned { dispatch_data_create(it.addressOf(0), wire.size.convert(), null, null) }
         suspendCancellableCoroutine { cont ->
-            nw_connection_send(connection, data, _nw_content_context_default_message, true) { error ->
+            // Not NW_CONNECTION_DEFAULT_MESSAGE_CONTEXT: reading that global into Kotlin raised an ObjC exception
+            // in the block conversion and aborted the app on the first frame. On TCP a context of our own is the same.
+            nw_connection_send(connection, data, nw_content_context_create("frame"), true) { error ->
                 if (error != null) cont.failIfActive("Send failed") else cont.resumeIfActive(Unit)
             }
         }
