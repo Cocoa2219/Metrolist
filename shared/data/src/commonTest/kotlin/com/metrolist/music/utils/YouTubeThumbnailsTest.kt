@@ -1,12 +1,12 @@
 package com.metrolist.music.utils
 
-import org.junit.Assert.assertEquals
-import org.junit.Test
+import kotlin.test.Test
+import kotlin.test.assertEquals
 
-class YouTubeThumbnailInterceptorTest {
+class YouTubeThumbnailsTest {
 
     @Test
-    fun `hqdefault falls back through maxres then sd, dropping the signed query`() {
+    fun `hqdefault falls back through maxres then sd and drops the signed query`() {
         assertEquals(
             listOf(
                 "https://i.ytimg.com/vi/jNQXAC9IVRw/maxresdefault.jpg",

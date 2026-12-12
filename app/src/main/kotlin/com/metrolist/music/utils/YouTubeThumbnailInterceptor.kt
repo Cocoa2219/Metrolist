@@ -14,9 +14,6 @@ import coil3.size.Size
 import coil3.size.pxOrElse
 import java.util.concurrent.ConcurrentHashMap
 
-private val YTIMG_VIDEO_THUMBNAIL_PATTERN =
-    Regex("^(https://i\\.ytimg\\.com/vi/[^/]+/)(default|mqdefault|hqdefault|sddefault)\\.jpg(\\?.*)?$")
-
 private const val LARGE_IMAGE_PX = 544
 
 /**
@@ -44,14 +41,4 @@ class YouTubeThumbnailInterceptor : Interceptor {
 
     private fun Size.isLarge() =
         maxOf(width.pxOrElse { Int.MAX_VALUE }, height.pxOrElse { Int.MAX_VALUE }) >= LARGE_IMAGE_PX
-}
-
-internal fun higherResThumbnailCandidates(url: String): List<String> {
-    val match = YTIMG_VIDEO_THUMBNAIL_PATTERN.matchEntire(url) ?: return emptyList()
-    val base = match.groupValues[1]
-    return if (match.groupValues[2] == "sddefault") {
-        listOf("${base}maxresdefault.jpg")
-    } else {
-        listOf("${base}maxresdefault.jpg", "${base}sddefault.jpg")
-    }
 }

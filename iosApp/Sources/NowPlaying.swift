@@ -573,7 +573,7 @@ struct NowPlayingPadLandscapeLayout: View {
 
 // MARK: - Artwork
 
-/// The current cover as a rounded square that takes the width it is offered.
+/// The current cover as a rounded square that takes the width it is offered; a music video keeps its 16:9 frame.
 struct NowPlayingCoverImage: View {
     let radius: CGFloat
     let namespace: Namespace.ID?
@@ -589,20 +589,21 @@ struct NowPlayingCoverImage: View {
     }
 
     private var base: NowPlayingCover {
-        NowPlayingCover(url: player.current?.artworkUrl, radius: radius)
+        NowPlayingCover(url: player.current?.artworkUrl, radius: radius, video: player.current?.isVideo == true)
     }
 }
 
-/// A cover as a rounded square that takes the width it is offered.
+/// A cover as a rounded square that takes the width it is offered; a music video's is 16:9 and fits the same space.
 struct NowPlayingCover: View {
     let url: String?
     let radius: CGFloat
+    var video: Bool = false
 
     var body: some View {
         Color.clear
-            .aspectRatio(1, contentMode: .fit)
+            .aspectRatio(video ? 16.0 / 9.0 : 1, contentMode: .fit)
             .overlay {
-                RemoteImage(url: url, pixels: NowPlayingMetrics.coverPixels)
+                RemoteImage(url: url, pixels: NowPlayingMetrics.coverPixels, video: video)
             }
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
@@ -655,17 +656,22 @@ struct NowPlayingArtwork: View {
                 shadow: MorphShadow(color: Color.black.opacity(0.3), radius: (player.isPlaying ? 24 : 14) * scale, y: (player.isPlaying ? 12 : 7) * scale)
             )
         )
-        // The anchor and the matched geometry sit on the container: during a slide two covers exist at once.
-        if let namespace {
-            anchored.matchedGeometryEffect(id: "nowPlayingCover", in: namespace)
-        } else {
-            anchored
-        }
+        // The slot stays square; a music video's 16:9 cover is centred in it and is the frame that flies.
+        Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                // The anchor and the matched geometry sit on the container: during a slide two covers exist at once.
+                if let namespace {
+                    anchored.matchedGeometryEffect(id: "nowPlayingCover", in: namespace)
+                } else {
+                    anchored
+                }
+            }
     }
 
     private var covers: some View {
         ZStack {
-            NowPlayingCover(url: player.current?.artworkUrl, radius: Theme.Radius.nowPlayingArtwork)
+            NowPlayingCover(url: player.current?.artworkUrl, radius: Theme.Radius.nowPlayingArtwork, video: player.current?.isVideo == true)
                 .id(player.currentID ?? "")
                 .transition(slide)
         }
@@ -741,8 +747,11 @@ struct NowPlayingFullBleedArt: View {
 
     var body: some View {
         GeometryReader { full in
-            RemoteImage(url: player.current?.artworkUrl, pixels: NowPlayingMetrics.coverPixels)
-                .frame(width: full.size.width, height: NowPlayingFullBleedArt.height(in: full.size))
+            let slot: CGSize = CGSize(width: full.size.width, height: NowPlayingFullBleedArt.height(in: full.size))
+            let video: Bool = player.current?.isVideo == true
+            let art: CGSize = video ? NowPlayingFullBleedArt.videoSize(in: slot) : slot
+            RemoteImage(url: player.current?.artworkUrl, pixels: NowPlayingMetrics.coverPixels, video: video)
+                .frame(width: art.width, height: art.height)
                 .clipped()
                 .morphAnchor(MorphID.nowPlaying, role: MorphRole.cover, style: MorphStyle(fade: MorphFade.bottom(from: 0.82)))
                 .mask {
@@ -756,6 +765,7 @@ struct NowPlayingFullBleedArt: View {
                         endPoint: .bottom
                     )
                 }
+                .frame(width: slot.width, height: slot.height)
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
@@ -765,6 +775,12 @@ struct NowPlayingFullBleedArt: View {
     /// Leaves room for the title, the control stack and the bottom bar below the artwork.
     static func height(in size: CGSize) -> CGFloat {
         min(size.width, max(200, size.height - 390))
+    }
+
+    /// The largest 16:9 frame inside `slot`.
+    static func videoSize(in slot: CGSize) -> CGSize {
+        let width: CGFloat = min(slot.width, slot.height * 16.0 / 9.0)
+        return CGSize(width: width, height: width * 9.0 / 16.0)
     }
 }
 
@@ -799,14 +815,15 @@ struct NowPlayingCompactHeader: View {
 
     var body: some View {
         HStack(spacing: 12) {
+            // The anchor is inside the square frame, so that a music video's 16:9 thumbnail is the frame that flies.
             NowPlayingCoverImage(radius: 8, namespace: namespace)
-                .frame(width: Theme.Size.nowPlayingThumbnail, height: Theme.Size.nowPlayingThumbnail)
                 .morphAnchor(
                     MorphID.nowPlaying,
                     role: MorphRole.cover,
                     style: MorphStyle(radius: 8, shadow: MorphShadow(color: Color.black.opacity(0.25), radius: 8, y: 4))
                 )
                 .shadow(color: Color.black.opacity(0.25), radius: 8, x: 0, y: 4)
+                .frame(width: Theme.Size.nowPlayingThumbnail, height: Theme.Size.nowPlayingThumbnail)
                 .accessibilityHidden(true)
             NowPlayingTitleRow(dimsArtist: true, showsCircles: showsCircles)
         }

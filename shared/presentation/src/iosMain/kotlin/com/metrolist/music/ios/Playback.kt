@@ -48,5 +48,5 @@ fun itemOf(track: PlayerTrack): Item =
         album = track.album,
         albumId = track.albumId,
         metadata = track.metadata,
-        isVideo = track.metadata?.isVideoSong == true,
+        isVideo = track.isVideo,
     )

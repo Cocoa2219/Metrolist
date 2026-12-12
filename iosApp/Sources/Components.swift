@@ -8,13 +8,15 @@ import SwiftUI
 struct RemoteImage: View {
     let url: String?
     let pixels: Int
+    /// A music video's frame: its 16:9 source in place of the square crop.
+    var video: Bool = false
 
     @Environment(\.morphAnchor) private var anchor: MorphAnchor?
 
     var body: some View {
         // The image a flight arrived with stands in until this size of it has loaded.
         let held: Image? = anchor?.placeholder
-        AsyncImage(url: resolved) { image in
+        AsyncImage(url: video ? VideoArtwork.shared.url(for: url) : resolved) { image in
             image.resizable().aspectRatio(contentMode: .fill)
                 .onAppear {
                     anchor?.loaded(image, url: url)
@@ -29,11 +31,51 @@ struct RemoteImage: View {
         .onChange(of: url, initial: true) { (_: String?, new: String?) in
             anchor?.show(url: new)
         }
+        .task(id: video ? url : nil) {
+            if video, let url {
+                await VideoArtwork.shared.resolve(url, pixels: pixels)
+            }
+        }
     }
 
     private var resolved: URL? {
         guard let sized: String = BrowseKt.artworkUrl(url: url, pixels: Int32(pixels)) else { return nil }
         return URL(string: sized)
+    }
+}
+
+/// Which thumbnail of a music video to show, asked once per video: the sharper ones are not published
+/// for every video, and a missing one answers with a grey stand-in picture instead of failing to load.
+@MainActor
+@Observable
+final class VideoArtwork {
+    static let shared: VideoArtwork = VideoArtwork()
+
+    private var urls: [String: URL] = [:]
+
+    func url(for source: String?) -> URL? {
+        guard let source else { return nil }
+        return urls[source]
+    }
+
+    func resolve(_ source: String, pixels: Int) async {
+        guard urls[source] == nil else { return }
+        let candidates: [URL] = BrowseKt.videoArtworkUrls(url: source, widthPixels: Int32(pixels))
+            .compactMap { (candidate: String) -> URL? in URL(string: candidate) }
+        var found: URL? = candidates.last
+        for candidate: URL in candidates.dropLast() {
+            var request: URLRequest = URLRequest(url: candidate)
+            request.httpMethod = "HEAD"
+            let answer: (Data, URLResponse)? = try? await URLSession.shared.data(for: request)
+            if (answer?.1 as? HTTPURLResponse)?.statusCode == 200 {
+                found = candidate
+                break
+            }
+        }
+        // A cancelled request also ends up here; it says nothing about which thumbnails exist.
+        if !Task.isCancelled {
+            urls[source] = found
+        }
     }
 }
 

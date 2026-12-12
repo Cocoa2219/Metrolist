@@ -11,6 +11,7 @@ import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.SampleMode
 import com.metrolist.music.ui.utils.resize
+import com.metrolist.music.utils.higherResThumbnailCandidates
 import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
@@ -115,6 +116,16 @@ fun artworkUrl(url: String?, pixels: Int): String? {
     if (url == null) return null
     val size = ARTWORK_SIZES.firstOrNull { it >= pixels } ?: ARTWORK_SIZES.last()
     return if ("dzcdn.net" in url) url.replace(DEEZER_SIZE, "/${size}x$size-") else url.resize(size, size)
+}
+
+/**
+ * Where to load a music video's frame from at [widthPixels] wide, best first; never the square crop.
+ * Only the last one is sure to exist, so the caller has to ask before it shows an earlier one.
+ */
+fun videoArtworkUrls(url: String?, widthPixels: Int): List<String> {
+    if (url == null) return emptyList()
+    val width = ARTWORK_SIZES.firstOrNull { it >= widthPixels } ?: ARTWORK_SIZES.last()
+    return higherResThumbnailCandidates(url) + url.resize(width = width)
 }
 
 fun isSampleMode(): Boolean = SampleMode.isEnabled

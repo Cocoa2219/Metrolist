@@ -15,7 +15,9 @@ data class PlayerTrack(
     val isExplicit: Boolean = false,
     /** What the track was queued from, when that was a [MediaMetadata]; the other fields are its display form. */
     val metadata: MediaMetadata? = null,
-)
+) {
+    val isVideo: Boolean get() = metadata?.isVideoSong == true
+}
 
 enum class RepeatMode { OFF, ALL, ONE }
 
