@@ -719,6 +719,8 @@ class SyncUtils(
             throw e
         } catch (e: Exception) {
             Logger.e("Error during full sync", e)
+            // Only in memory: a failed sync is not retried on every screen, but is at the next launch.
+            cachedLastSyncEpoch = nowLocalDateTime().toEpochSecondsUtc()
         }
     }
 
