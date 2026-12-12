@@ -29,7 +29,7 @@ struct RemoteImage: View {
                 Rectangle().fill(.quaternary)
                     .overlay {
                         Image(systemName: "music.note")
-                            .font(.system(size: CGFloat(pixels) / 12))
+                            .font(.system(size: CGFloat(pixels) / 6))
                             .foregroundStyle(.secondary)
                     }
             } else {
