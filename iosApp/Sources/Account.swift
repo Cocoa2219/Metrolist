@@ -891,6 +891,8 @@ private struct LastFMSettingsPage: View {
             )
         } header: {
             Text("scrobbling_configuration")
+        } footer: {
+            Text("lastfm_scrobbling_footer")
         }
         .disabled(username.isEmpty || !settings.isOn(BoolSetting.lastfmScrobbling))
     }
@@ -986,6 +988,8 @@ private struct ListenTogetherSettingsPage: View {
     @Environment(AppModel.self) private var app: AppModel
     private let settings: AppSettings = AppSettings.shared
     @State private var showJoin: Bool = false
+    @State private var confirmsEnd: Bool = false
+    @State private var copiedCode: Bool = false
     @State private var joinCode: String = ""
 
     var body: some View {
@@ -1038,6 +1042,10 @@ private struct ListenTogetherSettingsPage: View {
                 .disabled(inRoom)
         } header: {
             Text("listen_together_username")
+        } footer: {
+            if !inRoom {
+                Text("listen_together_username_hint")
+            }
         }
     }
 
@@ -1051,7 +1059,7 @@ private struct ListenTogetherSettingsPage: View {
             }
             statusRows(state)
         } footer: {
-            Text("listen_together_create_room_desc")
+            Text("listen_together_lobby_footer")
         }
         // The sample catalogue's songs mean nothing to the other people in a room.
         .disabled(trimmedName.isEmpty || app.sampleMode)
@@ -1059,19 +1067,42 @@ private struct ListenTogetherSettingsPage: View {
 
     private func roomSection(_ state: ListenTogetherUiState, roomCode: String) -> some View {
         Section {
-            HStack {
-                Text("listen_together_room_code")
-                Spacer(minLength: 8)
-                Text(verbatim: roomCode)
-                    .font(Theme.Fonts.headline.monospaced())
-                    .textSelection(.enabled)
+            Button {
+                UIPasteboard.general.string = roomCode
+                copiedCode = true
+            } label: {
+                HStack {
+                    Text("listen_together_room_code")
+                    Spacer(minLength: 8)
+                    Text(verbatim: roomCode)
+                        .font(Theme.Fonts.headline.monospaced())
+                    Image(systemName: copiedCode ? "checkmark" : "doc.on.doc")
+                        .foregroundStyle(.secondary)
+                        .contentTransition(.symbolEffect(.replace))
+                }
             }
-            ShareLink(item: roomCode) {
-                Label("share", systemImage: "square.and.arrow.up")
+            .foregroundStyle(.primary)
+            .accessibilityHint(Text(copiedCode ? "copied" : "copy"))
+            .sensoryFeedback(.success, trigger: copiedCode) { (_: Bool, copied: Bool) -> Bool in copied }
+            .task(id: copiedCode) {
+                guard copiedCode else { return }
+                try? await Task.sleep(for: .seconds(2))
+                copiedCode = false
             }
             statusRows(state)
-            Button("leave_room", role: .destructive) {
-                ListenTogetherKt.leaveRoom()
+            if state.isHost {
+                Button("end_room", role: .destructive) {
+                    confirmsEnd = true
+                }
+                .confirmationDialog(Text("end_room_confirm_message"), isPresented: $confirmsEnd, titleVisibility: .visible) {
+                    Button("end_room", role: .destructive) {
+                        ListenTogetherKt.leaveRoom()
+                    }
+                }
+            } else {
+                Button("leave_room", role: .destructive) {
+                    ListenTogetherKt.leaveRoom()
+                }
             }
         } header: {
             Text(roleTitle(isHost: state.isHost))
@@ -1164,7 +1195,7 @@ private struct ListenTogetherSettingsPage: View {
     private func optionsSection(inRoom: Bool) -> some View {
         Section {
             SettingsCommitField(
-                title: "listen_together_server_url",
+                title: "listen_together_server",
                 setting: TextSetting.listenTogetherServerUrl,
                 isValid: { (url: String) -> Bool in
                     ["ws://", "wss://", "http://", "https://"].contains { (scheme: String) -> Bool in url.hasPrefix(scheme) }
