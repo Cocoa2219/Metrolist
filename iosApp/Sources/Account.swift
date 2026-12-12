@@ -395,6 +395,7 @@ private struct AppearanceSettingsPage: View {
                 Text("follow_theme").tag("DEFAULT")
                 Text("gradient").tag("GRADIENT")
                 Text("player_background_blur").tag("BLUR")
+                Text("player_background_dynamic").tag("DYNAMIC")
             }
             SettingsToggle("enable_swipe_thumbnail", isOn: settings.binding(BoolSetting.swipeThumbnail))
         } header: {

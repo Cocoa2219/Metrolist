@@ -292,7 +292,8 @@ struct NowPlayingDragOffset: ViewModifier {
 // MARK: - Background
 
 /// The flat-to-dark artwork gradient; behind lyrics and the queue (and on iPad) a slow mesh of the
-/// artwork's colours, darkened so that white text stays readable.
+/// artwork's colours, darkened so that white text stays readable. That is Android's DEFAULT player
+/// background; GRADIENT never shows the mesh, DYNAMIC always does, and BLUR shows the blurred cover.
 struct NowPlayingBackdrop: View {
     let showsMesh: Bool
 
@@ -300,6 +301,8 @@ struct NowPlayingBackdrop: View {
 
     var body: some View {
         let palette: ArtworkPalette? = NowPlayingSession.shared.palette
+        let style: String = AppSettings.shared.text(TextSetting.playerBackgroundStyle)
+        let meshed: Bool = style == "DYNAMIC" || (style == "DEFAULT" && showsMesh)
         ZStack {
             LinearGradient(
                 stops: [
@@ -310,13 +313,25 @@ struct NowPlayingBackdrop: View {
                 startPoint: .top,
                 endPoint: .bottom
             )
-            if showsMesh, let palette, palette.grid.count == 9 {
+            if style == "BLUR" {
+                Color.clear
+                    .overlay {
+                        RemoteImage(url: player.current?.artworkUrl, pixels: 200)
+                    }
+                    .clipped()
+                    .blur(radius: 50, opaque: true)
+                    .overlay {
+                        Color.black.opacity(0.42)
+                    }
+                    .transition(.opacity)
+            } else if meshed, let palette, palette.grid.count == 9 {
                 NowPlayingMesh(colors: palette.grid, paused: !player.isPlaying)
                     .transition(.opacity)
             }
         }
         .animation(.easeInOut(duration: 0.6), value: palette)
-        .animation(.easeInOut(duration: 0.6), value: showsMesh)
+        .animation(.easeInOut(duration: 0.6), value: meshed)
+        .animation(.easeInOut(duration: 0.6), value: style)
     }
 }
 
