@@ -9,6 +9,10 @@ import com.metrolist.music.constants.AddToPlaylistPositionKey
 import com.metrolist.music.constants.AudioNormalizationKey
 import com.metrolist.music.constants.AutoLoadMoreKey
 import com.metrolist.music.constants.AutoSkipNextOnErrorKey
+import com.metrolist.music.constants.ConnectDeviceNameKey
+import com.metrolist.music.constants.ConnectEnabledKey
+import com.metrolist.music.constants.ConnectRelayEnabledKey
+import com.metrolist.music.constants.ConnectRelayUrlKey
 import com.metrolist.music.constants.ContentCountryKey
 import com.metrolist.music.constants.ContentLanguageKey
 import com.metrolist.music.constants.CountryCodeToName
@@ -32,6 +36,7 @@ import com.metrolist.music.constants.LastFMUseNowPlaying
 import com.metrolist.music.constants.LastFMUseSendLikes
 import com.metrolist.music.constants.ListenTogetherAutoApprovalKey
 import com.metrolist.music.constants.ListenTogetherAutoApproveSuggestionsKey
+import com.metrolist.music.constants.ListenTogetherServerUrlKey
 import com.metrolist.music.constants.ListenTogetherSyncVolumeKey
 import com.metrolist.music.constants.ListenTogetherUsernameKey
 import com.metrolist.music.constants.LyricsAnimationStyle
@@ -70,6 +75,7 @@ import com.metrolist.music.constants.SwipeToRemoveSongKey
 import com.metrolist.music.constants.SwipeToSongKey
 import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.ioDispatcher
+import com.metrolist.music.listentogether.ListenTogetherServers
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.safeDataStoreEdit
 import kotlinx.coroutines.CoroutineScope
@@ -122,6 +128,8 @@ enum class BoolSetting(internal val key: Preferences.Key<Boolean>, internal val 
     LISTEN_TOGETHER_AUTO_APPROVE_JOINS(ListenTogetherAutoApprovalKey, false),
     LISTEN_TOGETHER_AUTO_APPROVE_SUGGESTIONS(ListenTogetherAutoApproveSuggestionsKey, false),
     LISTEN_TOGETHER_SYNC_VOLUME(ListenTogetherSyncVolumeKey, true),
+    CONNECT_ENABLED(ConnectEnabledKey, false),
+    CONNECT_RELAY_ENABLED(ConnectRelayEnabledKey, false),
     SLEEP_TIMER_STOP_AFTER_CURRENT_SONG(SleepTimerStopAfterCurrentSongKey, false),
     SLEEP_TIMER_FADE_OUT(SleepTimerFadeOutKey, false),
 }
@@ -143,6 +151,11 @@ enum class TextSetting(internal val key: Preferences.Key<String>, internal val d
     LYRICS_TEXT_POSITION(LyricsTextPositionKey, "LEFT"),
     LYRICS_ANIMATION_STYLE(LyricsAnimationStyleKey, LyricsAnimationStyle.APPLE.name),
     LISTEN_TOGETHER_USERNAME(ListenTogetherUsernameKey, ""),
+    LISTEN_TOGETHER_SERVER_URL(ListenTogetherServerUrlKey, ListenTogetherServers.defaultServerUrl),
+
+    /** Empty: the device's own name. */
+    CONNECT_DEVICE_NAME(ConnectDeviceNameKey, ""),
+    CONNECT_RELAY_URL(ConnectRelayUrlKey, ""),
 }
 
 enum class IntSetting(internal val key: Preferences.Key<Int>, internal val default: Int) {

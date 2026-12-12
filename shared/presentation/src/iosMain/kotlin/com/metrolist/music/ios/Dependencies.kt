@@ -57,6 +57,7 @@ object SharedDependencies : KoinComponent {
     val syncUtils: SyncUtils by inject()
     internal val lyricsHelper: LyricsHelper by inject()
     val networkConnectivity: NetworkConnectivityObserver by inject()
+    val connectManager: ConnectManager by inject()
     val connectPlayback: ConnectPlayback by inject()
     val listenTogetherManager: ListenTogetherManager by inject()
     val audioRecorder: AudioRecorder by inject()
