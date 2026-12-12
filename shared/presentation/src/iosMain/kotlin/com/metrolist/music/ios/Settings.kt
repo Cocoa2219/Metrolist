@@ -18,6 +18,7 @@ import com.metrolist.music.constants.ContentLanguageKey
 import com.metrolist.music.constants.CountryCodeToName
 import com.metrolist.music.constants.CrossfadeDurationKey
 import com.metrolist.music.constants.CrossfadeEnabledKey
+import com.metrolist.music.constants.CrossfadeGaplessKey
 import com.metrolist.music.constants.DarkModeKey
 import com.metrolist.music.constants.DefaultOpenTabKey
 import com.metrolist.music.constants.EnableBetterLyricsKey
@@ -99,6 +100,7 @@ enum class BoolSetting(internal val key: Preferences.Key<Boolean>, internal val 
     SHOW_LIKED_PLAYLIST(ShowLikedPlaylistKey, true),
     SHOW_DOWNLOADED_PLAYLIST(ShowDownloadedPlaylistKey, true),
     CROSSFADE(CrossfadeEnabledKey, false),
+    CROSSFADE_GAPLESS(CrossfadeGaplessKey, true),
     AUDIO_NORMALIZATION(AudioNormalizationKey, true),
     PERSISTENT_QUEUE(PersistentQueueKey, true),
     AUTO_LOAD_MORE(AutoLoadMoreKey, true),

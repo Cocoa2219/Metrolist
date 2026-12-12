@@ -451,6 +451,11 @@ private struct PlayerSettingsPage: View {
             SettingsToggle("crossfade", detail: "crossfade_desc", isOn: settings.binding(BoolSetting.crossfade))
             if settings.isOn(BoolSetting.crossfade) {
                 crossfadeRow
+                SettingsToggle(
+                    "crossfade_gapless",
+                    detail: "crossfade_gapless_desc",
+                    isOn: settings.binding(BoolSetting.crossfadeGapless)
+                )
             }
             SettingsToggle("audio_normalization", isOn: settings.binding(BoolSetting.audioNormalization))
         } header: {
