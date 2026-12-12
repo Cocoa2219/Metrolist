@@ -73,6 +73,12 @@ private val answers: Job by lazy {
                     waiting.value = null
                     failure.value = localizedString("listen_together_error")
                 }
+                // A request that was already sent is not sent again after the socket closes.
+                is ListenTogetherEvent.Disconnected ->
+                    if (waiting.value != null) {
+                        waiting.value = null
+                        failure.value = localizedString("listen_together_error")
+                    }
                 is ListenTogetherEvent.ServerError -> {
                     waiting.value = null
                     failure.value = event.message.ifBlank { localizedString("listen_together_error") }
