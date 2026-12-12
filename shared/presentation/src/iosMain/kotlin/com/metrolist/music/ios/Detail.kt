@@ -241,11 +241,17 @@ class PlaylistModel(private val playlistId: String) : DetailModel() {
     private fun observeLocal() {
         val holder = LocalPlaylistStateHolder(scope, PlatformContext.INSTANCE, SharedDependencies.database, playlistId)
         scope.launch {
-            combine(holder.playlist, holder.playlistSongs.settled()) { playlist, songs ->
+            // A synced playlist's description is only on YouTube Music; the holder fetches its page anyway.
+            combine(holder.playlist, holder.playlistSongs.settled(), holder.onlinePlaylist) { playlist, songs, online ->
                 DetailState(
                     detail = playlist?.let {
                         libraryDetail(it.title, it.thumbnails.firstOrNull(), songs.map { each -> each.song })
-                            .copy(isEditable = it.playlist.isEditable, browseId = it.playlist.browseId)
+                            .copy(
+                                isEditable = it.playlist.isEditable,
+                                browseId = it.playlist.browseId,
+                                trackPositions = songs.map { each -> each.map.position },
+                                about = online?.description,
+                            )
                     },
                     isLoading = playlist == null,
                     inLibrary = playlist?.playlist?.bookmarkedAt != null,
@@ -417,6 +423,6 @@ internal suspend fun allSongs(page: PlaylistPage): List<SongItem> {
 suspend fun removeSongFromPlaylist(playlistId: String, songId: String): Int? {
     if (SampleMode.isEnabled) return null
     val map = SharedDependencies.database.playlistSongMaps(playlistId, 0).firstOrNull { it.songId == songId } ?: return null
-    removeFromPlaylist(playlistId, map.position)
+    removeFromPlaylist(playlistId, map.position, map.songId)
     return map.position
 }

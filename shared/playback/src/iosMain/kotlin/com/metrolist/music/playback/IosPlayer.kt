@@ -153,6 +153,7 @@ import platform.MediaPlayer.MPNowPlayingInfoCenter
 import platform.MediaPlayer.MPNowPlayingInfoPropertyElapsedPlaybackTime
 import platform.MediaPlayer.MPNowPlayingInfoPropertyPlaybackRate
 import platform.MediaPlayer.MPRemoteCommandCenter
+import platform.MediaPlayer.MPRemoteCommandHandlerStatusCommandFailed
 import platform.MediaPlayer.MPRemoteCommandHandlerStatusSuccess
 import platform.UIKit.UIImage
 import platform.darwin.dispatch_get_main_queue
@@ -407,9 +408,20 @@ object IosPlayer {
         commands.playCommand.addTargetWithHandler { _ -> resume(); MPRemoteCommandHandlerStatusSuccess }
         commands.pauseCommand.addTargetWithHandler { _ -> pause(); MPRemoteCommandHandlerStatusSuccess }
         commands.togglePlayPauseCommand.addTargetWithHandler { _ -> togglePlayPause(); MPRemoteCommandHandlerStatusSuccess }
-        commands.nextTrackCommand.addTargetWithHandler { _ -> next(); MPRemoteCommandHandlerStatusSuccess }
-        commands.previousTrackCommand.addTargetWithHandler { _ -> previous(); MPRemoteCommandHandlerStatusSuccess }
+        // A Listen Together guest follows the host and may not skip or seek, here as in the app.
+        val guest = { IosPlayerController.shouldBlockPlaybackChanges?.invoke() == true }
+        commands.nextTrackCommand.addTargetWithHandler { _ ->
+            if (guest()) return@addTargetWithHandler MPRemoteCommandHandlerStatusCommandFailed
+            next()
+            MPRemoteCommandHandlerStatusSuccess
+        }
+        commands.previousTrackCommand.addTargetWithHandler { _ ->
+            if (guest()) return@addTargetWithHandler MPRemoteCommandHandlerStatusCommandFailed
+            previous()
+            MPRemoteCommandHandlerStatusSuccess
+        }
         commands.changePlaybackPositionCommand.addTargetWithHandler { event ->
+            if (guest()) return@addTargetWithHandler MPRemoteCommandHandlerStatusCommandFailed
             (event as? MPChangePlaybackPositionCommandEvent)?.let { seek(it.positionTime) }
             MPRemoteCommandHandlerStatusSuccess
         }

@@ -30,6 +30,10 @@ struct MiniPlayer: View {
                     Spacer(minLength: 0)
                 }
             }
+            if !isInline {
+                ListenTogetherBadge()
+                    .foregroundStyle(.secondary)
+            }
             PlayPauseButton(glyphSize: 17)
             if !isInline {
                 Button {
@@ -41,7 +45,7 @@ struct MiniPlayer: View {
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .disabled(!player.hasTrack)
+                .disabled(!player.hasTrack || player.isGuest)
             }
         }
         .padding(.leading, isInline ? 12 : 16)
@@ -84,7 +88,8 @@ struct MiniPlayerLabels: View {
     }
 }
 
-/// Play / pause for the current track; a spinner while a stream is being resolved.
+/// Play / pause for the current track; a spinner while a stream is being resolved. A Listen Together
+/// guest mutes and unmutes instead, as on Android.
 struct PlayPauseButton: View {
     let glyphSize: CGFloat
 
@@ -95,10 +100,10 @@ struct PlayPauseButton: View {
             player.togglePlayPause()
         } label: {
             ZStack {
-                if player.isLoading {
+                if player.isLoading && !player.isGuest {
                     ProgressView()
                 } else {
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                    Image(systemName: PlayPauseButton.symbol(player))
                         .font(.system(size: glyphSize))
                         .contentTransition(.symbolEffect(.replace))
                 }
@@ -108,6 +113,38 @@ struct PlayPauseButton: View {
         }
         .buttonStyle(.plain)
         .disabled(!player.hasTrack)
+        .accessibilityLabel(Text(PlayPauseButton.label(player)))
+    }
+
+    static func symbol(_ player: PlayerModel) -> String {
+        if player.isGuest {
+            return player.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill"
+        }
+        return player.isPlaying ? "pause.fill" : "play.fill"
+    }
+
+    static func label(_ player: PlayerModel) -> LocalizedStringKey {
+        if player.isGuest {
+            return player.isMuted ? "unmute" : "mute"
+        }
+        return player.isPlaying ? "pause" : "play"
+    }
+}
+
+/// While in a Listen Together room: a people glyph with the number of people in it.
+struct ListenTogetherBadge: View {
+    var body: some View {
+        if let count: Int = ListenTogetherModel.shared.listenerCount {
+            HStack(spacing: 3) {
+                Image(systemName: "person.2.fill")
+                Text(verbatim: String(count))
+                    .monospacedDigit()
+            }
+            .font(.caption.weight(.semibold))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text("connected_users"))
+            .accessibilityValue(Text(verbatim: String(count)))
+        }
     }
 }
 
@@ -123,6 +160,9 @@ struct PadMiniPlayer: View {
         HStack(spacing: 0) {
             transport
             track
+            ListenTogetherBadge()
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
             trailingButtons
         }
         .padding(.leading, 15)
@@ -144,16 +184,20 @@ struct PadMiniPlayer: View {
             modeButton(systemImage: "shuffle", isOn: player.shuffle) {
                 player.toggleShuffle()
             }
+            .disabled(player.isGuest)
             glyphButton(systemImage: "backward.fill", size: 20) {
                 player.previous()
             }
+            .disabled(player.isGuest)
             PlayPauseButton(glyphSize: 28)
             glyphButton(systemImage: "forward.fill", size: 20) {
                 player.next()
             }
+            .disabled(player.isGuest)
             modeButton(systemImage: player.repeatMode == RepeatMode.one ? "repeat.1" : "repeat", isOn: player.repeatMode != RepeatMode.off) {
                 player.cycleRepeatMode()
             }
+            .disabled(player.isGuest)
         }
         .disabled(!player.hasTrack)
     }
@@ -383,8 +427,8 @@ struct MiniPlayerPager<Row: View>: View {
                 let isHorizontal: Bool = horizontal ?? (abs(translation.width) > abs(translation.height))
                 horizontal = isHorizontal
                 guard isHorizontal else { return }
-                let neighbour: PlayerTrack? = translation.width < 0 ? player.nextTrack : player.previousTrack
-                // Rubber band where the queue ends.
+                let neighbour: PlayerTrack? = player.isGuest ? nil : (translation.width < 0 ? player.nextTrack : player.previousTrack)
+                // Rubber band where the queue ends, and for a Listen Together guest, who may not skip.
                 offset = neighbour != nil ? translation.width : translation.width / 4
             }
             .onEnded { (value: DragGesture.Value) in
@@ -393,7 +437,7 @@ struct MiniPlayerPager<Row: View>: View {
     }
 
     private func ended(_ value: DragGesture.Value) {
-        guard player.hasTrack, !committing, horizontal == true, width > 0 else { return }
+        guard player.hasTrack, !player.isGuest, !committing, horizontal == true, width > 0 else { return }
         let x: CGFloat = value.translation.width
         let predicted: CGFloat = value.predictedEndTranslation.width
         let far: Bool = abs(x) > width / 3

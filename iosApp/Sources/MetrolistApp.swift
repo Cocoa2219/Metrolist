@@ -64,6 +64,9 @@ struct RootView: View {
             await ListenTogetherModel.shared.observe()
         }
         .task {
+            await ListenTogetherModel.shared.observeHostVolume()
+        }
+        .task {
             await DetailDownloadStore.shared.observe()
         }
         .task {

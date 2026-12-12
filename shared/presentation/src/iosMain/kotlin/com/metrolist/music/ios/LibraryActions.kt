@@ -347,30 +347,47 @@ fun deletePlaylist(playlistId: String) {
 }
 
 /** [position] is the song's place in the playlist's own order, from 0. */
-fun removeFromPlaylist(playlistId: String, position: Int) {
+fun removeFromPlaylist(playlistId: String, position: Int, songId: String) =
+    removePlaylistSongs(playlistId, listOf(position), listOf(songId))
+
+/**
+ * Takes out the songs at [positions] in one go: one by one they would shift each other's places.
+ * A place no longer holding the matching one of [songIds] is left alone, so that a stale place never costs another song.
+ */
+fun removePlaylistSongs(playlistId: String, positions: List<Int>, songIds: List<String>) {
     if (sampleMode) return
     act {
         val playlist = editablePlaylist(playlistId) ?: return@act
-        val map = database.playlistSongMaps(playlistId, position).firstOrNull { it.position == position } ?: return@act
-        database.withTransaction {
-            move(playlistId, position, Int.MAX_VALUE)
-            delete(map.copy(position = Int.MAX_VALUE))
+        for ((position, songId) in positions.zip(songIds).distinctBy { it.first }.sortedByDescending { it.first }) {
+            val map = database.playlistSongMaps(playlistId, position)
+                .firstOrNull { it.position == position && it.songId == songId } ?: continue
+            database.withTransaction {
+                move(playlistId, position, Int.MAX_VALUE)
+                delete(map.copy(position = Int.MAX_VALUE))
+            }
+            playlist.browseId?.let { syncUtils.scheduleRemoveFromPlaylist(it, map.songId, playlistId) { map.setVideoId } }
         }
-        playlist.browseId?.let { syncUtils.scheduleRemoveFromPlaylist(it, map.songId, playlistId) { map.setVideoId } }
     }
 }
 
 /** Undoes [removeFromPlaylist]: the song goes back at [position]; nothing when the playlist is gone. */
-fun restoreSongToPlaylist(playlistId: String, item: Item, position: Int) {
+fun restoreSongToPlaylist(playlistId: String, item: Item, position: Int) = restorePlaylistSongs(playlistId, listOf(item), listOf(position))
+
+/** Undoes [removePlaylistSongs]: [items] go back at the matching [positions]. */
+fun restorePlaylistSongs(playlistId: String, items: List<Item>, positions: List<Int>) {
     if (sampleMode) return
     act {
-        val playlist = database.playlistBlocking(playlistId)?.takeIf { it.playlist.isEditable } ?: return@act
-        database.withTransaction { insert(item.toMediaMetadata()) }
-        database.addSongsToPlaylist(playlist, listOf(item.id to null))
-        val last = database.playlistSongMaps(playlistId, 0).lastOrNull()?.position ?: return@act
-        database.withTransaction { move(playlistId, last, position.coerceAtMost(last)) }
-        // ponytail: YouTube gets the song back at the end; its place there needs the setVideoId the sync brings.
-        playlist.playlist.browseId?.let { syncUtils.scheduleAddToPlaylist(it, playlistId, listOf(item.id)) }
+        // Lowest place first, so that each song lands where it was; the playlist is read again each
+        // time because the song count it carries places the next song.
+        for ((item, position) in items.zip(positions).sortedBy { it.second }) {
+            val playlist = database.playlistBlocking(playlistId)?.takeIf { it.playlist.isEditable } ?: return@act
+            database.withTransaction { insert(item.toMediaMetadata()) }
+            database.addSongsToPlaylist(playlist, listOf(item.id to null))
+            val last = database.playlistSongMaps(playlistId, 0).lastOrNull()?.position ?: return@act
+            database.withTransaction { move(playlistId, last, position.coerceAtMost(last)) }
+            // ponytail: YouTube gets the song back at the end; its place there needs the setVideoId the sync brings.
+            playlist.playlist.browseId?.let { syncUtils.scheduleAddToPlaylist(it, playlistId, listOf(item.id)) }
+        }
     }
 }
 

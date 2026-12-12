@@ -98,6 +98,8 @@ data class Detail(
     val isEditable: Boolean = false,
     /** A library playlist's YouTube id, when it has one. */
     val browseId: String? = null,
+    /** A playlist of the user's own: the place of each of [tracks] in the playlist's own order, which a sort or hidden videos can make differ from the row. */
+    val trackPositions: List<Int> = emptyList(),
 ) {
     val trackCount: Int get() = tracks.size
     val durationSeconds: Int get() = tracks.sumOf { it.durationSeconds }

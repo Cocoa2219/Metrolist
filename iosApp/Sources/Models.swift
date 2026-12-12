@@ -166,10 +166,34 @@ final class ListenTogetherModel {
     /// Nil until the first report.
     private(set) var state: ListenTogetherUiState?
 
+    /// A guest follows the host: what plays and the queue are the host's to change.
+    var isGuest: Bool {
+        state?.isGuest == true
+    }
+
+    /// The people connected to the room, this device included; nil outside a room.
+    var listenerCount: Int? {
+        guard let state: ListenTogetherUiState = state, state.roomCode != nil else { return nil }
+        return state.users.filter { (user: RoomUser) -> Bool in user.isConnected }.count
+    }
+
+    /// Asks the host to queue `item`; a guest's pick of a song ends here instead of playing.
+    func suggest(_ item: Item) {
+        ListenTogetherKt.suggestTrack(item: item)
+        NoticeCenter.shared.show(String(localized: "listen_together_suggestion_sent"), symbol: "person.2")
+    }
+
     /// Returns only when cancelled.
     func observe() async {
         for await next in ListenTogetherKt.listenTogetherState() {
             state = next
+        }
+    }
+
+    /// Shows the host's volume changes to a guest; returns only when cancelled.
+    func observeHostVolume() async {
+        for await text in ListenTogetherKt.hostVolumeNotices() {
+            NoticeCenter.shared.show(text, symbol: "speaker.wave.2")
         }
     }
 }
@@ -591,54 +615,85 @@ final class PlayerModel {
         LibraryActionsKt.toggleLike(item: item)
     }
 
+    /// A Listen Together guest: the host decides what plays, so skipping, seeking and the queue are
+    /// left alone (as on Android) and play / pause mutes this device instead.
+    var isGuest: Bool {
+        ListenTogetherModel.shared.isGuest
+    }
+
+    var isMuted: Bool {
+        ListenTogetherModel.shared.state?.isMuted == true
+    }
+
     func togglePlayPause() {
-        IosPlayer.shared.togglePlayPause()
+        if isGuest {
+            IosPlayerController.shared.toggleMute()
+        } else {
+            IosPlayer.shared.togglePlayPause()
+        }
     }
 
     func next() {
-        IosPlayer.shared.next()
+        if !isGuest {
+            IosPlayer.shared.next()
+        }
     }
 
     func previous() {
-        IosPlayer.shared.previous()
+        if !isGuest {
+            IosPlayer.shared.previous()
+        }
     }
 
     /// The track before the current one, where `previous()` may only restart the current one.
     func skipToPrevious() {
-        if hasPrevious {
+        if hasPrevious && !isGuest {
             IosPlayer.shared.jumpTo(index: state.index - 1)
         }
     }
 
     /// Stops playback and empties the queue.
     func stop() {
-        IosPlayer.shared.stop()
+        if !isGuest {
+            IosPlayer.shared.stop()
+        }
     }
 
     func seek(to seconds: Double) {
-        IosPlayer.shared.seek(seconds: seconds)
+        if !isGuest {
+            IosPlayer.shared.seek(seconds: seconds)
+        }
     }
 
     func toggleShuffle() {
-        IosPlayer.shared.toggleShuffle()
+        if !isGuest {
+            IosPlayer.shared.toggleShuffle()
+        }
     }
 
     /// Off, all, one.
     func cycleRepeatMode() {
-        IosPlayer.shared.cycleRepeatMode()
+        if !isGuest {
+            IosPlayer.shared.cycleRepeatMode()
+        }
     }
 
     func toggleAutoplay() {
-        IosPlayer.shared.toggleAutoplay()
+        if !isGuest {
+            IosPlayer.shared.toggleAutoplay()
+        }
     }
 
     // Queue editing in terms of `state.upcoming` (offset 0 is the track after the current one).
 
     func jump(toUpcoming offset: Int) {
-        IosPlayer.shared.jumpTo(index: state.index + 1 + Int32(offset))
+        if !isGuest {
+            IosPlayer.shared.jumpTo(index: state.index + 1 + Int32(offset))
+        }
     }
 
     func removeUpcoming(at offsets: IndexSet) {
+        guard !isGuest else { return }
         // Highest first, so earlier removals do not shift the later ones.
         for offset in offsets.sorted(by: >) {
             IosPlayer.shared.removeQueueItem(index: state.index + 1 + Int32(offset))
@@ -647,27 +702,46 @@ final class PlayerModel {
 
     /// Takes the arguments of `onMove`.
     func moveUpcoming(fromOffsets source: IndexSet, toOffset destination: Int) {
-        guard let from: Int = source.first else { return }
+        guard !isGuest, let from: Int = source.first else { return }
         let to: Int = destination > from ? destination - 1 : destination
         let base: Int32 = state.index + 1
         IosPlayer.shared.moveQueueItem(from: base + Int32(from), to: base + Int32(to))
     }
 
     func clearUpcoming() {
-        IosPlayer.shared.clearUpcoming()
+        if !isGuest {
+            IosPlayer.shared.clearUpcoming()
+        }
     }
 }
 
 /// Playing and queueing browse items.
 @MainActor
 enum ItemActions {
-    /// Plays the song at `index` of `items`, queueing the songs around it.
+    /// A Listen Together guest cannot change what plays or the queue; true, with a notice, when refused.
+    private static func refusedForGuest() -> Bool {
+        guard ListenTogetherModel.shared.isGuest else { return false }
+        NoticeCenter.shared.show(String(localized: "listen_together_host_only_notice"), symbol: "person.2")
+        return true
+    }
+
+    /// Plays the song at `index` of `items`, queueing the songs around it. A guest suggests that song instead.
     static func play(_ items: [Item], at index: Int) {
+        if ListenTogetherModel.shared.isGuest {
+            if items.indices.contains(index) {
+                ListenTogetherModel.shared.suggest(items[index])
+            }
+            return
+        }
         PlaybackKt.playItems(items: items, startIndex: Int32(index))
     }
 
-    /// Plays a song tapped on its own, which continues with its radio.
+    /// Plays a song tapped on its own, which continues with its radio. A guest suggests it instead.
     static func playSong(_ item: Item) {
+        if ListenTogetherModel.shared.isGuest {
+            ListenTogetherModel.shared.suggest(item)
+            return
+        }
         PlaybackKt.playSong(item: item)
     }
 
@@ -683,7 +757,7 @@ enum ItemActions {
 
     /// Play and Shuffle buttons: all songs from the start, or shuffled from a random one.
     static func play(_ items: [Item], shuffled: Bool) {
-        guard !items.isEmpty else { return }
+        guard !items.isEmpty, !refusedForGuest() else { return }
         if IosPlayer.shared.state.value.shuffle != shuffled {
             IosPlayer.shared.toggleShuffle()
         }
@@ -692,6 +766,7 @@ enum ItemActions {
 
     /// Plays whatever the item stands for: the song, or the songs of an album, playlist or artist.
     static func playAll(of item: Item, shuffled: Bool) {
+        guard !refusedForGuest() else { return }
         Task {
             let songs: [Item] = (try? await DetailKt.tracksOf(item: item)) ?? []
             play(songs, shuffled: shuffled)
@@ -712,6 +787,7 @@ enum ItemActions {
     }
 
     static func playNext(_ items: [Item]) {
+        guard !refusedForGuest() else { return }
         Task {
             let songs: [Item] = await tracks(of: items)
             guard !songs.isEmpty else {
@@ -724,6 +800,7 @@ enum ItemActions {
     }
 
     static func addToQueue(_ item: Item) {
+        guard !refusedForGuest() else { return }
         Task {
             let songs: [Item] = (try? await DetailKt.tracksOf(item: item)) ?? []
             guard !songs.isEmpty else {

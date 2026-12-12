@@ -1,3 +1,5 @@
+@file:OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
+
 package com.metrolist.music.ios
 
 import com.metrolist.music.core.localizedString
@@ -5,15 +7,27 @@ import com.metrolist.music.listentogether.ConnectionState
 import com.metrolist.music.listentogether.ListenTogetherEvent
 import com.metrolist.music.listentogether.RoomRole
 import com.metrolist.music.listentogether.TrackInfo
+import com.metrolist.music.playback.IosPlayerController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 // The Listen Together room of the shared ListenTogetherManager, as the settings page shows it.
 
@@ -38,6 +52,8 @@ data class ListenTogetherUiState(
     val users: List<RoomUser>,
     val joinRequests: List<RoomRequest>,
     val suggestions: List<RoomRequest>,
+    /** The player's own mute, which a guest's play button toggles instead of playing or pausing. */
+    val isMuted: Boolean,
 ) {
     val isGuest: Boolean get() = roomCode != null && !isHost
 }
@@ -90,17 +106,36 @@ private val answers: Job by lazy {
     }
 }
 
-private class RoomSession(val connection: ConnectionState, val users: List<RoomUser>, val roomCode: String?, val isHost: Boolean)
+// A guest hears the host's level as the player's own; it is not the guest's choice, so it goes back to full on leaving.
+private val guestVolumeReset: Job by lazy {
+    CoroutineScope(SupervisorJob() + Dispatchers.Main).launch {
+        var previous = manager.role.value
+        manager.role.collect { role ->
+            if (previous == RoomRole.GUEST && role != RoomRole.GUEST) IosPlayerController.setVolume(1f)
+            previous = role
+        }
+    }
+}
+
+private class RoomSession(
+    val connection: ConnectionState,
+    val users: List<RoomUser>,
+    val roomCode: String?,
+    val isHost: Boolean,
+    val isMuted: Boolean,
+)
 
 fun listenTogetherState(): Flow<ListenTogetherUiState> {
     answers
+    guestVolumeReset
     return combine(
-        combine(manager.connectionState, manager.roomState, manager.role, manager.userId) { connection, room, role, userId ->
+        combine(manager.connectionState, manager.roomState, manager.role, manager.userId, IosPlayerController.isMuted) { connection, room, role, userId, muted ->
             RoomSession(
                 connection,
                 room?.users.orEmpty().map { RoomUser(it.user_id, it.username, it.is_host, it.is_connected, it.user_id == userId) },
                 room?.room_code,
                 role == RoomRole.HOST,
+                muted,
             )
         },
         manager.pendingJoinRequests,
@@ -135,9 +170,28 @@ fun listenTogetherState(): Flow<ListenTogetherUiState> {
                         localizedString("listen_together_suggestion_received", it.from_username, it.track_info?.title.orEmpty()),
                     )
                 },
+            isMuted = session.isMuted,
         )
     }
 }
+
+/**
+ * What a guest is told when the host changes the room's level and the guest syncs it. Read from the room
+ * rather than the player, so the level taken on joining and a Connect controller's level are not reported
+ * as the host's. Debounced: a host drag sends a step per hundredth, and every notice is also read out by VoiceOver.
+ */
+fun hostVolumeNotices(): Flow<String> =
+    manager.role
+        .flatMapLatest { role ->
+            if (role == RoomRole.GUEST) {
+                manager.roomState.mapNotNull { it?.volume }.distinctUntilChanged().drop(1)
+            } else {
+                emptyFlow()
+            }
+        }
+        .filter { currentSettings().isOn(BoolSetting.LISTEN_TOGETHER_SYNC_VOLUME) }
+        .debounce(400)
+        .map { localizedString("listen_together_host_volume_notice", "${(it * 100).roundToInt()}%") }
 
 private fun begin(status: String) {
     failure.value = null

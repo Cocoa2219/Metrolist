@@ -802,7 +802,7 @@ struct ItemMenu: View {
 
     private var showsLibrary: Bool { isSong && !app.sampleMode }
 
-    private var showsPlay: Bool { (item.kind == ItemKind.album || item.kind == ItemKind.playlist) && !isOnOwnPage }
+    private var showsPlay: Bool { (item.kind == ItemKind.album || item.kind == ItemKind.playlist) && !isOnOwnPage && !player.isGuest }
 
     private var hasTopRow: Bool {
         showsLike || showsLibrary || ItemActions.shareURL(for: item) != nil
@@ -829,20 +829,22 @@ struct ItemMenu: View {
             addToPlaylistButton
         }
         Section {
-            if !inNowPlaying {
-                playNextButton
-                if showsAddToQueue {
-                    addToQueueButton
+            // A guest suggests songs instead; the host decides what plays.
+            if !player.isGuest {
+                if !inNowPlaying {
+                    playNextButton
+                    if showsAddToQueue {
+                        addToQueueButton
+                    }
                 }
-            }
-            Button {
-                PlaybackKt.playSong(item: item)
-            } label: {
-                Label("start_radio", systemImage: "dot.radiowaves.left.and.right")
-            }
-            if !app.sampleMode, ListenTogetherModel.shared.state?.isGuest == true {
                 Button {
-                    ListenTogetherKt.suggestTrack(item: item)
+                    PlaybackKt.playSong(item: item)
+                } label: {
+                    Label("start_radio", systemImage: "dot.radiowaves.left.and.right")
+                }
+            } else if !app.sampleMode {
+                Button {
+                    ListenTogetherModel.shared.suggest(item)
                 } label: {
                     Label("suggest_to_host", systemImage: "person.2")
                 }
@@ -871,15 +873,17 @@ struct ItemMenu: View {
                     Label("play", systemImage: "play")
                 }
             }
-            if showsPlay || (isArtist && !isOnOwnPage) {
+            if showsPlay || (isArtist && !isOnOwnPage && !player.isGuest) {
                 Button {
                     ItemActions.playAll(of: item, shuffled: true)
                 } label: {
                     Label("shuffle", systemImage: "shuffle")
                 }
             }
-            playNextButton
-            addToQueueButton
+            if !player.isGuest {
+                playNextButton
+                addToQueueButton
+            }
         }
         if !isArtist {
             Section {

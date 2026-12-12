@@ -346,6 +346,13 @@ final class DetailDownloadStore {
     }
 }
 
+/// A row of a playlist in song edit mode; `position` is its place in the playlist when the page last answered.
+struct DetailEditRow: Identifiable {
+    let id: String
+    let item: Item
+    let position: Int
+}
+
 extension Detail {
     var trackIds: [String] {
         tracks.map { (item: Item) -> String in item.id }
@@ -367,6 +374,11 @@ struct DetailPage: View {
     @State private var showsTitle: Bool = false
     @State private var showsAbout: Bool = false
     @State private var deleting: Bool = false
+    @State private var editMode: EditMode = .inactive
+    @State private var editRows: [DetailEditRow] = []
+    /// The playlist places of the rows while editing, in the order shown: a moved row takes the place of the row it lands on.
+    @State private var slots: [Int] = []
+    @State private var selection: Set<String> = []
     @Environment(\.dismiss) private var dismiss: DismissAction
     @Environment(\.colorScheme) private var colorScheme: ColorScheme
     @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
@@ -375,45 +387,42 @@ struct DetailPage: View {
 
     var body: some View {
         let tint: DetailTint = DetailTint(palette: palette, scheme: colorScheme)
-        return ScrollView {
-            content(tint)
-        }
-        .onScrollGeometryChange(for: Bool.self) { (geometry: ScrollGeometry) -> Bool in
-            geometry.contentOffset.y + geometry.contentInsets.top > titleThreshold
-        } action: { (_: Bool, shown: Bool) in
-            withAnimation(.easeInOut(duration: 0.2)) {
-                showsTitle = shown
+        return Group {
+            if editMode.isEditing {
+                editList
+            } else {
+                ScrollView {
+                    content(tint)
+                }
+                .onScrollGeometryChange(for: Bool.self) { (geometry: ScrollGeometry) -> Bool in
+                    geometry.contentOffset.y + geometry.contentInsets.top > titleThreshold
+                } action: { (_: Bool, shown: Bool) in
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showsTitle = shown
+                    }
+                }
             }
         }
         .background(tint.background.ignoresSafeArea())
-        .navigationTitle(Text(verbatim: showsTitle ? detail.title : ""))
+        .navigationTitle(Text(verbatim: showsTitle || editMode.isEditing ? detail.title : ""))
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if editMode.isEditing {
+                selectionBar
+            }
+        }
+        .onChange(of: detail.trackIds) {
+            if editMode.isEditing {
+                syncEditRows()
+            }
+        }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if isBuiltIn {
-                    sortMenu
-                } else {
-                    libraryButton
-                }
-                DetailMoreMenu(
-                    detail: detail,
-                    app: app,
-                    player: player,
-                    showsAbout: $showsAbout,
-                    onDelete: deleteAction
-                )
-                // On the menu, so that on iPad the question points at it rather than at the middle of the page.
-                .confirmationDialog(
-                    Text(verbatim: playlistDeleteQuestion([detail.title], synced: detail.browseId != nil)),
-                    isPresented: $deleting,
-                    titleVisibility: .visible
-                ) {
-                    Button(role: .destructive) {
-                        LibraryActionsKt.deletePlaylist(playlistId: detail.id)
-                        PlaylistDetailsSheet.removeCover(detail.thumbnail)
-                        dismiss()
-                    } label: {
-                        Text("delete_playlist")
+                if editMode.isEditing {
+                    Button(role: .confirm) {
+                        stopEditing()
                     }
+                } else {
+                    pageButtons
                 }
             }
         }
@@ -425,6 +434,44 @@ struct DetailPage: View {
             let loaded: ArtworkPalette? = await ArtworkPalette.load(detail.thumbnail)
             withAnimation(.easeInOut(duration: 0.3)) {
                 palette = loaded
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var pageButtons: some View {
+        if isBuiltIn {
+            sortMenu
+        } else {
+            libraryButton
+        }
+        if canEditSongs {
+            Button {
+                startEditing()
+            } label: {
+                Text("edit")
+            }
+            .disabled(detail.tracks.isEmpty)
+        }
+        DetailMoreMenu(
+            detail: detail,
+            app: app,
+            player: player,
+            showsAbout: $showsAbout,
+            onDelete: deleteAction
+        )
+        // On the menu, so that on iPad the question points at it rather than at the middle of the page.
+        .confirmationDialog(
+            Text(verbatim: playlistDeleteQuestion([detail.title], synced: detail.browseId != nil)),
+            isPresented: $deleting,
+            titleVisibility: .visible
+        ) {
+            Button(role: .destructive) {
+                LibraryActionsKt.deletePlaylist(playlistId: detail.id)
+                PlaylistDetailsSheet.removeCover(detail.thumbnail)
+                dismiss()
+            } label: {
+                Text("delete_playlist")
             }
         }
     }
@@ -456,6 +503,130 @@ struct DetailPage: View {
                     }
                 }
             }
+        }
+    }
+
+    // MARK: Song edit mode
+
+    /// A playlist of the user's own whose rows know their places in it.
+    private var canEditSongs: Bool {
+        detail.isEditable && !app.sampleMode && !isBuiltIn && detail.trackPositions.count == detail.tracks.count
+    }
+
+    /// Rows can be moved only while they are shown in the playlist's own order (not sorted).
+    private var canReorder: Bool {
+        let positions: [Int] = detail.trackPositions.map { (position: KotlinInt) -> Int in Int(position.intValue) }
+        return zip(positions, positions.dropFirst()).allSatisfy { (pair: (Int, Int)) -> Bool in pair.0 < pair.1 }
+    }
+
+    private var editList: some View {
+        List(selection: $selection) {
+            ForEach(editRows) { (row: DetailEditRow) in
+                ItemRow(item: row.item, showsAccessory: false)
+                    .listRowInsets(EdgeInsets(top: 4, leading: margin, bottom: 4, trailing: margin))
+                    .listRowBackground(Color.clear)
+            }
+            .onMove(perform: canReorder ? { (source: IndexSet, destination: Int) in move(source, destination) } : nil)
+            .onDelete { (offsets: IndexSet) in
+                remove(at: Array(offsets))
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .environment(\.editMode, $editMode)
+    }
+
+    /// Takes the checked rows out, behind one notice.
+    private var selectionBar: some View {
+        Button(role: .destructive) {
+            let checked: [Int] = editRows.indices.filter { (index: Int) -> Bool in selection.contains(editRows[index].id) }
+            remove(at: checked)
+        } label: {
+            Label("remove_from_playlist", systemImage: "trash")
+                .frame(maxWidth: .infinity)
+        }
+        .font(Theme.Fonts.headline)
+        .frame(height: Theme.Size.buttonHeight)
+        .glassEffect(.regular, in: .capsule)
+        .disabled(selection.isEmpty)
+        .padding(.horizontal, margin)
+        .padding(.bottom, 10)
+    }
+
+    private func startEditing() {
+        selection = []
+        syncEditRows()
+        withAnimation {
+            editMode = EditMode.active
+        }
+    }
+
+    private func stopEditing() {
+        withAnimation {
+            editMode = EditMode.inactive
+        }
+        selection = []
+    }
+
+    /// Rebuilds the rows from the page. A row is named by its song and which of that song's entries it is,
+    /// so that rows and checks stay put when the playlist answers with its new order.
+    private func syncEditRows() {
+        var seen: [String: Int] = [:]
+        var rows: [DetailEditRow] = []
+        for (item, position) in zip(detail.tracks, detail.trackPositions) {
+            let entry: Int = seen[item.id, default: 0]
+            seen[item.id] = entry + 1
+            rows.append(DetailEditRow(id: item.id + "#" + String(entry), item: item, position: Int(position.intValue)))
+        }
+        editRows = rows
+        slots = canReorder ? rows.map { (row: DetailEditRow) -> Int in row.position } : []
+        selection.formIntersection(rows.map { (row: DetailEditRow) -> String in row.id })
+    }
+
+    /// The place in the playlist of the row shown at `index`.
+    private func position(at index: Int) -> Int {
+        slots.indices.contains(index) ? slots[index] : editRows[index].position
+    }
+
+    private func move(_ source: IndexSet, _ destination: Int) {
+        guard source.count == 1, let from: Int = source.first else { return }
+        // `destination` counts the rows before the move; the row ends up where the row at `target` was.
+        let target: Int = destination > from ? destination - 1 : destination
+        guard target != from, editRows.indices.contains(target) else { return }
+        LibraryActionsKt.movePlaylistSong(playlistId: detail.id, from: Int32(position(at: from)), to: Int32(position(at: target)))
+        editRows.move(fromOffsets: source, toOffset: destination)
+    }
+
+    /// Single and checked removals alike never ask; the notice offers Undo for all of them at once.
+    private func remove(at indices: [Int]) {
+        let chosen: [Int] = indices.filter { (index: Int) -> Bool in editRows.indices.contains(index) }.sorted()
+        guard !chosen.isEmpty else { return }
+        let playlistId: String = detail.id
+        let items: [Item] = chosen.map { (index: Int) -> Item in editRows[index].item }
+        let removed: [Int] = chosen.map { (index: Int) -> Int in position(at: index) }
+        let positions: [KotlinInt] = removed.map { (place: Int) -> KotlinInt in KotlinInt(int: Int32(place)) }
+        let songIds: [String] = items.map { (item: Item) -> String in item.id }
+        LibraryActionsKt.removePlaylistSongs(playlistId: playlistId, positions: positions, songIds: songIds)
+        // Later places move up by the removed places before them; hidden songs keep theirs in between.
+        let shifted: (Int) -> Int = { (place: Int) -> Int in
+            place - removed.filter { (gone: Int) -> Bool in gone < place }.count
+        }
+        withAnimation {
+            slots = slots.enumerated()
+                .filter { (entry: (offset: Int, element: Int)) -> Bool in !chosen.contains(entry.offset) }
+                .map { (entry: (offset: Int, element: Int)) -> Int in shifted(entry.element) }
+            editRows = editRows.enumerated()
+                .filter { (entry: (offset: Int, element: DetailEditRow)) -> Bool in !chosen.contains(entry.offset) }
+                .map { (entry: (offset: Int, element: DetailEditRow)) -> DetailEditRow in
+                    DetailEditRow(id: entry.element.id, item: entry.element.item, position: shifted(entry.element.position))
+                }
+        }
+        selection = []
+        let title: String = items.count == 1 ? items[0].title : DetailText.songCount(items.count)
+        NoticeCenter.shared.removed(title, action: String(localized: "remove_from_playlist")) {
+            LibraryActionsKt.restorePlaylistSongs(playlistId: playlistId, items: items, positions: positions)
+        } remove: {
+            LibraryActionsKt.removePlaylistSongs(playlistId: playlistId, positions: positions, songIds: songIds)
         }
     }
 
@@ -694,8 +865,9 @@ struct DetailHeader: View {
         VStack(alignment: centered ? .center : .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Text(verbatim: detail.title)
-                    .font(wide ? Font.title3.bold() : Font.title2.weight(.semibold))
-                    .lineLimit(wide ? 2 : 1)
+                    .font(wide ? Theme.Fonts.largeTitle : Font.title.bold())
+                    .multilineTextAlignment(centered ? .center : .leading)
+                    .lineLimit(2)
                 if detail.isExplicit {
                     ExplicitBadge()
                 }
@@ -1168,6 +1340,7 @@ struct ArtistDetailPage: View {
     @State private var palette: ArtworkPalette?
     @State private var showsTitle: Bool = false
     @State private var showsAbout: Bool = false
+    @State private var unfollowing: Bool = false
     @Environment(\.colorScheme) private var colorScheme: ColorScheme
     @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
     @Environment(AppModel.self) private var app: AppModel
@@ -1227,11 +1400,15 @@ struct ArtistDetailPage: View {
                     .padding(.top, 6)
             }
             if let latest: Item = latestRelease {
-                DetailLatestReleaseCard(item: latest, tint: tint)
-                    .frame(maxWidth: isWide ? DetailMetrics.latestMaxWidth : CGFloat.infinity)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Theme.Spacing.margin)
-                    .padding(.top, 16)
+                // Under a heading like the shelves, so that it reads as a section rather than a stray card.
+                VStack(alignment: .leading, spacing: Theme.Spacing.headerToContent) {
+                    SectionHeader(title: String(localized: "latest_release"))
+                    DetailLatestReleaseCard(item: latest, tint: tint)
+                        .frame(maxWidth: isWide ? DetailMetrics.latestMaxWidth : CGFloat.infinity)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, Theme.Spacing.margin)
+                }
+                .padding(.top, Theme.Spacing.section)
             }
             if !detail.tracks.isEmpty {
                 DetailTopSongs(tracks: detail.tracks, more: detail.tracksMoreEndpoint, tint: tint)
@@ -1322,28 +1499,48 @@ struct ArtistDetailPage: View {
     }
 
     private func buttons(_ tint: DetailTint) -> some View {
-        let liked: Bool = state.inLibrary || player.isFavourite(detail.id)
-        let likeLabel: LocalizedStringKey = liked ? "action_remove_like" : "action_like"
-        return HStack(spacing: DetailMetrics.heroButtonGap) {
+        HStack(spacing: DetailMetrics.heroButtonGap) {
             DetailRoundButton(systemImage: "shuffle", label: "shuffle", tint: tint) {
                 ItemActions.play(detail.tracks, shuffled: true)
             }
             playButton(tint)
-            DetailRoundButton(systemImage: liked ? "star.fill" : "star", label: likeLabel, tint: tint) {
-                toggleLibrary()
-            }
+            followButton(tint)
         }
     }
 
     @ViewBuilder
     private func sideButtons(_ tint: DetailTint) -> some View {
-        let liked: Bool = state.inLibrary || player.isFavourite(detail.id)
-        let likeLabel: LocalizedStringKey = liked ? "action_remove_like" : "action_like"
         DetailRoundButton(systemImage: "shuffle", label: "shuffle", tint: tint) {
             ItemActions.play(detail.tracks, shuffled: true)
         }
-        DetailRoundButton(systemImage: liked ? "star.fill" : "star", label: likeLabel, tint: tint) {
-            toggleLibrary()
+        followButton(tint)
+    }
+
+    /// A person with a plus or a tick, so that it does not read as the song star; unfollowing asks first.
+    private func followButton(_ tint: DetailTint) -> some View {
+        let following: Bool = state.inLibrary || player.isFavourite(detail.id)
+        let label: LocalizedStringKey = following ? "unfollow" : "follow"
+        return DetailRoundButton(
+            systemImage: following ? "person.crop.circle.badge.checkmark" : "person.crop.circle.badge.plus",
+            label: label,
+            tint: tint
+        ) {
+            if following {
+                unfollowing = true
+            } else {
+                toggleLibrary()
+            }
+        }
+        .confirmationDialog(
+            Text(verbatim: String(format: String(localized: "unfollow_confirm"), detail.title)),
+            isPresented: $unfollowing,
+            titleVisibility: .visible
+        ) {
+            Button(role: .destructive) {
+                toggleLibrary()
+            } label: {
+                Text("unfollow")
+            }
         }
     }
 
@@ -1429,11 +1626,12 @@ struct DetailLatestReleaseCard: View {
         HStack(spacing: 17) {
             ItemArtwork(item: item, size: DetailMetrics.latestArtwork, radius: 8)
             VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: caption)
-                    .font(Theme.Fonts.footnote)
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
-                    .lineLimit(1)
+                if let year: KotlinInt = item.year {
+                    Text(verbatim: String(year.intValue))
+                        .font(Theme.Fonts.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
                 HStack(spacing: 6) {
                     Text(verbatim: item.title)
                         .font(Font.callout.weight(.semibold))
@@ -1455,13 +1653,6 @@ struct DetailLatestReleaseCard: View {
         .background(tint.cardFill, in: RoundedRectangle(cornerRadius: DetailMetrics.latestRadius, style: .continuous))
         .contentShape(.rect)
     }
-
-    private var caption: String {
-        if let year: KotlinInt = item.year {
-            return "Latest release · " + String(year.intValue)
-        }
-        return "Latest release"
-    }
 }
 
 /// The artist's top songs in columns of four that page sideways; the header opens the full list.
@@ -1475,8 +1666,8 @@ struct DetailTopSongs: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.headerToContent) {
             SectionHeader(title: "Top Songs", route: more.map { (more: String) -> Route in Route.items(title: "Top Songs", items: tracks, more: more) })
             Carousel(spacing: Theme.Spacing.cardGap) {
-                ForEach(Array(columns.enumerated()), id: \.offset) { columnIndex, column in
-                    DetailTopSongsColumn(tracks: tracks, column: column, firstIndex: columnIndex * DetailMetrics.songsPerColumn, tint: tint)
+                ForEach(Array(columns.enumerated()), id: \.offset) { _, column in
+                    DetailTopSongsColumn(tracks: tracks, column: column.items, firstIndex: column.start, tint: tint)
                         .containerRelativeFrame(.horizontal) { length, _ in
                             min(max(length - 56, 240), 420)
                         }
@@ -1485,11 +1676,21 @@ struct DetailTopSongs: View {
         }
     }
 
-    private var columns: [[Item]] {
-        let size: Int = DetailMetrics.songsPerColumn
-        return stride(from: 0, to: tracks.count, by: size).map { (start: Int) -> [Item] in
-            Array(tracks[start..<min(start + size, tracks.count)])
+    /// At most four songs a column, spread evenly so that no column is left with one or two (10 songs: 4, 3, 3).
+    private var columns: [(start: Int, items: [Item])] {
+        let perColumn: Int = DetailMetrics.songsPerColumn
+        let count: Int = (tracks.count + perColumn - 1) / perColumn
+        guard count > 0 else { return [] }
+        let base: Int = tracks.count / count
+        let extra: Int = tracks.count % count
+        var result: [(start: Int, items: [Item])] = []
+        var start: Int = 0
+        for index in 0..<count {
+            let size: Int = base + (index < extra ? 1 : 0)
+            result.append((start: start, items: Array(tracks[start..<start + size])))
+            start += size
         }
+        return result
     }
 }
 
@@ -1520,7 +1721,8 @@ struct DetailTopSongsColumn: View {
 
 // MARK: - Description sheet
 
-/// The full description of a playlist or album, or an artist's picture, facts and biography.
+/// The full description of a playlist or album, or an artist's picture, facts and biography; the text
+/// can be selected, and a line under it says where it came from.
 struct DetailAboutSheet: View {
     let detail: Detail
 
@@ -1536,12 +1738,28 @@ struct DetailAboutSheet: View {
                         artistFacts
                             .padding(.horizontal, Theme.Spacing.listMargin)
                             .padding(.bottom, 20)
+                    } else if !facts.isEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(facts, id: \.self) { (fact: String) in
+                                Text(verbatim: fact)
+                            }
+                        }
+                        .font(Theme.Fonts.rowSubtitle)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, Theme.Spacing.listMargin)
+                        .padding(.top, 12)
                     }
                     Text(verbatim: detail.about ?? "")
                         .font(isArtist ? Font.callout : Font.body)
+                        .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, Theme.Spacing.listMargin)
-                        .padding(.top, isArtist ? 0 : 12)
+                        .padding(.top, isArtist ? 0 : 16)
+                    Text("about_source_youtube_music")
+                        .font(Theme.Fonts.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, Theme.Spacing.listMargin)
+                        .padding(.top, 16)
                         .padding(.bottom, 24)
                 }
             }
@@ -1563,6 +1781,34 @@ struct DetailAboutSheet: View {
     }
 
     private var isArtist: Bool { detail.kind == ItemKind.artist }
+
+    /// Album or playlist: who made it, genre and year, release date, songs and length, label.
+    private var facts: [String] {
+        var lines: [String] = []
+        if let artist: String = detail.artist ?? detail.subtitle {
+            lines.append(artist)
+        }
+        var genreYear: [String] = []
+        if let genre: String = detail.genre {
+            genreYear.append(genre)
+        }
+        if let year: KotlinInt = detail.year {
+            genreYear.append(String(year.intValue))
+        }
+        if !genreYear.isEmpty {
+            lines.append(genreYear.joined(separator: " · "))
+        }
+        if let date: String = detail.releaseDate {
+            lines.append(date)
+        }
+        if detail.trackCount > 0 {
+            lines.append(DetailText.countAndDuration(detail))
+        }
+        if let label: String = detail.label {
+            lines.append("℗ " + label)
+        }
+        return lines
+    }
 
     private var artistFacts: some View {
         VStack(alignment: .leading, spacing: 14) {

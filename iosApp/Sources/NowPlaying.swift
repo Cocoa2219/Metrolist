@@ -849,7 +849,7 @@ struct NowPlayingArtwork: View {
 
     /// Whether a drag by `x` may skip: swiping is on and there is a track that way (left: next, right: previous).
     private func canSkip(_ x: CGFloat) -> Bool {
-        guard AppSettings.shared.isOn(BoolSetting.swipeThumbnail) else { return false }
+        guard AppSettings.shared.isOn(BoolSetting.swipeThumbnail), !player.isGuest else { return false }
         return x < 0 ? player.hasNext : player.hasPrevious
     }
 
@@ -976,6 +976,9 @@ struct NowPlayingTitleRow: View {
         HStack(spacing: 0) {
             NowPlayingTitleMenu(dimsArtist: dimsArtist, large: large)
             Spacer(minLength: 8)
+            ListenTogetherBadge()
+                .foregroundStyle(NowPlayingSession.shared.tint)
+                .padding(.trailing, 6)
             if let track: PlayerTrack = player.current {
                 NowPlayingFavouriteButton(trackID: track.id, showsCircle: showsCircles)
                 NowPlayingMoreMenu(track: track, showsCircle: showsCircles)
@@ -1244,6 +1247,8 @@ struct NowPlayingScrubber: View {
                     scrub = nil
                 }
             )
+            // A Listen Together guest follows the host's position.
+            .allowsHitTesting(!player.isGuest)
             .onChange(of: live) { (_: Double, now: Double) in
                 if let target: Double = seeking, abs(now - target) * duration < 2 {
                     seeking = nil
@@ -1310,17 +1315,17 @@ struct NowPlayingTransport: View {
     }
 
     private var playButton: some View {
-        let label: LocalizedStringKey = player.isPlaying ? "pause" : "play"
+        let label: LocalizedStringKey = PlayPauseButton.label(player)
         return Button {
             player.togglePlayPause()
         } label: {
             ZStack {
-                if player.isLoading {
+                if player.isLoading && !player.isGuest {
                     ProgressView()
                         .controlSize(.large)
                         .tint(Color.white)
                 } else {
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                    Image(systemName: PlayPauseButton.symbol(player))
                         .font(.system(size: 44, weight: .bold))
                         .contentTransition(.symbolEffect(.replace))
                 }
@@ -1341,6 +1346,8 @@ struct NowPlayingTransport: View {
         }
         .buttonStyle(NowPlayingPressStyle(halo: 76))
         .accessibilityLabel(Text(label))
+        .disabled(player.isGuest)
+        .opacity(player.isGuest ? 0.5 : 1)
     }
 
     private func modeButton(systemImage: String, isOn: Bool, label: LocalizedStringKey, action: @escaping () -> Void) -> some View {
@@ -1353,6 +1360,8 @@ struct NowPlayingTransport: View {
         }
         .buttonStyle(NowPlayingPressStyle(halo: 52))
         .accessibilityLabel(Text(label))
+        .disabled(player.isGuest)
+        .opacity(player.isGuest ? 0.5 : 1)
     }
 }
 
@@ -1858,48 +1867,49 @@ struct NowPlayingSleepSheet: View {
     }
 }
 
-/// "Details" for the current track: what the queue entry knows about it, and a way to its lyrics.
+/// "Details" for the current track: a header whose parts lead to the album and artists, what the library
+/// knows about the song, the stream last stored for it, its id, and Refetch. Holding a row copies it.
 struct NowPlayingDetailsSheet: View {
     @Environment(\.dismiss) private var dismiss: DismissAction
     @Environment(AppModel.self) private var app: AppModel
     @Environment(PlayerModel.self) private var player: PlayerModel
 
+    @State private var details: SongDetails?
+    @State private var refetching: Bool = false
+    /// Counts copies, for the haptic and the notice; the app's notice banner is under the sheet.
+    @State private var copies: Int = 0
+    @State private var showsCopied: Bool = false
+
     var body: some View {
         NavigationStack {
             List {
                 if let track: PlayerTrack = player.current {
+                    let item: Item = details?.item ?? PlaybackKt.itemOf(track: track)
                     Section {
-                        header(track)
+                        header(item, track: track)
                             .frame(maxWidth: .infinity)
                             .listRowBackground(Color.clear)
                             .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
                     }
                     Section {
-                        Button {
-                            dismiss()
-                            withAnimation(.spring(duration: 0.45, bounce: 0.15)) {
-                                app.nowPlayingPanel = NowPlayingPanel.lyrics
-                            }
-                        } label: {
-                            Label("lyrics", systemImage: "quote.bubble")
-                        }
-                        if !app.sampleMode {
-                            Button {
-                                dismiss()
-                                withAnimation(.spring(duration: 0.45, bounce: 0.15)) {
-                                    app.nowPlayingPanel = NowPlayingPanel.lyrics
-                                }
-                                let trackID: String = track.id
-                                Task {
-                                    try? await LyricsKt.refetchLyrics(trackId: trackID)
-                                }
-                            } label: {
-                                Label("refetch", systemImage: "arrow.clockwise")
-                            }
-                        }
+                        about(item, track: track)
+                    } header: {
+                        Text("song_details_about")
                     }
                     Section {
-                        fields(track)
+                        audio(track.id)
+                    } header: {
+                        Text("song_details_audio")
+                    }
+                    Section {
+                        row("media_id", value: track.id)
+                    }
+                    if !app.sampleMode {
+                        Section {
+                            refetchButton(track.id)
+                        } footer: {
+                            Text("refetch_desc")
+                        }
                     }
                 }
             }
@@ -1915,62 +1925,242 @@ struct NowPlayingDetailsSheet: View {
                     .accessibilityLabel(Text("close"))
                 }
             }
+            .overlay(alignment: .bottom) {
+                if showsCopied {
+                    Label("copied_to_clipboard", systemImage: "doc.on.doc")
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .glassEffect(.regular, in: .capsule)
+                        .padding(.bottom, 12)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .sensoryFeedback(.success, trigger: copies)
+            .task(id: copies) {
+                guard copies > 0 else { return }
+                // A newer copy cancels this task; its capsule must stay up.
+                guard (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }
+                withAnimation(.snappy) {
+                    showsCopied = false
+                }
+            }
         }
         .presentationDetents([.large])
+        .task(id: player.current?.id) {
+            await load()
+        }
     }
 
-    private func header(_ track: PlayerTrack) -> some View {
+    private func load() async {
+        guard let id: String = player.current?.id else { return }
+        if details?.item?.id != id {
+            details = nil
+        }
+        details = try? await SongDetailsKt.songDetails(id: id)
+    }
+
+    // MARK: Header
+
+    private func header(_ item: Item, track: PlayerTrack) -> some View {
         VStack(spacing: 6) {
-            Artwork(
-                url: track.artworkUrl,
-                size: NowPlayingMetrics.detailsArtwork,
-                radius: Theme.Radius.nowPlayingArtwork
-            )
+            Button {
+                openAlbum(item)
+            } label: {
+                Artwork(
+                    url: item.thumbnail ?? track.artworkUrl,
+                    size: NowPlayingMetrics.detailsArtwork,
+                    radius: Theme.Radius.nowPlayingArtwork
+                )
+            }
+            .buttonStyle(.plain)
             .padding(.bottom, 14)
-            Text(verbatim: track.title)
-                .font(Theme.Fonts.headline)
-                .multilineTextAlignment(.center)
-            Text(verbatim: meta(track))
-                .font(Font.caption.weight(.semibold))
+            Button {
+                openAlbum(item)
+            } label: {
+                Text(verbatim: item.title)
+                    .font(Theme.Fonts.headline)
+                    .foregroundStyle(Color.primary)
+                    .multilineTextAlignment(.center)
+            }
+            .buttonStyle(.plain)
+            artistLine(item)
+            albumLine(item)
+        }
+        .padding(.horizontal, Theme.Spacing.margin)
+    }
+
+    /// One button per artist with a page; a name without one is shown as text.
+    @ViewBuilder
+    private func artistLine(_ item: Item) -> some View {
+        if !item.artists.isEmpty {
+            HStack(spacing: 4) {
+                ForEach(Array(item.artists.enumerated()), id: \.offset) { index, artist in
+                    Button {
+                        open(Route.artist(artist.id))
+                    } label: {
+                        Text(verbatim: index < item.artists.count - 1 ? artist.name + "," : artist.name)
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .font(Theme.Fonts.rowSubtitle)
+            .lineLimit(1)
+        } else if let artist: String = item.artist ?? item.subtitle {
+            Text(verbatim: artist)
+                .font(Theme.Fonts.rowSubtitle)
                 .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+                .lineLimit(1)
         }
     }
 
-    private func meta(_ track: PlayerTrack) -> String {
-        var parts: [String] = []
-        if let artist: String = track.artist {
-            parts.append(artist)
+    /// "Album · Year", both leading to the album.
+    @ViewBuilder
+    private func albumLine(_ item: Item) -> some View {
+        let parts: [String] = [item.album, item.year.map { (year: KotlinInt) -> String in String(year.intValue) }]
+            .compactMap { (part: String?) -> String? in part }
+        if !parts.isEmpty {
+            Button {
+                openAlbum(item)
+            } label: {
+                Text(verbatim: parts.joined(separator: " · "))
+                    .font(Font.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .buttonStyle(.plain)
         }
-        if let album: String = track.album {
-            parts.append(album)
+    }
+
+    private func openAlbum(_ item: Item) {
+        guard let albumId: String = item.albumId else { return }
+        open(Route.album(albumId))
+    }
+
+    /// Leaves the sheet and Now Playing for the page.
+    private func open(_ route: Route) {
+        dismiss()
+        app.open(route)
+    }
+
+    // MARK: Sections
+
+    @ViewBuilder
+    private func about(_ item: Item, track: PlayerTrack) -> some View {
+        let seconds: Double = item.durationSeconds > 0 ? Double(item.durationSeconds) : track.durationSeconds
+        if seconds > 0 {
+            row("sort_by_length", value: Theme.time(seconds))
         }
-        return parts.joined(separator: " · ")
+        if item.isExplicit || track.isExplicit {
+            LabeledContent {
+                ExplicitBadge()
+            } label: {
+                Text("song_explicit")
+            }
+        }
+        if let details: SongDetails = details {
+            if details.playCount > 0 {
+                row("song_play_count", value: String(details.playCount))
+            }
+            if let lastPlayed: String = NowPlayingDetailsSheet.date(details.lastPlayedMillis) {
+                row("song_last_played", value: lastPlayed)
+            }
+            if let added: String = NowPlayingDetailsSheet.date(details.addedMillis) {
+                row("sort_by_create_date", value: added)
+            }
+        }
+        if player.isFavourite(track.id) {
+            if let liked: String = NowPlayingDetailsSheet.date(details?.likedMillis) {
+                row("liked", value: liked)
+            } else {
+                LabeledContent {
+                    Image(systemName: "star.fill")
+                        .foregroundStyle(Theme.accent)
+                } label: {
+                    Text("liked")
+                }
+            }
+        }
     }
 
     @ViewBuilder
-    private func fields(_ track: PlayerTrack) -> some View {
-        if let artist: String = track.artist {
-            field(title: Text(verbatim: "Artist"), value: artist)
+    private func audio(_ id: String) -> some View {
+        if let format: SongFormat = details?.format {
+            row("mime_type", value: format.mimeType)
+            if !format.codecs.isEmpty {
+                row("codecs", value: format.codecs)
+            }
+            if format.bitrate > 0 {
+                row("bitrate", value: String(format.bitrate / 1000) + " kbps")
+            }
+            if let rate: KotlinInt = format.sampleRate {
+                let kilohertz: Double = Double(rate.intValue) / 1000
+                row("sample_rate", value: kilohertz.formatted(.number.precision(.fractionLength(0...1))) + " kHz")
+            }
+            if let loudness: KotlinDouble = format.loudnessDb {
+                row("loudness", value: String(format: "%.1f dB", loudness.doubleValue))
+            }
+            if format.sizeBytes > 0 {
+                row("file_size", value: ByteCountFormatter.string(fromByteCount: format.sizeBytes, countStyle: .file))
+            }
         }
-        if let album: String = track.album {
-            field(title: Text(verbatim: "Album"), value: album)
-        }
-        field(title: Text(verbatim: "Duration"), value: Theme.time(track.durationSeconds))
-        if track.isExplicit {
-            field(title: Text(verbatim: "Explicit"), value: "E")
-        }
-        field(title: Text("media_id"), value: track.id)
+        row("storage", value: storage(id))
     }
 
-    private func field(title: Text, value: String) -> some View {
+    /// Downloaded, else cached, else played from the stream.
+    private func storage(_ id: String) -> String {
+        if DetailDownloadStore.shared.isDownloaded(id) {
+            return String(localized: "offline")
+        }
+        if details?.isCached == true {
+            return String(localized: "cached_playlist")
+        }
+        return String(localized: "song_streaming")
+    }
+
+    private func refetchButton(_ id: String) -> some View {
+        Button {
+            refetching = true
+            Task {
+                _ = try? await SongDetailsKt.refetchSong(id: id)
+                await load()
+                refetching = false
+            }
+        } label: {
+            HStack {
+                Label("refetch", systemImage: "arrow.clockwise")
+                Spacer(minLength: 8)
+                if refetching {
+                    ProgressView()
+                }
+            }
+        }
+        .disabled(refetching)
+    }
+
+    private func row(_ title: LocalizedStringKey, value: String) -> some View {
         LabeledContent {
             Text(verbatim: value)
                 .multilineTextAlignment(.trailing)
-                .textSelection(.enabled)
         } label: {
-            title
+            Text(title)
         }
+        .contentShape(.rect)
+        .onLongPressGesture {
+            UIPasteboard.general.string = value
+            copies += 1
+            withAnimation(.snappy) {
+                showsCopied = true
+            }
+        }
+    }
+
+    /// A stored date: wall-clock time kept as UTC milliseconds, so it is shown in UTC.
+    static func date(_ millis: KotlinLong?) -> String? {
+        guard let millis else { return nil }
+        let date: Date = Date(timeIntervalSince1970: Double(millis.int64Value) / 1000)
+        return date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: TimeZone.gmt))
     }
 }
 

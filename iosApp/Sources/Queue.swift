@@ -89,7 +89,9 @@ struct QueueView: View {
                 QueueRow(track: entry.track, wide: wide, showsHandle: false)
                     .opacity(0.6)
                     .onTapGesture {
-                        IosPlayer.shared.jumpTo(index: Int32(entry.index))
+                        if !player.isGuest {
+                            IosPlayer.shared.jumpTo(index: Int32(entry.index))
+                        }
                     }
                     .contextMenu {
                         historyMenu(entry)
@@ -110,7 +112,7 @@ struct QueueView: View {
             onPlayNext: {
                 IosPlayer.shared.moveQueueItem(from: index, to: IosPlayer.shared.state.value.index)
             },
-            removal: ItemRemoval(title: "remove_from_queue") {
+            removal: player.isGuest ? nil : ItemRemoval(title: "remove_from_queue") {
                 removeFromQueue(at: index, track: entry.track)
             }
         )
@@ -142,6 +144,9 @@ struct QueueView: View {
         .onDelete { offsets in
             removeUpcoming(offsets)
         }
+        // A Listen Together guest's queue is the host's.
+        .moveDisabled(player.isGuest)
+        .deleteDisabled(player.isGuest)
     }
 
     /// Play next moves the row up to right after the current song instead of queueing it again.
@@ -156,7 +161,7 @@ struct QueueView: View {
                 upcoming.move(fromOffsets: offsets, toOffset: 0)
                 player.moveUpcoming(fromOffsets: offsets, toOffset: 0)
             },
-            removal: ItemRemoval(title: "remove_from_queue") {
+            removal: player.isGuest ? nil : ItemRemoval(title: "remove_from_queue") {
                 removeUpcoming(offsets)
             }
         )
@@ -204,8 +209,10 @@ struct QueueView: View {
                 QueueRow(track: entry.track, wide: wide, showsHandle: true)
                     .opacity(0.8)
                     .onTapGesture {
-                        IosPlayer.shared.playNext(tracks: [entry.track])
-                        IosPlayer.shared.next()
+                        if !player.isGuest {
+                            IosPlayer.shared.playNext(tracks: [entry.track])
+                            IosPlayer.shared.next()
+                        }
                     }
                     .contextMenu {
                         ItemMenu(item: PlaybackKt.itemOf(track: entry.track), app: app, player: player, showsAddToQueue: false)
@@ -218,6 +225,7 @@ struct QueueView: View {
                 let to: Int = destination > from ? destination - 1 : destination
                 IosPlayer.shared.moveAutoplayItem(from: Int32(from), to: Int32(to))
             }
+            .moveDisabled(player.isGuest)
         }
     }
 }
@@ -275,12 +283,12 @@ struct QueueHeader: View {
             } label: {
                 Text("clear")
                     .font(Theme.Fonts.rowTitle)
-                    .foregroundStyle(Color.white.opacity(canClear ? 0.5 : 0.2))
+                    .foregroundStyle(Color.white.opacity(canClear && !player.isGuest ? 0.5 : 0.2))
                     .padding(.vertical, 6)
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .disabled(!canClear)
+            .disabled(!canClear || player.isGuest)
             .confirmationDialog(Text("clear_queue_confirm"), isPresented: $confirmClear, titleVisibility: .visible) {
                 Button("clear_queue", role: .destructive) {
                     withAnimation(.snappy) {
@@ -289,6 +297,8 @@ struct QueueHeader: View {
                 }
             }
             QueueModeButtons(pillWidth: 52)
+                .disabled(player.isGuest)
+                .opacity(player.isGuest ? 0.5 : 1)
         }
         .accessibilityAddTraits(.isHeader)
     }

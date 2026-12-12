@@ -1189,4 +1189,15 @@
     <string name="added_to_playlist_notice">Added to %1$s</string>
     <string name="add_to_playlist_failed">Couldn\'t add to %1$s</string>
     <string name="playback_failed_notice">Couldn\'t play \"%1$s\"</string>
+    <string name="follow">Follow</string>
+    <string name="latest_release">Latest release</string>
+    <string name="song_details_about">About the song</string>
+    <string name="song_details_audio">Audio</string>
+    <string name="song_play_count">Play count</string>
+    <string name="song_last_played">Last played</string>
+    <string name="song_explicit">Explicit</string>
+    <string name="song_streaming">Streaming</string>
+    <string name="about_source_youtube_music">From YouTube Music</string>
+    <string name="listen_together_host_only_notice">Only the host can change what plays</string>
+    <string name="listen_together_host_volume_notice">Host volume %1$s</string>
 </resources>
