@@ -201,7 +201,7 @@ struct QueueView: View {
             QueueSectionLabel(title: Text("autoplay"), systemImage: "infinity")
                 .modifier(chrome(separator: false, vertical: 10))
             ForEach(QueueEntry.entries(autoplayQueue)) { (entry: QueueEntry) in
-                QueueRow(track: entry.track, wide: wide, showsHandle: false)
+                QueueRow(track: entry.track, wide: wide, showsHandle: true)
                     .opacity(0.8)
                     .onTapGesture {
                         IosPlayer.shared.playNext(tracks: [entry.track])
@@ -211,6 +211,12 @@ struct QueueView: View {
                         ItemMenu(item: PlaybackKt.itemOf(track: entry.track), app: app, player: player, showsAddToQueue: false)
                     }
                     .modifier(chrome(separator: wide, vertical: rowPadding))
+            }
+            .onMove { source, destination in
+                guard let from: Int = source.first else { return }
+                autoplayQueue.move(fromOffsets: source, toOffset: destination)
+                let to: Int = destination > from ? destination - 1 : destination
+                IosPlayer.shared.moveAutoplayItem(from: Int32(from), to: Int32(to))
             }
         }
     }

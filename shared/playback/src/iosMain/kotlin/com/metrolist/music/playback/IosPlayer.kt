@@ -272,6 +272,11 @@ object IosPlayer {
 
     private val mutableEvents = MutableSharedFlow<PlayerEvent>(extraBufferCapacity = 64)
     internal val events: Flow<PlayerEvent> = mutableEvents
+
+    private val mutablePlaybackFailures = MutableSharedFlow<String>(extraBufferCapacity = 8)
+
+    /** The title of a track that failed to play, for a notice; only the first of a run of skipped failures. */
+    val playbackFailures: Flow<String> = mutablePlaybackFailures
     internal val queueTitle = MutableStateFlow<String?>(null)
     internal val streamClient = MutableStateFlow<String?>(null)
     internal val volume = MutableStateFlow(1f)
@@ -368,6 +373,7 @@ object IosPlayer {
             if (notification?.`object` == activeItem) {
                 endCrossfade()
                 mutate { it.copy(isPlaying = false, error = player.currentItem?.error?.localizedDescription) }
+                state.value.current?.let { mutablePlaybackFailures.tryEmit(it.title) }
             }
         }
         // The system stops the player without asking: a call, an alarm, headphones pulled out.
@@ -680,6 +686,11 @@ object IosPlayer {
     /** Moves the queue entry at [from] so that it ends up at index [to]. */
     fun moveQueueItem(from: Int, to: Int) = mutate { it.withMoved(from, to) }
 
+    fun moveAutoplayItem(from: Int, to: Int) = mutate { s ->
+        if (from !in s.autoplayQueue.indices || to !in s.autoplayQueue.indices) s
+        else s.copy(autoplayQueue = s.autoplayQueue.toMutableList().apply { add(to, removeAt(from)) })
+    }
+
     fun removeQueueItem(index: Int) {
         val wasCurrent = index == state.value.index
         mutate { it.withRemoved(index) }
@@ -828,9 +839,12 @@ object IosPlayer {
                 Logger.e("Could not play ${track.id}", e, TAG)
                 player.replaceCurrentItemWithPlayerItem(null)
                 mutate { it.copy(isLoading = false, error = e.message ?: e.toString()) }
+                // Only the first of a run: offline, the skip would otherwise name every song in the queue.
+                if (failedInARow == 0 && !SampleMode.isEnabled) mutablePlaybackFailures.tryEmit(track.title)
                 // Sample mode skips what it cannot play, live mode when the setting says so; both give up
                 // after one failed pass over the queue (offline).
-                val skip = SampleMode.isEnabled || setting(AutoSkipNextOnErrorKey, false)
+                // The default must match BoolSetting.AUTO_SKIP_NEXT_ON_ERROR in the presentation module's Settings.kt.
+                val skip = SampleMode.isEnabled || setting(AutoSkipNextOnErrorKey, true)
                 if (skip && ++failedInARow < state.value.queue.size) advance(userInitiated = true)
                 return@launch
             }

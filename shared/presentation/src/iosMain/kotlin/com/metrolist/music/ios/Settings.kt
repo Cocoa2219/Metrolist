@@ -111,7 +111,8 @@ enum class BoolSetting(internal val key: Preferences.Key<Boolean>, internal val 
     AUTO_LOAD_MORE(AutoLoadMoreKey, true),
     SIMILAR_CONTENT(SimilarContent, true),
     REMEMBER_SHUFFLE_AND_REPEAT(RememberShuffleAndRepeatKey, true),
-    AUTO_SKIP_NEXT_ON_ERROR(AutoSkipNextOnErrorKey, false),
+    // On by default on iOS only.
+    AUTO_SKIP_NEXT_ON_ERROR(AutoSkipNextOnErrorKey, true),
     AUTO_DOWNLOAD_ON_LIKE(AutoDownloadOnLikeKey, false),
     KEEP_SCREEN_ON(KeepScreenOn, false),
     HIDE_EXPLICIT(HideExplicitKey, false),

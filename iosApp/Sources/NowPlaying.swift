@@ -1,3 +1,4 @@
+import AVFoundation
 import AVKit
 import Shared
 import SwiftUI
@@ -77,6 +78,10 @@ final class NowPlayingSession {
     var showSleepTimer: Bool = false
     var showDetails: Bool = false
 
+    /// The local audio route: this device, headphones, a Bluetooth or AirPlay speaker.
+    private(set) var outputName: String = NowPlayingRouteRow.thisDeviceName
+    private(set) var outputImage: String = NowPlayingRouteRow.thisDeviceImage
+
     private(set) var sleepDeadline: Date?
     private(set) var sleepMinutes: Int?
     private(set) var sleepsAtEndOfSong: Bool = false
@@ -100,6 +105,50 @@ final class NowPlayingSession {
             volume = Double(state.volume)
             devices = state.devices
             linkPrompt = state.linkPrompt
+        }
+    }
+
+    /// Follows the system's audio route; returns only when cancelled.
+    func observeRoute() async {
+        updateRoute()
+        for await _ in NotificationCenter.default.notifications(named: AVAudioSession.routeChangeNotification) {
+            updateRoute()
+        }
+    }
+
+    private func updateRoute() {
+        guard let output: AVAudioSessionPortDescription = AVAudioSession.sharedInstance().currentRoute.outputs.first else {
+            outputName = NowPlayingRouteRow.thisDeviceName
+            outputImage = NowPlayingRouteRow.thisDeviceImage
+            return
+        }
+        // The built-in ports are called "Speaker" and "Receiver"; Apple Music shows the device instead.
+        let builtIn: Bool = output.portType == .builtInSpeaker || output.portType == .builtInReceiver
+        outputName = builtIn ? NowPlayingRouteRow.thisDeviceName : output.portName
+        outputImage = NowPlayingSession.symbol(for: output)
+    }
+
+    private static func symbol(for output: AVAudioSessionPortDescription) -> String {
+        switch output.portType {
+        case .builtInSpeaker, .builtInReceiver:
+            return NowPlayingRouteRow.thisDeviceImage
+        case .airPlay:
+            return "airplayaudio"
+        case .carAudio:
+            return "car"
+        case .HDMI:
+            return "tv"
+        case .headphones, .bluetoothA2DP, .bluetoothLE, .bluetoothHFP:
+            let name: String = output.portName
+            if name.contains("AirPods Max") {
+                return "airpodsmax"
+            }
+            if name.contains("AirPods Pro") {
+                return "airpodspro"
+            }
+            return name.contains("AirPods") ? "airpods" : "headphones"
+        default:
+            return NowPlayingRouteRow.remoteImage
         }
     }
 
@@ -171,8 +220,15 @@ struct NowPlayingView: View {
         @Bindable var session: NowPlayingSession = NowPlayingSession.shared
         GeometryReader { proxy in
             layout(in: proxy)
+                // The shell's banner is under this overlay; a playback failure must still be seen here.
+                .overlay(alignment: .bottom) {
+                    NoticeBanner()
+                        .padding(.bottom, 64)
+                }
                 .modifier(NowPlayingDragOffset())
         }
+        // Another app's keyboard must not push the controls, lyrics or queue up.
+        .ignoresSafeArea(.keyboard)
         .foregroundStyle(Color.white)
         .background {
             NowPlayingBackdrop(showsMesh: showsMesh)
@@ -378,12 +434,13 @@ struct NowPlayingStackedLayout: View {
         VStack(spacing: 0) {
             NowPlayingGrabber(width: isPad ? NowPlayingMetrics.padGrabber : NowPlayingMetrics.phoneGrabber)
                 .padding(.top, showsArtwork ? 0 : 7)
+            // The cover stays under the grabber; the spare height goes between it and the title.
             top
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             if showsArtwork {
                 NowPlayingTitleRow(dimsArtist: false, showsCircles: isPad, large: true)
-                    .padding(.horizontal, margin)
-                    .padding(.bottom, 15.5)
+                    .padding(.horizontal, columnMargin)
+                    .padding(.bottom, isPad ? 15.5 : 10)
                     .transition(.opacity)
             }
             NowPlayingControlStack(
@@ -391,10 +448,10 @@ struct NowPlayingStackedLayout: View {
                 // Tighter on Phone so that shuffle and repeat fit beside the transport.
                 pitch: isPad ? NowPlayingMetrics.padTransportPitch : 76
             )
-            .padding(.horizontal, margin)
+            .padding(.horizontal, showsArtwork ? columnMargin : margin)
             NowPlayingBottomBar(isPad: isPad, pitch: NowPlayingMetrics.phoneBottomPitch)
                 .padding(.horizontal, margin)
-                .padding(.top, 16)
+                .padding(.top, isPad ? 16 : 10)
                 .padding(.bottom, isPad ? 14 : 4)
         }
         .background(alignment: .top) {
@@ -407,6 +464,11 @@ struct NowPlayingStackedLayout: View {
 
     private var margin: CGFloat {
         isPad ? NowPlayingMetrics.padMargin : NowPlayingMetrics.phoneMargin
+    }
+
+    /// On Phone the title and controls are one column the width of the artwork.
+    private var columnMargin: CGFloat {
+        isPad ? NowPlayingMetrics.padMargin : NowPlayingMetrics.artworkMargin
     }
 
     private var showsArtwork: Bool {
@@ -424,8 +486,8 @@ struct NowPlayingStackedLayout: View {
             } else {
                 NowPlayingArtwork(namespace: namespace)
                     .padding(.horizontal, NowPlayingMetrics.artworkMargin)
-                    .padding(.top, 34)
-                    .padding(.bottom, 12)
+                    .padding(.top, 24)
+                    .padding(.bottom, 8)
             }
         } else {
             panel
@@ -1275,7 +1337,7 @@ struct NowPlayingControlStack: View {
         VStack(spacing: 0) {
             NowPlayingScrubber()
             NowPlayingTransport(showsModes: showsModes, pitch: pitch)
-                .padding(.top, NowPlayingMetrics.isPad ? 36 : 33)
+                .padding(.top, NowPlayingMetrics.isPad ? 36 : 24)
             NowPlayingVolume()
                 .padding(.top, 41)
         }
@@ -1374,9 +1436,10 @@ struct NowPlayingRouteButton: View {
 
     @ViewBuilder
     private var content: some View {
-        let remote: ConnectDeviceRow? = NowPlayingSession.shared.remoteDevice(localPlaying: player.isPlaying)
-        let name: String = remote?.name ?? NowPlayingRouteRow.thisDeviceName
-        let systemImage: String = remote == nil ? NowPlayingRouteRow.thisDeviceImage : NowPlayingRouteRow.remoteImage
+        let session: NowPlayingSession = NowPlayingSession.shared
+        let remote: ConnectDeviceRow? = session.remoteDevice(localPlaying: player.isPlaying)
+        let name: String = remote?.name ?? session.outputName
+        let systemImage: String = remote == nil ? session.outputImage : NowPlayingRouteRow.remoteImage
         if inline {
             HStack(spacing: 10) {
                 Image(systemName: systemImage)
@@ -1393,7 +1456,7 @@ struct NowPlayingRouteButton: View {
                 Text(verbatim: name)
                     .font(Font.caption)
                     .lineLimit(1)
-                    .fixedSize()
+                    .frame(maxWidth: NowPlayingMetrics.phoneBottomPitch)
             }
         }
     }
@@ -1417,8 +1480,8 @@ struct NowPlayingRoutePicker: View {
                     }
                 } label: {
                     NowPlayingRouteRow(
-                        name: NowPlayingRouteRow.thisDeviceName,
-                        systemImage: NowPlayingRouteRow.thisDeviceImage,
+                        name: session.outputName,
+                        systemImage: session.outputImage,
                         isSelected: remote == nil
                     )
                 }
@@ -1526,10 +1589,9 @@ struct NowPlayingRouteRow: View {
                     startPoint: .leading,
                     endPoint: .trailing
                 ))
-            } else {
-                Capsule().fill(Color.white.opacity(0.14))
             }
         }
+        .glassEffect(.regular, in: .capsule)
         .contentShape(.capsule)
         .accessibilityAddTraits(isSelected ? AccessibilityTraits.isSelected : AccessibilityTraits())
     }
