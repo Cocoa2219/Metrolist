@@ -59,16 +59,15 @@ struct DetailLoader<Content: View>: View {
     }
 }
 
-/// The header artwork in its final place while the page loads: where a morph lands before the content exists.
+/// The header artwork in its final place while the page loads.
 struct DetailSkeleton: View {
     let kind: ItemKind
 
     @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
-    @Environment(\.colorScheme) private var colorScheme: ColorScheme
     @Environment(\.morphHeaderID) private var headerID: MorphID?
 
     var body: some View {
-        // Without a tile to grow from, the cover is a placeholder like the rest and waits as long.
+        // Item pages show the header artwork in place, without the shimmer.
         if headerID == nil {
             shape.skeleton()
         } else {
@@ -82,7 +81,7 @@ struct DetailSkeleton: View {
         if kind == ItemKind.artist {
             ScrollView {
                 VStack(spacing: 0) {
-                    DetailHeroImage(url: nil, height: DetailMetrics.heroHeight, horizontal: wide, morphs: true)
+                    DetailHeroImage(url: nil, height: DetailMetrics.heroHeight, horizontal: wide)
                         .frame(width: wide ? DetailMetrics.heroHeight : nil)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     SkeletonRows(count: 8).padding(.top, 24)
@@ -117,7 +116,6 @@ struct DetailSkeleton: View {
                 Artwork(url: nil, size: size, radius: radius, shadow: true)
             }
         }
-        .morphAnchor(headerID, role: MorphRole.header, style: DetailHeader.morphStyle(radius: radius, scheme: colorScheme, tile: tile))
     }
 }
 
@@ -612,17 +610,11 @@ struct DetailHeader: View {
     let wide: Bool
     @Binding var showsAbout: Bool
 
-    @Environment(\.morphHeaderID) private var headerID: MorphID?
-    @Environment(\.colorScheme) private var colorScheme: ColorScheme
-
     // Shared with `DetailSkeleton`, which must put the artwork exactly where this header does.
 
     static func artworkSize(wide: Bool) -> CGFloat { wide ? DetailMetrics.padArtwork : Theme.Size.detailArtwork }
     static func artworkRadius(playlist: Bool) -> CGFloat { playlist ? DetailMetrics.playlistRadius : DetailMetrics.albumRadius }
     static func artworkTop(wide: Bool, playlist: Bool) -> CGFloat { wide ? 16 : (playlist ? 12 : 18) }
-    static func morphStyle(radius: CGFloat, scheme: ColorScheme, tile: String?) -> MorphStyle {
-        MorphStyle(radius: radius, shadow: tile != nil ? MorphShadow() : MorphShadow(color: Theme.cardShadow(scheme), radius: 15, y: 8), tileSymbol: tile)
-    }
 
     var body: some View {
         if wide {
@@ -686,11 +678,6 @@ struct DetailHeader: View {
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
             }
-            .morphAnchor(
-                headerID,
-                role: MorphRole.header,
-                style: DetailHeader.morphStyle(radius: radius, scheme: colorScheme, tile: builtInTileSymbol(id: detail.id, thumbnail: detail.thumbnail))
-            )
             .background {
                 RadialGradient(
                     colors: [tint.glow, tint.glow.opacity(0)],
@@ -1265,7 +1252,7 @@ struct ArtistDetailPage: View {
     }
 
     private func compactHero(_ tint: DetailTint) -> some View {
-        DetailHeroImage(url: detail.thumbnail, height: DetailMetrics.heroHeight, horizontal: false, morphs: true)
+        DetailHeroImage(url: detail.thumbnail, height: DetailMetrics.heroHeight, horizontal: false)
             .overlay(alignment: .bottom) {
                 nameBlock(tint)
                     .padding(.horizontal, Theme.Spacing.margin)
@@ -1278,7 +1265,7 @@ struct ArtistDetailPage: View {
     /// bottom of it, leading aligned.
     private func wideHero(_ tint: DetailTint) -> some View {
         HStack(alignment: .bottom, spacing: 0) {
-            DetailHeroImage(url: detail.thumbnail, height: DetailMetrics.heroHeight, horizontal: true, morphs: true)
+            DetailHeroImage(url: detail.thumbnail, height: DetailMetrics.heroHeight, horizontal: true)
                 .frame(width: DetailMetrics.heroHeight)
             VStack(alignment: .leading, spacing: 22) {
                 wideNameBlock(tint)
@@ -1396,10 +1383,6 @@ struct DetailHeroImage: View {
     let height: CGFloat
     /// Fades towards the trailing edge instead of the bottom (iPad, where the name sits beside it).
     let horizontal: Bool
-    /// True for the picture at the top of an artist page, which is where a morph lands.
-    var morphs: Bool = false
-
-    @Environment(\.morphHeaderID) private var headerID: MorphID?
 
     var body: some View {
         Color.clear
@@ -1420,11 +1403,6 @@ struct DetailHeroImage: View {
                     endPoint: horizontal ? UnitPoint.trailing : UnitPoint.bottom
                 )
             }
-            .morphAnchor(
-                morphs ? headerID : nil,
-                role: MorphRole.header,
-                style: MorphStyle(fade: horizontal ? MorphFade.trailing(from: 0.6) : MorphFade.bottom(from: 0.6))
-            )
     }
 }
 

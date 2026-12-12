@@ -429,7 +429,7 @@ final class AppModel {
     }
 
     /// Pushes a page on the current tab, closing Now Playing if it is up.
-    /// `anchor` is the artwork the page shares with what was tapped; it flies to the page's header.
+    /// `anchor` is the artwork that was tapped; the page zooms out of it.
     func open(_ route: Route, from anchor: MorphAnchor? = nil) {
         showNowPlaying = false
         showAccount = false

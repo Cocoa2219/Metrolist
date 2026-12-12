@@ -163,11 +163,7 @@ struct ItemArtwork: View {
 
     var body: some View {
         if Route(item) != nil {
-            artwork.morphAnchor(
-                MorphID.item(item.id),
-                role: MorphRole.link,
-                style: MorphStyle(radius: radius, circular: item.kind == ItemKind.artist, tileSymbol: tileSymbol)
-            )
+            artwork.morphLink(radius: radius, circular: item.kind == ItemKind.artist)
         } else {
             artwork
         }
@@ -449,11 +445,7 @@ struct TopPickCard: View {
             RemoteImage(url: item.thumbnail, pixels: Int(Theme.Size.topPickWidth * displayScale))
                 .frame(width: Theme.Size.topPickWidth, height: Theme.Size.topPickWidth)
                 .clipped()
-                .morphAnchor(
-                    Route(item) == nil ? nil : MorphID.item(item.id),
-                    role: MorphRole.link,
-                    style: MorphStyle(radius: Theme.Radius.topPick, bottomRadius: 0)
-                )
+                .morphLink(Route(item) != nil, radius: Theme.Radius.topPick)
             footer
         }
         .frame(width: Theme.Size.topPickWidth, height: Theme.Size.topPickHeight)
@@ -1348,22 +1340,12 @@ struct RouteView: View {
 
     @Environment(AppModel.self) private var app: AppModel
     @Environment(\.zoomNamespace) private var zoomNamespace: Namespace.ID?
-    @State private var morphPage: MorphPage = MorphPage()
 
     var body: some View {
         page
             .offlineBanner()
             .modifier(ZoomDestination(source: app.zoomSources[route], namespace: zoomNamespace))
             .environment(\.morphHeaderID, MorphID(route))
-            .morphPage(morphPage)
-            .background {
-                MorphPopProbe(page: morphPage, morph: app.morph)
-                    .frame(width: 0, height: 0)
-                    .accessibilityHidden(true)
-            }
-            .onAppear {
-                app.morph.adopt(morphPage, route: route)
-            }
     }
 
     @ViewBuilder
