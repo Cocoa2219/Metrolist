@@ -1155,4 +1155,7 @@
     <string name="end_room">End room</string>
     <string name="end_room_confirm_message">The room closes for everyone in it.</string>
     <string name="unsubscribe">Unsubscribe</string>
+    <string name="sleep_timer_stops_in">Stops in</string>
+    <string name="sleep_timer_stops_at_song_end">Stops at the end of this song</string>
+    <string name="sleep_timer_finish_song_first">Finish the current song first</string>
 </resources>

@@ -195,7 +195,7 @@ struct NowPlayingView: View {
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
         }
-        .sheet(isPresented: $session.showSleepTimer) {
+        .sheet(isPresented: NowPlayingMetrics.isPad ? .constant(false) : $session.showSleepTimer) {
             NowPlayingSleepSheet()
         }
         .sheet(isPresented: $session.showDetails) {
@@ -973,7 +973,11 @@ struct NowPlayingMoreMenu: View {
                 Button {
                     NowPlayingSession.shared.showSleepTimer = true
                 } label: {
-                    Label("sleep_timer", systemImage: timerActive ? "moon.zzz.fill" : "moon.zzz")
+                    Text("sleep_timer")
+                    if let remaining: String = NowPlayingSleepSheet.remainingShort() {
+                        Text(verbatim: remaining)
+                    }
+                    Image(systemName: timerActive ? "moon.zzz.fill" : "moon.zzz")
                 }
             }
         } label: {
@@ -989,6 +993,19 @@ struct NowPlayingMoreMenu: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: "More"))
+        // On iPad the sleep timer opens from this button; Phone keeps the sheet.
+        .popover(isPresented: sleepPopover) {
+            NowPlayingSleepSheet()
+                .frame(minWidth: 320, minHeight: 440)
+                .presentationCompactAdaptation(.popover)
+        }
+    }
+
+    private var sleepPopover: Binding<Bool> {
+        Binding<Bool>(
+            get: { NowPlayingMetrics.isPad && NowPlayingSession.shared.showSleepTimer },
+            set: { NowPlayingSession.shared.showSleepTimer = $0 }
+        )
     }
 }
 
@@ -1523,6 +1540,21 @@ struct NowPlayingSleepSheet: View {
         let settings: AppSettings = AppSettings.shared
         NavigationStack {
             List {
+                if session.isSleepTimerActive {
+                    Section {
+                        HStack(alignment: .firstTextBaseline) {
+                            if let deadline: Date = session.sleepDeadline {
+                                Text("sleep_timer_stops_in")
+                                Text(deadline, style: .timer)
+                                    .monospacedDigit()
+                            } else {
+                                Text("sleep_timer_stops_at_song_end")
+                            }
+                        }
+                        .font(.title2.weight(.semibold))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
                 Section {
                     ForEach(NowPlayingSession.sleepMinuteChoices, id: \.self) { minutes in
                         row(title: Text(verbatim: String(minutes) + " min"), isOn: session.sleepMinutes == minutes) {
@@ -1534,15 +1566,10 @@ struct NowPlayingSleepSheet: View {
                         session.sleepAtEndOfSong()
                         dismiss()
                     }
-                } footer: {
-                    if let deadline: Date = session.sleepDeadline {
-                        Text(deadline, style: .timer)
-                            .monospacedDigit()
-                    }
                 }
                 Section {
                     Toggle(isOn: settings.binding(BoolSetting.sleepTimerStopAfterCurrentSong)) {
-                        Text("sleep_timer_stop_after_current_song_title")
+                        Text("sleep_timer_finish_song_first")
                     }
                     Toggle(isOn: settings.binding(BoolSetting.sleepTimerFadeOut)) {
                         Text("sleep_timer_fade_out_title")
@@ -1571,8 +1598,23 @@ struct NowPlayingSleepSheet: View {
                     .accessibilityLabel(Text("close"))
                 }
             }
+            // The sheet is only as tall as its rows.
+            .onScrollGeometryChange(for: CGFloat.self) { (geometry: ScrollGeometry) -> CGFloat in
+                geometry.contentSize.height
+            } action: { (_: CGFloat, height: CGFloat) in
+                contentHeight = height
+            }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents(contentHeight > 0 ? [.height(contentHeight + 64)] : [.medium])
+    }
+
+    @State private var contentHeight: CGFloat = 0
+
+    /// The time left, short ("4m"), for the menu entry; nil when off or set to the end of the song.
+    @MainActor static func remainingShort() -> String? {
+        guard let deadline: Date = NowPlayingSession.shared.sleepDeadline else { return nil }
+        let minutes: Int = max(1, Int((deadline.timeIntervalSinceNow / 60).rounded(.up)))
+        return String(minutes) + "m"
     }
 
     private func row(title: Text, isOn: Bool, action: @escaping () -> Void) -> some View {
