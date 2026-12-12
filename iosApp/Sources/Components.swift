@@ -646,6 +646,13 @@ struct ItemMenu: View {
                     Label("add_to_playlist", systemImage: "text.badge.plus")
                 }
             }
+            if item.kind == ItemKind.song, !app.sampleMode, ListenTogetherModel.shared.state?.isGuest == true {
+                Button {
+                    ListenTogetherKt.suggestTrack(item: item)
+                } label: {
+                    Label("suggest_to_host", systemImage: "person.2")
+                }
+            }
         }
         Section {
             if let albumId: String = item.albumId {

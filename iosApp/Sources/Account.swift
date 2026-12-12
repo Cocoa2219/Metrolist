@@ -34,6 +34,7 @@ struct AccountView: View {
         .tint(Theme.accent)
         // The window override alone does not restyle a sheet that is already up.
         .preferredColorScheme(AppSettings.shared.colorScheme)
+        .modifier(ConnectLinkAlerts(isActive: true))
         .sheet(isPresented: $showLogin) {
             LoginView { name in
                 app.account = name
@@ -207,6 +208,40 @@ private struct SettingsLink<Destination: View>: View {
     }
 }
 
+/// A text setting that is stored when return is pressed, not while typing: what reads these settings
+/// reconnects on every change. A value that is not valid is dropped for the stored one.
+private struct SettingsCommitField: View {
+    let title: LocalizedStringKey
+    let setting: TextSetting
+    /// Shown while nothing is stored.
+    var fallback: String = ""
+    /// Gets what was typed without the surrounding spaces.
+    let isValid: (String) -> Bool
+
+    @State private var draft: String = ""
+
+    var body: some View {
+        TextField(title, text: $draft)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .onAppear {
+                draft = shown
+            }
+            .onSubmit {
+                let value: String = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                if isValid(value) {
+                    AppSettings.shared.set(setting, to: value)
+                }
+                draft = shown
+            }
+    }
+
+    private var shown: String {
+        let stored: String = AppSettings.shared.text(setting)
+        return stored.isEmpty ? fallback : stored
+    }
+}
+
 /// A stepper row with its value shown at the trailing edge.
 private struct SettingsStepper: View {
     let title: LocalizedStringKey
@@ -306,6 +341,9 @@ private struct SettingsSections: View {
                 }
                 SettingsLink("listen_together", systemImage: "person.2") {
                     ListenTogetherSettingsPage()
+                }
+                SettingsLink("connect_title", systemImage: "macbook.and.iphone") {
+                    ConnectSettingsPage()
                 }
             } header: {
                 Text("integrations")
@@ -887,24 +925,37 @@ private struct LastFMLoginSheet: View {
 // MARK: - Listen Together
 
 private struct ListenTogetherSettingsPage: View {
+    @Environment(AppModel.self) private var app: AppModel
     private let settings: AppSettings = AppSettings.shared
-    // Rooms are not connected until the Listen Together step, so one lasts for the visit only.
-    @State private var roomCode: String = ""
-    @State private var isHost: Bool = false
-    /// Not stored yet either: the shared client would dial whatever is typed here, half-typed or empty.
-    @State private var serverURL: String = ""
     @State private var showJoin: Bool = false
     @State private var joinCode: String = ""
 
     var body: some View {
+        let state: ListenTogetherUiState? = ListenTogetherModel.shared.state
+        let inRoom: Bool = state?.roomCode != nil
         Form {
-            usernameSection
-            if roomCode.isEmpty {
-                lobbySection
+            usernameSection(inRoom: inRoom)
+            if let state: ListenTogetherUiState = state, let roomCode: String = state.roomCode {
+                roomSection(state, roomCode: roomCode)
+                usersSection(state)
+                if state.isHost {
+                    requestsSection(
+                        "listen_together_join_requests",
+                        requests: state.joinRequests,
+                        approve: { (id: String) in ListenTogetherKt.approveJoin(userId: id) },
+                        reject: { (id: String) in ListenTogetherKt.rejectJoin(userId: id) }
+                    )
+                    requestsSection(
+                        "pending_suggestions",
+                        requests: state.suggestions,
+                        approve: { (id: String) in ListenTogetherKt.approveSuggestion(id: id) },
+                        reject: { (id: String) in ListenTogetherKt.rejectSuggestion(id: id) }
+                    )
+                }
             } else {
-                roomSection
+                lobbySection(state)
             }
-            optionsSection
+            optionsSection(inRoom: inRoom)
         }
         .navigationTitle("listen_together")
         .navigationBarTitleDisplayMode(.inline)
@@ -921,33 +972,34 @@ private struct ListenTogetherSettingsPage: View {
         }
     }
 
-    private var usernameSection: some View {
+    private func usernameSection(inRoom: Bool) -> some View {
         Section {
             TextField("listen_together_username", text: settings.binding(TextSetting.listenTogetherUsername))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-                .disabled(!roomCode.isEmpty)
+                .disabled(inRoom)
         } header: {
             Text("listen_together_username")
         }
     }
 
-    private var lobbySection: some View {
+    private func lobbySection(_ state: ListenTogetherUiState?) -> some View {
         Section {
             Button("listen_together_create_room") {
-                roomCode = ListenTogetherSettingsPage.newRoomCode()
-                isHost = true
+                ListenTogetherKt.createRoom(username: trimmedName)
             }
             Button("listen_together_join_room") {
                 showJoin = true
             }
+            statusRows(state)
         } footer: {
             Text("listen_together_create_room_desc")
         }
-        .disabled(trimmedName.isEmpty)
+        // The sample catalogue's songs mean nothing to the other people in a room.
+        .disabled(trimmedName.isEmpty || app.sampleMode)
     }
 
-    private var roomSection: some View {
+    private func roomSection(_ state: ListenTogetherUiState, roomCode: String) -> some View {
         Section {
             HStack {
                 Text("listen_together_room_code")
@@ -959,21 +1011,109 @@ private struct ListenTogetherSettingsPage: View {
             ShareLink(item: roomCode) {
                 Label("share", systemImage: "square.and.arrow.up")
             }
+            statusRows(state)
             Button("leave_room", role: .destructive) {
-                roomCode = ""
-                isHost = false
+                ListenTogetherKt.leaveRoom()
             }
         } header: {
-            Text(roleTitle)
+            Text(roleTitle(isHost: state.isHost))
         }
     }
 
-    private var optionsSection: some View {
+    /// What is being waited for and what went wrong, when there is either.
+    @ViewBuilder
+    private func statusRows(_ state: ListenTogetherUiState?) -> some View {
+        if let status: String = state?.status {
+            HStack(spacing: 10) {
+                ProgressView()
+                Text(verbatim: status)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        if let error: String = state?.error {
+            Text(verbatim: error)
+                .foregroundStyle(Color.red)
+        }
+    }
+
+    private func usersSection(_ state: ListenTogetherUiState) -> some View {
         Section {
-            TextField("listen_together_server_url", text: $serverURL)
-                .keyboardType(.URL)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
+            ForEach(state.users, id: \.id) { (user: RoomUser) in
+                HStack {
+                    Text(verbatim: user.name)
+                        .foregroundStyle(user.isConnected ? HierarchicalShapeStyle.primary : HierarchicalShapeStyle.secondary)
+                    if user.isHost {
+                        Text("host_label")
+                            .font(Theme.Fonts.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    if state.isHost && !user.isSelf {
+                        Menu {
+                            Button {
+                                ListenTogetherKt.transferHost(userId: user.id)
+                            } label: {
+                                Label("transfer_ownership", systemImage: "crown")
+                            }
+                            Button(role: .destructive) {
+                                ListenTogetherKt.kick(userId: user.id)
+                            } label: {
+                                Label("kick_user", systemImage: "person.badge.minus")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .frame(width: 36, height: 36)
+                                .contentShape(.rect)
+                        }
+                    }
+                }
+            }
+        } header: {
+            Text("connected_users")
+        }
+    }
+
+    /// Join requests or song suggestions waiting for the host; nothing when there are none.
+    @ViewBuilder
+    private func requestsSection(
+        _ title: LocalizedStringKey,
+        requests: [RoomRequest],
+        approve: @escaping (String) -> Void,
+        reject: @escaping (String) -> Void
+    ) -> some View {
+        if !requests.isEmpty {
+            Section {
+                ForEach(requests, id: \.id) { (request: RoomRequest) in
+                    HStack {
+                        Text(verbatim: request.text)
+                        Spacer(minLength: 8)
+                        Button("reject", role: .destructive) {
+                            reject(request.id)
+                        }
+                        Button("approve") {
+                            approve(request.id)
+                        }
+                    }
+                    // Otherwise a tap anywhere on the row presses both.
+                    .buttonStyle(.borderless)
+                }
+            } header: {
+                Text(title)
+            }
+        }
+    }
+
+    private func optionsSection(inRoom: Bool) -> some View {
+        Section {
+            SettingsCommitField(
+                title: "listen_together_server_url",
+                setting: TextSetting.listenTogetherServerUrl,
+                isValid: { (url: String) -> Bool in
+                    ["ws://", "wss://", "http://", "https://"].contains { (scheme: String) -> Bool in url.hasPrefix(scheme) }
+                }
+            )
+            .keyboardType(.URL)
+            .disabled(inRoom)
             SettingsToggle(
                 "listen_together_auto_approval_joins",
                 detail: "listen_together_auto_approval_joins_desc",
@@ -994,7 +1134,7 @@ private struct ListenTogetherSettingsPage: View {
         }
     }
 
-    private var roleTitle: LocalizedStringKey {
+    private func roleTitle(isHost: Bool) -> LocalizedStringKey {
         if isHost {
             return "listen_together_you_are_host"
         }
@@ -1009,17 +1149,133 @@ private struct ListenTogetherSettingsPage: View {
         let code: String = joinCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         joinCode = ""
         guard !code.isEmpty else { return }
-        roomCode = code
-        isHost = false
+        ListenTogetherKt.joinRoom(code: code, username: trimmedName)
+    }
+}
+
+// MARK: - Connect
+
+private struct ConnectSettingsPage: View {
+    @Environment(AppModel.self) private var app: AppModel
+    private let settings: AppSettings = AppSettings.shared
+    @State private var removing: ConnectDeviceRow?
+
+    var body: some View {
+        let enabled: Bool = settings.isOn(BoolSetting.connectEnabled)
+        let devices: [ConnectDeviceRow] = NowPlayingSession.shared.devices
+        let linked: [ConnectDeviceRow] = devices.filter { (device: ConnectDeviceRow) -> Bool in device.linked }
+        let nearby: [ConnectDeviceRow] = devices.filter { (device: ConnectDeviceRow) -> Bool in !device.linked }
+        Form {
+            Section {
+                SettingsToggle("connect_enable", detail: "connect_enable_desc", isOn: settings.binding(BoolSetting.connectEnabled))
+                SettingsCommitField(
+                    title: "connect_device_name",
+                    setting: TextSetting.connectDeviceName,
+                    fallback: UIDevice.current.name,
+                    isValid: { (name: String) -> Bool in name.count <= 40 }
+                )
+            }
+            Section {
+                SettingsToggle("connect_relay", detail: relayDetail, isOn: settings.binding(BoolSetting.connectRelayEnabled))
+                SettingsCommitField(
+                    title: "connect_relay_url",
+                    setting: TextSetting.connectRelayUrl,
+                    isValid: { (url: String) -> Bool in url.isEmpty || url.hasPrefix("wss://") || url.hasPrefix("ws://") }
+                )
+                .keyboardType(.URL)
+            }
+            if !linked.isEmpty {
+                Section {
+                    ForEach(linked, id: \.id) { (device: ConnectDeviceRow) in
+                        linkedRow(device, enabled: enabled)
+                    }
+                } header: {
+                    Text("connect_linked_devices")
+                }
+            }
+            if enabled {
+                Section {
+                    if nearby.isEmpty {
+                        Text("connect_no_devices")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(nearby, id: \.id) { (device: ConnectDeviceRow) in
+                        HStack {
+                            Text(verbatim: device.name)
+                            Spacer(minLength: 8)
+                            Button("connect_link") {
+                                ConnectKt.requestLink(deviceId: device.id)
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                } header: {
+                    Text("connect_nearby_devices")
+                }
+            }
+        }
+        .navigationTitle("connect_title")
+        .navigationBarTitleDisplayMode(.inline)
+        .alert(
+            Text(verbatim: String(format: String(localized: "connect_remove_title"), removing?.name ?? "")),
+            isPresented: Binding<Bool>(
+                get: { removing != nil },
+                set: { (shown: Bool) in
+                    if !shown {
+                        removing = nil
+                    }
+                }
+            ),
+            presenting: removing
+        ) { (device: ConnectDeviceRow) in
+            Button("connect_remove", role: .destructive) {
+                ConnectKt.unlinkDevice(deviceId: device.id)
+            }
+            Button("cancel", role: .cancel) {}
+        } message: { (_: ConnectDeviceRow) in
+            Text("connect_remove_message")
+        }
     }
 
-    private static func newRoomCode() -> String {
-        let alphabet: [Character] = Array("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
-        var code: String = ""
-        for _ in 0..<6 {
-            code.append(alphabet[Int.random(in: 0..<alphabet.count)])
+    private func linkedRow(_ device: ConnectDeviceRow, enabled: Bool) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: device.name)
+                Text(status(of: device))
+                    .font(Theme.Fonts.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            if device.needsRelink && enabled {
+                Button("connect_link_again") {
+                    ConnectKt.requestLink(deviceId: device.id)
+                }
+                .buttonStyle(.borderless)
+            } else {
+                Button(role: .destructive) {
+                    removing = device
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(Text("connect_remove"))
+            }
         }
-        return code
+    }
+
+    private func status(of device: ConnectDeviceRow) -> LocalizedStringKey {
+        if device.needsRelink {
+            return "connect_needs_relink"
+        }
+        return device.online ? "connect_online" : "connect_offline"
+    }
+
+    /// The relay pairs the devices of one YouTube account.
+    private var relayDetail: LocalizedStringKey {
+        if settings.isOn(BoolSetting.connectRelayEnabled) && app.account == nil {
+            return "connect_relay_needs_login"
+        }
+        return "connect_relay_desc"
     }
 }
 

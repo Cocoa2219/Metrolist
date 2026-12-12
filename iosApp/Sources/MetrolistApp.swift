@@ -42,6 +42,15 @@ struct RootView: View {
         .task {
             await NowPlayingSession.shared.observeSleepTimer()
         }
+        .task {
+            await NowPlayingSession.shared.observeOutput()
+        }
+        .task {
+            await NowPlayingSession.shared.observeLinkFailures()
+        }
+        .task {
+            await ListenTogetherModel.shared.observe()
+        }
         .onChange(of: AppSettings.shared.int(IntSetting.maxImageCacheSize), initial: true) { (_: Int, megabytes: Int) in
             // Artwork is loaded through the shared URL cache.
             URLCache.shared.diskCapacity = megabytes * 1024 * 1024
@@ -102,6 +111,7 @@ struct MainTabs: View {
                 .environment(player)
             }
             .playlistPickerSheet(inNowPlaying: false)
+            .modifier(ConnectLinkAlerts(isActive: !app.showAccount))
     }
 
     @ViewBuilder

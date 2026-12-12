@@ -144,6 +144,23 @@ enum NowPlayingPanel: Hashable {
     case queue
 }
 
+/// The Listen Together room, as the shared manager reports it.
+@MainActor
+@Observable
+final class ListenTogetherModel {
+    static let shared: ListenTogetherModel = ListenTogetherModel()
+
+    /// Nil until the first report.
+    private(set) var state: ListenTogetherUiState?
+
+    /// Returns only when cancelled.
+    func observe() async {
+        for await next in ListenTogetherKt.listenTogetherState() {
+            state = next
+        }
+    }
+}
+
 /// The settings, stored in the shared preferences under the keys Android uses and kept current for SwiftUI.
 @MainActor
 @Observable

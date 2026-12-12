@@ -1,3 +1,4 @@
+import AVKit
 import Shared
 import SwiftUI
 import UIKit
@@ -55,34 +56,23 @@ enum NowPlayingLayoutKind {
     case padLandscape
 }
 
-/// A sample output route; real routes will come from the system route picker.
-struct NowPlayingRoute {
-    let name: String
-    let systemImage: String
-}
-
-/// UI state of the player that outlives one presentation of the cover: the sample volume and output
-/// route, the sleep timer, the artwork palette and the sheets opened from the track menu.
+/// UI state of the player that outlives one presentation of the cover: the volume and the Connect
+/// devices, the sleep timer, the artwork palette and the sheets opened from the track menu.
 @MainActor
 @Observable
 final class NowPlayingSession {
     static let shared: NowPlayingSession = NowPlayingSession()
 
-    static let routes: [NowPlayingRoute] = [
-        NowPlayingRoute(
-            name: UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone",
-            systemImage: UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
-        ),
-        NowPlayingRoute(name: "AirPods Max", systemImage: "airpods.max"),
-        NowPlayingRoute(name: "MacBook Pro", systemImage: "laptopcomputer")
-    ]
-
     static let sleepMinuteChoices: [Int] = [5, 10, 15, 30, 45, 60]
 
     var palette: ArtworkPalette?
-    /// 0...1
-    var volume: Double = 0.3
-    var routeIndex: Int = 0
+    /// The player's own level, 0...1.
+    private(set) var volume: Double = 1
+    /// The other Metrolist devices Connect knows, linked or just nearby.
+    private(set) var devices: [ConnectDeviceRow] = []
+    /// A Connect link waiting for its code to be compared.
+    var linkPrompt: ConnectLinkPrompt?
+    var linkFailure: String?
     var dragOffset: CGFloat = 0
     var showSleepTimer: Bool = false
     var showDetails: Bool = false
@@ -91,9 +81,33 @@ final class NowPlayingSession {
     private(set) var sleepMinutes: Int?
     private(set) var sleepsAtEndOfSong: Bool = false
 
-    var route: NowPlayingRoute {
-        let routes: [NowPlayingRoute] = NowPlayingSession.routes
-        return routes[min(max(routeIndex, 0), routes.count - 1)]
+    /// The linked device that plays while this one does not: where playback was moved to.
+    func remoteDevice(localPlaying: Bool) -> ConnectDeviceRow? {
+        if localPlaying {
+            return nil
+        }
+        return devices.first { (device: ConnectDeviceRow) -> Bool in device.online && device.isPlaying }
+    }
+
+    func setVolume(_ value: Double) {
+        volume = value
+        IosPlayerController.shared.setVolume(volume: Float(value))
+    }
+
+    /// Follows the player's volume and the Connect devices; returns only when cancelled.
+    func observeOutput() async {
+        for await state in ConnectKt.outputState() {
+            volume = Double(state.volume)
+            devices = state.devices
+            linkPrompt = state.linkPrompt
+        }
+    }
+
+    /// Returns only when cancelled.
+    func observeLinkFailures() async {
+        for await text in ConnectKt.linkFailures() {
+            linkFailure = text
+        }
     }
 
     /// The pale artwork shade used for secondary glyphs, time labels and the active toggle fill.
@@ -1181,7 +1195,7 @@ struct NowPlayingTransport: View {
     }
 }
 
-/// The sample volume: it has nothing to attenuate yet, but it drags and the end glyphs jump to the limits.
+/// The player's own volume, below the system's; the end glyphs jump to the limits.
 struct NowPlayingVolume: View {
     var body: some View {
         let session: NowPlayingSession = NowPlayingSession.shared
@@ -1193,10 +1207,10 @@ struct NowPlayingVolume: View {
                 fill: Color.white.opacity(0.6),
                 track: Color.white.opacity(0.22),
                 onDrag: { (value: Double) in
-                    session.volume = value
+                    session.setVolume(value)
                 },
                 onEnded: { (value: Double) in
-                    session.volume = value
+                    session.setVolume(value)
                 }
             )
             endButton(systemImage: "speaker.wave.3.fill", target: 1)
@@ -1210,7 +1224,7 @@ struct NowPlayingVolume: View {
     private func endButton(systemImage: String, target: Double) -> some View {
         Button {
             withAnimation(.spring(duration: 0.3)) {
-                NowPlayingSession.shared.volume = target
+                NowPlayingSession.shared.setVolume(target)
             }
         } label: {
             Image(systemName: systemImage)
@@ -1330,21 +1344,23 @@ struct NowPlayingRouteButton: View {
 
     @ViewBuilder
     private var content: some View {
-        let route: NowPlayingRoute = NowPlayingSession.shared.route
+        let remote: ConnectDeviceRow? = NowPlayingSession.shared.remoteDevice(localPlaying: player.isPlaying)
+        let name: String = remote?.name ?? NowPlayingRouteRow.thisDeviceName
+        let systemImage: String = remote == nil ? NowPlayingRouteRow.thisDeviceImage : NowPlayingRouteRow.remoteImage
         if inline {
             HStack(spacing: 10) {
-                Image(systemName: route.systemImage)
+                Image(systemName: systemImage)
                     .font(.system(size: 21, weight: .medium))
-                Text(verbatim: route.name)
+                Text(verbatim: name)
                     .font(Theme.Fonts.time)
             }
             .frame(height: NowPlayingMetrics.toggle)
         } else {
             VStack(spacing: -4) {
-                Image(systemName: route.systemImage)
+                Image(systemName: systemImage)
                     .font(.system(size: 21, weight: .medium))
                     .frame(height: NowPlayingMetrics.toggle)
-                Text(verbatim: route.name)
+                Text(verbatim: name)
                     .font(Font.caption)
                     .lineLimit(1)
                     .fixedSize()
@@ -1353,25 +1369,52 @@ struct NowPlayingRouteButton: View {
     }
 }
 
-/// The sample output picker: the track, the routes as 48 pt capsules and the volume.
+/// The output picker: the track, this device (with the system's AirPlay and Bluetooth routes) and the
+/// linked Connect devices that are online as 48 pt capsules, and the volume.
 struct NowPlayingRoutePicker: View {
     @Environment(PlayerModel.self) private var player: PlayerModel
 
     var body: some View {
+        let session: NowPlayingSession = NowPlayingSession.shared
+        let remote: ConnectDeviceRow? = session.remoteDevice(localPlaying: player.isPlaying)
+        let online: [ConnectDeviceRow] = session.devices.filter { (device: ConnectDeviceRow) -> Bool in device.linked && device.online }
         VStack(alignment: .leading, spacing: 0) {
             header
             VStack(spacing: 10) {
-                ForEach(Array(NowPlayingSession.routes.enumerated()), id: \.offset) { index, route in
+                Button {
+                    if let remote: ConnectDeviceRow = remote {
+                        ConnectKt.movePlaybackHere(deviceId: remote.id)
+                    }
+                } label: {
+                    NowPlayingRouteRow(
+                        name: NowPlayingRouteRow.thisDeviceName,
+                        systemImage: NowPlayingRouteRow.thisDeviceImage,
+                        isSelected: remote == nil
+                    )
+                }
+                .buttonStyle(.plain)
+                .overlay(alignment: .trailing) {
+                    SystemRoutePicker(onLight: remote == nil)
+                        .frame(width: 44, height: NowPlayingMetrics.routeRowHeight)
+                        // Left of the row's checkmark.
+                        .padding(.trailing, remote == nil ? 40 : 6)
+                }
+                ForEach(online, id: \.id) { (device: ConnectDeviceRow) in
                     Button {
-                        withAnimation(.snappy) {
-                            NowPlayingSession.shared.routeIndex = index
+                        if device.id != remote?.id {
+                            ConnectKt.movePlaybackTo(deviceId: device.id)
                         }
                     } label: {
-                        NowPlayingRouteRow(route: route, isSelected: index == NowPlayingSession.shared.routeIndex)
+                        NowPlayingRouteRow(
+                            name: device.name,
+                            systemImage: NowPlayingRouteRow.remoteImage,
+                            isSelected: device.id == remote?.id
+                        )
                     }
                     .buttonStyle(.plain)
                 }
             }
+            .animation(.snappy, value: remote?.id)
             .padding(.top, 34)
             NowPlayingVolume()
                 .padding(.top, 26)
@@ -1402,16 +1445,39 @@ struct NowPlayingRoutePicker: View {
     }
 }
 
+/// The system's own output menu (AirPlay, Bluetooth, the speaker) behind its AirPlay glyph.
+private struct SystemRoutePicker: UIViewRepresentable {
+    /// On the white capsule of the selected row.
+    let onLight: Bool
+
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view: AVRoutePickerView = AVRoutePickerView()
+        view.prioritizesVideoDevices = false
+        return view
+    }
+
+    func updateUIView(_ view: AVRoutePickerView, context: Context) {
+        let colour: UIColor = onLight ? UIColor.black : UIColor.white
+        view.tintColor = colour
+        view.activeTintColor = colour
+    }
+}
+
 struct NowPlayingRouteRow: View {
-    let route: NowPlayingRoute
+    static let thisDeviceName: String = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+    static let thisDeviceImage: String = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+    static let remoteImage: String = "hifispeaker"
+
+    let name: String
+    let systemImage: String
     let isSelected: Bool
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: route.systemImage)
+            Image(systemName: systemImage)
                 .font(.system(size: 17))
                 .frame(width: 24)
-            Text(verbatim: route.name)
+            Text(verbatim: name)
                 .font(isSelected ? Font.body.weight(.medium) : Font.body)
                 .lineLimit(1)
             Spacer(minLength: 8)
@@ -1616,5 +1682,48 @@ struct NowPlayingDetailsSheet: View {
         } label: {
             title
         }
+    }
+}
+
+/// The Connect link code and the notice of a link that failed. Another device can ask at any time, so
+/// this goes on whatever is in front; `isActive` is false while something covers the view.
+struct ConnectLinkAlerts: ViewModifier {
+    let isActive: Bool
+
+    func body(content: Content) -> some View {
+        let session: NowPlayingSession = NowPlayingSession.shared
+        content
+            .alert(
+                Text(verbatim: session.linkPrompt?.title ?? ""),
+                isPresented: Binding<Bool>(
+                    get: { isActive && session.linkPrompt != nil },
+                    set: { (_: Bool) in }
+                ),
+                presenting: session.linkPrompt
+            ) { (prompt: ConnectLinkPrompt) in
+                if prompt.incoming {
+                    Button("connect_link") {
+                        session.linkPrompt = nil
+                        ConnectKt.confirmLink()
+                    }
+                }
+                Button("cancel", role: .cancel) {
+                    session.linkPrompt = nil
+                    ConnectKt.cancelLink()
+                }
+            } message: { (prompt: ConnectLinkPrompt) in
+                Text(verbatim: prompt.message)
+            }
+            .alert(
+                Text(verbatim: session.linkFailure ?? ""),
+                isPresented: Binding<Bool>(
+                    get: { isActive && session.linkFailure != nil },
+                    set: { (shown: Bool) in
+                        if !shown {
+                            session.linkFailure = nil
+                        }
+                    }
+                )
+            ) {}
     }
 }
