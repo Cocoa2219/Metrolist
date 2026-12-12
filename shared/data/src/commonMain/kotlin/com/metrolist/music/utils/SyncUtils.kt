@@ -576,6 +576,11 @@ class SyncUtils(
             runQueuedPlaylistEdit { executeSyncPlaylist(browseId, playlistId) }
         }
 
+    /** Forgets what the last account's library looked like, so the next account's first sync removes nothing. */
+    suspend fun clearSyncSnapshots() = syncExecutionMutex.withLock {
+        withContext(ioDispatcher) { SYNC_SNAPSHOTS.forEach { context.deleteAppFile(it) } }
+    }
+
     suspend fun clearAllLibraryData() = syncExecutionMutex.withLock {
         executeClearAllLibraryData()
     }

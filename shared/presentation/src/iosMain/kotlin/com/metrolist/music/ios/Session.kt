@@ -66,4 +66,5 @@ suspend fun accountProfile(): AccountProfile =
 @Throws(Throwable::class)
 suspend fun logout() {
     logout(context)
+    SharedDependencies.syncUtils.clearSyncSnapshots()
 }
