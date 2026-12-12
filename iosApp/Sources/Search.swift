@@ -120,8 +120,9 @@ struct SearchView: View {
                 refreshRecents()
             }
             .task {
-                if categories == nil {
-                    categories = (try? await ExploreKt.browseCategories()) ?? []
+                // Also after a failed or cancelled first load, which leaves an empty list.
+                if categories?.isEmpty ?? true {
+                    categories = (try? await app.browseCategories()) ?? []
                 }
             }
             .task {

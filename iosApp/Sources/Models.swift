@@ -288,6 +288,22 @@ final class AppModel {
     /// Set to offer the "add to playlist" sheet for an item.
     var playlistPickerItem: Item?
 
+    /// Moods and genres shared by Search and Explore, with the reloadKey they were loaded under.
+    @ObservationIgnored private var browseCategoriesCache: (key: String, value: [BrowseCategory])?
+
+    /// Loaded once per reloadKey; a failure or an empty result is not kept, so the next caller retries.
+    func browseCategories() async throws -> [BrowseCategory] {
+        let key: String = reloadKey
+        if let cache = browseCategoriesCache, cache.key == key {
+            return cache.value
+        }
+        let value: [BrowseCategory] = try await ExploreKt.browseCategories()
+        if !value.isEmpty, key == reloadKey {
+            browseCategoriesCache = (key, value)
+        }
+        return value
+    }
+
     private static func defaultTab() -> AppTab {
         let name: String = AppSettings.shared.text(TextSetting.defaultOpenTab)
         if name == "SEARCH" {

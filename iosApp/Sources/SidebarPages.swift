@@ -56,9 +56,11 @@ struct PodcastsView: View {
 
 /// The Moods and genres sidebar destination: the browse categories, each opening its page.
 struct MoodsView: View {
+    @Environment(AppModel.self) private var app: AppModel
+
     var body: some View {
         Loader {
-            try await ExploreKt.browseCategories()
+            try await app.browseCategories()
         } content: { (categories: [BrowseCategory]) in
             if categories.isEmpty {
                 ContentUnavailableView {
