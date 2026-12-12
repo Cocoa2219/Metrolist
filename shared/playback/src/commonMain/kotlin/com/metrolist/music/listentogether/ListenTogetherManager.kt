@@ -97,6 +97,9 @@ class ListenTogetherManager(
 
         private val syncHostVolumeEnabled = MutableStateFlow(true)
         private var lastSyncedVolume: Float? = null
+
+        /** Set by a platform whose volume control is not the player's level (iOS uses the system volume). */
+        private var reportedHostVolume: Float? = null
         private var previousMuteState: Boolean? = null
         private var muteForcedByPreference = false
 
@@ -1877,16 +1880,26 @@ class ListenTogetherManager(
                     playerConnection
                         ?.volume
                         ?.collectLatest { volume ->
-                            if (!isHost || !isInRoom || !syncHostVolumeEnabled.value) return@collectLatest
-
-                            val normalized = volume.coerceIn(0f, 1f)
-                            val last = lastSyncedVolume
-                            if (last != null && kotlin.math.abs(last - normalized) < 0.01f) return@collectLatest
-
-                            lastSyncedVolume = normalized
-                            client.sendPlaybackAction(PlaybackActions.SET_VOLUME, volume = normalized)
+                            sendHostVolume(reportedHostVolume ?: volume)
                         }
                 }
+        }
+
+        /** The host's level when it is not the player's own, so that guests follow it instead. */
+        fun reportHostVolume(volume: Float) {
+            reportedHostVolume = volume
+            sendHostVolume(volume)
+        }
+
+        private fun sendHostVolume(volume: Float) {
+            if (!isHost || !isInRoom || !syncHostVolumeEnabled.value) return
+
+            val normalized = volume.coerceIn(0f, 1f)
+            val last = lastSyncedVolume
+            if (last != null && kotlin.math.abs(last - normalized) < 0.01f) return
+
+            lastSyncedVolume = normalized
+            client.sendPlaybackAction(PlaybackActions.SET_VOLUME, volume = normalized)
         }
 
         private fun stopVolumeSyncObservation() {

@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import MediaPlayer
 import Shared
 import SwiftUI
 import UIKit
@@ -12,7 +13,7 @@ import UIKit
 enum NowPlayingMetrics {
     static let phoneMargin: CGFloat = Theme.Spacing.nowPlayingMargin
     static let padMargin: CGFloat = 50
-    /// The title / scrubber / transport / volume column of the wide layout, wider than the artwork.
+    /// The title / scrubber / transport column of the wide layout, wider than the artwork.
     static let padColumn: CGFloat = 566
     /// With a pane open the column takes this share of the window, so the pane starts just right of centre.
     static let padSplitFraction: CGFloat = 0.42
@@ -36,6 +37,8 @@ enum NowPlayingMetrics {
     static let landscapeBottomPitch: CGFloat = 130
     static let routePickerWidth: CGFloat = 301
     static let routeRowHeight: CGFloat = 48
+    /// The picker's width less its padding.
+    static let routeRowWidth: CGFloat = routePickerWidth - 28
     static let routeThumbnail: CGFloat = 50
     static let detailsArtwork: CGFloat = 200
     static let coverPixels: Int = 1200
@@ -67,7 +70,7 @@ final class NowPlayingSession {
     static let sleepMinuteChoices: [Int] = [5, 10, 15, 30, 45, 60]
 
     var palette: ArtworkPalette?
-    /// The player's own level, 0...1.
+    /// The system volume, 0...1. The player's own level stays at full.
     private(set) var volume: Double = 1
     /// The other Metrolist devices Connect knows, linked or just nearby.
     private(set) var devices: [ConnectDeviceRow] = []
@@ -86,6 +89,13 @@ final class NowPlayingSession {
     private(set) var sleepMinutes: Int?
     private(set) var sleepsAtEndOfSong: Bool = false
 
+    /// Set by the output picker while it is open.
+    @ObservationIgnored weak var volumeView: MPVolumeView?
+    @ObservationIgnored weak var routePicker: AVRoutePickerView?
+    @ObservationIgnored private var volumeObservation: NSKeyValueObservation?
+    /// The route picker had no control to send the tap to, so its own glyph has to take touches.
+    private(set) var routeListUnreachable: Bool = false
+
     /// The linked device that plays while this one does not: where playback was moved to.
     func remoteDevice(localPlaying: Bool) -> ConnectDeviceRow? {
         if localPlaying {
@@ -94,15 +104,56 @@ final class NowPlayingSession {
         return devices.first { (device: ConnectDeviceRow) -> Bool in device.online && device.isPlaying }
     }
 
-    func setVolume(_ value: Double) {
+    /// Sets the system volume, or the volume of `remote` when a Connect device plays.
+    func setVolume(_ value: Double, remote: ConnectDeviceRow?) {
+        if let remote: ConnectDeviceRow = remote {
+            ConnectKt.setRemoteVolume(deviceId: remote.id, volume: Float(value))
+            return
+        }
+        // There is no public setter: the system volume follows the slider inside an MPVolumeView on screen.
+        guard let slider: UISlider = NowPlayingSession.firstSubview(of: UISlider.self, in: volumeView) else { return }
         volume = value
-        IosPlayerController.shared.setVolume(volume: Float(value))
+        slider.value = Float(value)
+        slider.sendActions(for: .valueChanged)
     }
 
-    /// Follows the player's volume and the Connect devices; returns only when cancelled.
+    /// Opens the system's list of AirPlay and Bluetooth outputs, as a tap on its AirPlay glyph would.
+    func showSystemRoutes() {
+        guard let control: UIControl = NowPlayingSession.firstSubview(of: UIControl.self, in: routePicker) else {
+            routeListUnreachable = true
+            return
+        }
+        control.sendActions(for: .touchUpInside)
+    }
+
+    private static func firstSubview<T: UIView>(of type: T.Type, in view: UIView?) -> T? {
+        for subview: UIView in view?.subviews ?? [] {
+            if let match: T = subview as? T ?? firstSubview(of: type, in: subview) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    /// Follows the system volume, also when the hardware buttons change it.
+    func observeSystemVolume() {
+        refreshSystemVolume()
+        volumeObservation = AVAudioSession.sharedInstance().observe(\.outputVolume) { (_: AVAudioSession, _: NSKeyValueObservedChange<Float>) in
+            Task { @MainActor in
+                NowPlayingSession.shared.refreshSystemVolume()
+            }
+        }
+    }
+
+    /// The observation only reports while the audio session is active.
+    func refreshSystemVolume() {
+        volume = Double(AVAudioSession.sharedInstance().outputVolume)
+        ListenTogetherKt.reportHostVolume(volume: Float(volume))
+    }
+
+    /// Follows the Connect devices; returns only when cancelled.
     func observeOutput() async {
         for await state in ConnectKt.outputState() {
-            volume = Double(state.volume)
             devices = state.devices
             linkPrompt = state.linkPrompt
         }
@@ -558,8 +609,6 @@ struct NowPlayingPhoneLandscapeLayout: View {
                 Spacer(minLength: 0)
                 NowPlayingTransport(showsModes: true, pitch: NowPlayingMetrics.landscapeTransportPitch)
                 Spacer(minLength: 0)
-                NowPlayingVolume()
-                Spacer(minLength: 0)
             }
             .transition(.opacity)
         case .lyrics:
@@ -573,7 +622,7 @@ struct NowPlayingPhoneLandscapeLayout: View {
 }
 
 /// Wide iPad windows: the player column, centred alone or on the left of the lyrics / queue pane.
-/// The artwork takes the height the controls leave, so the volume bar ends just above the bottom row.
+/// The artwork takes the height the controls leave.
 struct NowPlayingPadLandscapeLayout: View {
     let width: CGFloat
     let namespace: Namespace.ID?
@@ -1287,48 +1336,7 @@ struct NowPlayingTransport: View {
     }
 }
 
-/// The player's own volume, below the system's; the end glyphs jump to the limits.
-struct NowPlayingVolume: View {
-    var body: some View {
-        let session: NowPlayingSession = NowPlayingSession.shared
-        HStack(spacing: 10) {
-            endButton(systemImage: "speaker.fill", target: 0)
-                .frame(width: 15, alignment: .leading)
-            NowPlayingBar(
-                value: session.volume,
-                fill: Color.white.opacity(0.6),
-                track: Color.white.opacity(0.22),
-                onDrag: { (value: Double) in
-                    session.setVolume(value)
-                },
-                onEnded: { (value: Double) in
-                    session.setVolume(value)
-                }
-            )
-            endButton(systemImage: "speaker.wave.3.fill", target: 1)
-                .frame(width: 26, alignment: .trailing)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("volume"))
-        .accessibilityValue(Text(verbatim: String(Int((session.volume * 100).rounded())) + " %"))
-    }
-
-    private func endButton(systemImage: String, target: Double) -> some View {
-        Button {
-            withAnimation(.spring(duration: 0.3)) {
-                NowPlayingSession.shared.setVolume(target)
-            }
-        } label: {
-            Image(systemName: systemImage)
-                .font(.system(size: 15))
-                .frame(height: NowPlayingMetrics.barHitHeight)
-                .contentShape(.rect)
-        }
-        .buttonStyle(NowPlayingPressStyle(halo: 0))
-    }
-}
-
-/// Scrubber, transport and volume at the measured distances; identical in every stacked variant.
+/// Scrubber and transport at the measured distances; identical in every stacked variant.
 struct NowPlayingControlStack: View {
     var showsModes: Bool = false
     var pitch: CGFloat = NowPlayingMetrics.phoneTransportPitch
@@ -1338,8 +1346,6 @@ struct NowPlayingControlStack: View {
             NowPlayingScrubber()
             NowPlayingTransport(showsModes: showsModes, pitch: pitch)
                 .padding(.top, NowPlayingMetrics.isPad ? 36 : 24)
-            NowPlayingVolume()
-                .padding(.top, 41)
         }
     }
 }
@@ -1463,35 +1469,52 @@ struct NowPlayingRouteButton: View {
 }
 
 /// The output picker: the track, this device (with the system's AirPlay and Bluetooth routes) and the
-/// linked Connect devices that are online as 48 pt capsules, and the volume.
+/// linked Connect devices that are online as 48 pt capsules. The selected row shows the volume of where
+/// the music plays and a sideways drag on it sets that volume.
 struct NowPlayingRoutePicker: View {
     @Environment(PlayerModel.self) private var player: PlayerModel
+    /// The level under the finger, then the level released at until a remote device reports it.
+    @State private var dragLevel: Double?
+    /// Decided by the first movement of a drag and kept until the finger lifts.
+    @State private var dragAxis: Axis?
+    /// Where the drag that chose `dragAxis` began; a cancelled drag never reaches `onEnded`.
+    @State private var dragOrigin: CGPoint?
+    @State private var startLevel: Double = 0
+    /// Unlike `dragAxis`, also reset by a cancelled drag.
+    @GestureState private var isDragging: Bool = false
 
     var body: some View {
         let session: NowPlayingSession = NowPlayingSession.shared
         let remote: ConnectDeviceRow? = session.remoteDevice(localPlaying: player.isPlaying)
         let online: [ConnectDeviceRow] = session.devices.filter { (device: ConnectDeviceRow) -> Bool in device.linked && device.online }
+        let level: Double = dragLevel ?? remote.map { (device: ConnectDeviceRow) -> Double in Double(device.volume) } ?? session.volume
         VStack(alignment: .leading, spacing: 0) {
             header
             VStack(spacing: 10) {
                 Button {
                     if let remote: ConnectDeviceRow = remote {
                         ConnectKt.movePlaybackHere(deviceId: remote.id)
+                    } else {
+                        session.showSystemRoutes()
                     }
                 } label: {
                     NowPlayingRouteRow(
                         name: session.outputName,
                         systemImage: session.outputImage,
-                        isSelected: remote == nil
+                        isSelected: remote == nil,
+                        level: level
                     )
                 }
                 .buttonStyle(.plain)
                 .overlay(alignment: .trailing) {
-                    SystemRoutePicker(onLight: remote == nil)
+                    SystemRoutePicker()
                         .frame(width: 44, height: NowPlayingMetrics.routeRowHeight)
                         // Left of the row's checkmark.
                         .padding(.trailing, remote == nil ? 40 : 6)
+                        // While this device plays the whole row opens the list and the glyph must not take the drag.
+                        .allowsHitTesting(remote != nil || session.routeListUnreachable)
                 }
+                .modifier(volumeControl(isActive: remote == nil, remote: nil, level: level))
                 ForEach(online, id: \.id) { (device: ConnectDeviceRow) in
                     Button {
                         if device.id != remote?.id {
@@ -1501,21 +1524,91 @@ struct NowPlayingRoutePicker: View {
                         NowPlayingRouteRow(
                             name: device.name,
                             systemImage: NowPlayingRouteRow.remoteImage,
-                            isSelected: device.id == remote?.id
+                            isSelected: device.id == remote?.id,
+                            level: level
                         )
                     }
                     .buttonStyle(.plain)
+                    .modifier(volumeControl(isActive: device.id == remote?.id, remote: device, level: level))
                 }
             }
             .animation(.snappy, value: remote?.id)
             .padding(.top, 34)
-            NowPlayingVolume()
-                .padding(.top, 26)
-                .padding(.horizontal, 4)
         }
         .padding(14)
         .frame(width: NowPlayingMetrics.routePickerWidth)
         .foregroundStyle(Color.white)
+        .background {
+            SystemVolumeView()
+                .frame(width: 1, height: 1)
+        }
+        .onAppear {
+            session.refreshSystemVolume()
+            // A linked device may have lowered the player's own level, which the row does not show.
+            if remote == nil && ListenTogetherModel.shared.state?.isGuest != true {
+                IosPlayerController.shared.setVolume(volume: 1)
+            }
+        }
+        // A remote device's report is debounced; its old level would flash in between.
+        .task(id: isDragging ? nil : dragLevel) {
+            guard !isDragging && dragLevel != nil else { return }
+            try? await Task.sleep(for: .milliseconds(1500))
+            if !Task.isCancelled {
+                dragLevel = nil
+            }
+        }
+        .onChange(of: remote?.volume) {
+            // A report sent during the drag can arrive after it with a level in between.
+            if !isDragging, let reported: Float = remote?.volume, let released: Double = dragLevel, abs(Double(reported) - released) < 0.011 {
+                dragLevel = nil
+            }
+        }
+    }
+
+    private func volumeControl(isActive: Bool, remote: ConnectDeviceRow?, level: Double) -> some ViewModifier {
+        NowPlayingVolumeDrag(
+            isActive: isActive,
+            level: level,
+            gesture: volumeDrag(remote: remote, level: level),
+            adjust: { (value: Double) in
+                dragLevel = value
+                NowPlayingSession.shared.setVolume(value, remote: remote)
+            }
+        )
+    }
+
+    private func volumeDrag(remote: ConnectDeviceRow?, level: Double) -> some Gesture {
+        DragGesture(minimumDistance: 10)
+            .updating($isDragging) { (_: DragGesture.Value, state: inout Bool, _: inout Transaction) in
+                state = true
+            }
+            .onChanged { (value: DragGesture.Value) in
+                if dragAxis == nil || dragOrigin != value.startLocation {
+                    dragOrigin = value.startLocation
+                    let horizontal: Bool = abs(value.translation.width) > abs(value.translation.height)
+                    dragAxis = horizontal ? Axis.horizontal : Axis.vertical
+                    startLevel = level
+                }
+                guard dragAxis == Axis.horizontal else { return }
+                let raw: Double = min(1, max(0, startLevel + Double(value.translation.width / NowPlayingMetrics.routeRowWidth)))
+                // Whole percents, so that a remote device gets a command per step rather than per frame.
+                let next: Double = (raw * 100).rounded() / 100
+                guard next != dragLevel else { return }
+                dragLevel = next
+                NowPlayingSession.shared.setVolume(next, remote: remote)
+            }
+            .onEnded { (_: DragGesture.Value) in
+                let horizontal: Bool = dragAxis == Axis.horizontal
+                dragAxis = nil
+                guard horizontal && remote == nil else { return }
+                dragLevel = nil
+                NowPlayingSession.shared.refreshSystemVolume()
+                // A linked device may have lowered the player's own level; dragging here brings it back to full.
+                // A Listen Together guest keeps the host's level.
+                if ListenTogetherModel.shared.state?.isGuest != true {
+                    IosPlayerController.shared.setVolume(volume: 1)
+                }
+            }
     }
 
     private var header: some View {
@@ -1538,22 +1631,63 @@ struct NowPlayingRoutePicker: View {
     }
 }
 
-/// The system's own output menu (AirPlay, Bluetooth, the speaker) behind its AirPlay glyph.
-private struct SystemRoutePicker: UIViewRepresentable {
-    /// On the white capsule of the selected row.
-    let onLight: Bool
+/// The volume drag of the selected output row. High priority, so it wins over the row's tap.
+struct NowPlayingVolumeDrag<Drag: Gesture>: ViewModifier {
+    let isActive: Bool
+    let level: Double
+    let gesture: Drag
+    /// Sets the level a VoiceOver swipe steps to.
+    let adjust: (Double) -> Void
 
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isActive {
+            content
+                .highPriorityGesture(gesture)
+                .accessibilityValue(Text(verbatim: String(Int((level * 100).rounded())) + " %"))
+                .accessibilityAdjustableAction { (direction: AccessibilityAdjustmentDirection) in
+                    switch direction {
+                    case .increment:
+                        adjust(min(1, level + 0.0625))
+                    case .decrement:
+                        adjust(max(0, level - 0.0625))
+                    @unknown default:
+                        break
+                    }
+                }
+        } else {
+            content
+        }
+    }
+}
+
+/// The system's own output menu (AirPlay, Bluetooth, the speaker) behind its AirPlay glyph; the
+/// session also opens it for a tap on the row.
+private struct SystemRoutePicker: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let view: AVRoutePickerView = AVRoutePickerView()
         view.prioritizesVideoDevices = false
+        view.tintColor = UIColor.white
+        view.activeTintColor = UIColor.white
+        NowPlayingSession.shared.routePicker = view
         return view
     }
 
-    func updateUIView(_ view: AVRoutePickerView, context: Context) {
-        let colour: UIColor = onLight ? UIColor.black : UIColor.white
-        view.tintColor = colour
-        view.activeTintColor = colour
+    func updateUIView(_ view: AVRoutePickerView, context: Context) {}
+}
+
+/// The system volume view whose slider sets the system volume. Nearly transparent rather than hidden or
+/// detached: those show the system's volume HUD or ignore the slider.
+private struct SystemVolumeView: UIViewRepresentable {
+    func makeUIView(context: Context) -> MPVolumeView {
+        let view: MPVolumeView = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        view.alpha = 0.01
+        view.isUserInteractionEnabled = false
+        NowPlayingSession.shared.volumeView = view
+        return view
     }
+
+    func updateUIView(_ view: MPVolumeView, context: Context) {}
 }
 
 struct NowPlayingRouteRow: View {
@@ -1564,6 +1698,8 @@ struct NowPlayingRouteRow: View {
     let name: String
     let systemImage: String
     let isSelected: Bool
+    /// The output's volume, 0...1; drawn as a fill on the selected row.
+    var level: Double = 0
 
     var body: some View {
         HStack(spacing: 8) {
@@ -1579,16 +1715,18 @@ struct NowPlayingRouteRow: View {
                     .font(.system(size: 17, weight: .medium))
             }
         }
-        .foregroundStyle(isSelected ? Color.black : Color.white)
+        .foregroundStyle(Color.white)
         .padding(.horizontal, 16)
         .frame(height: NowPlayingMetrics.routeRowHeight)
-        .background {
+        // The glass is drawn behind the content, this fill included.
+        .background(alignment: .leading) {
             if isSelected {
-                Capsule().fill(LinearGradient(
-                    colors: [Color.white, Color.white, NowPlayingSession.shared.tint],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                ))
+                GeometryReader { (proxy: GeometryProxy) in
+                    Rectangle()
+                        .fill(Color.white.opacity(0.3))
+                        .frame(width: proxy.size.width * CGFloat(min(1, max(0, level))))
+                }
+                .clipShape(.capsule)
             }
         }
         .glassEffect(.regular, in: .capsule)

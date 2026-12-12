@@ -1215,7 +1215,6 @@ object IosPlayer {
         try {
             if (!setting(PersistentQueueKey, true)) return store.clear()
             val saved = store.loadQueue()?.takeIf { it.items.isNotEmpty() } ?: return
-            val savedState = store.loadPlayerState()
             val tracks = saved.items.map { it.toPlayerTrack() }
             val index = saved.mediaItemIndex.coerceIn(tracks.indices)
             val initial = state.value
@@ -1232,10 +1231,6 @@ object IosPlayer {
             mutableState.value = if (initial.shuffle) restored.withShuffle(true) else restored
             queueTitle.value = saved.title
             pendingStartSeconds = saved.position / 1000.0
-            savedState?.let {
-                volume.value = it.volume.coerceIn(0f, 1f)
-                player.volume = outputVolume
-            }
         } catch (e: Throwable) {
             Logger.w("Could not restore the queue", e, TAG)
         }

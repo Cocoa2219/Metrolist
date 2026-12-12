@@ -53,6 +53,9 @@ struct RootView: View {
             await NowPlayingSession.shared.observeRoute()
         }
         .task {
+            NowPlayingSession.shared.observeSystemVolume()
+        }
+        .task {
             for await title in IosPlayer.shared.playbackFailures {
                 NoticeCenter.shared.show(String(format: String(localized: "playback_failed_notice"), title), symbol: "exclamationmark.triangle")
             }

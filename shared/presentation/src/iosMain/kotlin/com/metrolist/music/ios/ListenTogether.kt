@@ -189,3 +189,6 @@ fun suggestTrack(item: Item) {
 fun approveSuggestion(id: String) = manager.approveSuggestion(id)
 
 fun rejectSuggestion(id: String) = manager.rejectSuggestion(id, "Rejected by host")
+
+/** iOS sets the system volume, not the player's level, so a host's guests follow this instead. */
+fun reportHostVolume(volume: Float) = manager.reportHostVolume(volume)
