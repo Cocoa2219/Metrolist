@@ -357,6 +357,7 @@ internal suspend fun allSongs(page: PlaylistPage): List<SongItem> {
  * Takes [songId] out of the user's own playlist [playlistId], for a swipe on its page: the rows there
  * may be sorted, so the song's place is looked up. A song that is in the playlist twice loses its first entry.
  */
+@Throws(Throwable::class)
 suspend fun removeSongFromPlaylist(playlistId: String, songId: String) {
     if (SampleMode.isEnabled) return
     val map = SharedDependencies.database.playlistSongMaps(playlistId, 0).firstOrNull { it.songId == songId } ?: return
