@@ -673,10 +673,11 @@ struct NowPlayingArtwork: View {
     private var covers: some View {
         ZStack {
             NowPlayingCover(url: player.current?.artworkUrl, radius: Theme.Radius.nowPlayingArtwork, video: player.currentHasVideoFrame)
-                .id(player.currentID ?? "")
+                // Keyed by the artwork: the next song of the same album leaves the cover still.
+                .id(player.current?.artworkUrl ?? player.currentID ?? "")
                 .transition(slide)
         }
-        .animation(.spring(duration: 0.4, bounce: 0.1), value: player.currentID)
+        .animation(.spring(duration: 0.4, bounce: 0.1), value: player.current?.artworkUrl ?? player.currentID)
     }
 
     private var slide: AnyTransition {
@@ -887,11 +888,15 @@ struct NowPlayingTitleMenu: View {
                 .font(titleFont)
                 .foregroundStyle(Color.white)
                 .lineLimit(1)
+                .contentTransition(.opacity)
             Text(verbatim: player.current?.artist ?? "")
                 .font(large ? Font.title3 : Theme.Fonts.rowTitle)
                 .foregroundStyle(Color.white.opacity(large ? 0.65 : (dimsArtist ? 0.5 : 1.0)))
                 .lineLimit(1)
+                .contentTransition(.opacity)
         }
+        // Only a label whose text differs fades.
+        .animation(.snappy(duration: 0.3), value: player.currentID)
     }
 
     private var titleFont: Font {

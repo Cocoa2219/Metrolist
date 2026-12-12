@@ -17,6 +17,8 @@ struct MiniPlayer: View {
                         size: Theme.Size.miniPlayerArtwork,
                         radius: Theme.Radius.miniPlayerArtwork
                     )
+                    .id(track?.artworkUrl)
+                    .transition(.opacity)
                     .morphAnchor(
                         MorphID.nowPlaying,
                         role: MorphRole.mini,
@@ -64,11 +66,13 @@ struct MiniPlayerLabels: View {
                     .font(titleFont)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
+                    .contentTransition(.opacity)
                 if let artist: String = track.artist {
                     Text(verbatim: artist)
                         .font(subtitleFont)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .contentTransition(.opacity)
                 }
             } else {
                 Text("not_playing")
@@ -158,6 +162,8 @@ struct PadMiniPlayer: View {
         MiniPlayerPager { (track: PlayerTrack?) in
             HStack(spacing: 8) {
                 Artwork(url: track?.artworkUrl, size: Theme.Size.padMiniPlayerArtwork, radius: 5)
+                    .id(track?.artworkUrl)
+                    .transition(.opacity)
                     .morphAnchor(
                         MorphID.nowPlaying,
                         role: MorphRole.mini,
@@ -291,9 +297,8 @@ struct MiniPlayerPager<Row: View>: View {
 
     var body: some View {
         ZStack {
+            // Not keyed by the track: the artwork and each label change on their own, only when they differ.
             row(player.current)
-                .id(player.currentID)
-                .transition(AnyTransition.opacity)
             if offset > 0, let previous: PlayerTrack = player.previousTrack {
                 row(previous)
                     .offset(x: -width)
