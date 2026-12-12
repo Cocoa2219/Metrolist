@@ -13,6 +13,7 @@ struct Loader<Value, Content: View>: View {
     @State private var failure: String?
     /// The error's own text, kept for copying: it is not something to show.
     @State private var failureDetail: String = ""
+    @Environment(AppModel.self) private var app: AppModel
 
     var body: some View {
         Group {
@@ -42,6 +43,12 @@ struct Loader<Value, Content: View>: View {
         .task {
             if value == nil {
                 await run()
+            }
+        }
+        // A page that failed while offline loads again when the connection is back.
+        .onChange(of: app.isOnline) { (_: Bool, online: Bool) in
+            if online && failure != nil {
+                Task { await run() }
             }
         }
     }

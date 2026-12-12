@@ -55,6 +55,9 @@ struct RootView: View {
         .task {
             await DetailDownloadStore.shared.observe()
         }
+        .task {
+            await app.observeNetwork()
+        }
         .onChange(of: AppSettings.shared.int(IntSetting.maxImageCacheSize), initial: true) { (_: Int, megabytes: Int) in
             // Artwork is loaded through the shared URL cache.
             URLCache.shared.diskCapacity = megabytes * 1024 * 1024
@@ -264,6 +267,19 @@ struct TabRoot: View {
         }
         // A different account or data source invalidates everything that was loaded.
         .id(app.reloadKey)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !app.isOnline {
+                Label("offline_banner", systemImage: "wifi.slash")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .glassEffect(.regular, in: .capsule)
+                    .padding(.bottom, 4)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy, value: app.isOnline)
         // On Phone the tab's safe area already ends above the tab bar and its mini player.
         .overlay(alignment: .bottom) {
             if !showsPadMiniPlayer {

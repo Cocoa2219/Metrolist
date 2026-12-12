@@ -208,7 +208,7 @@ struct SearchView: View {
     }
 
     private var prompt: LocalizedStringKey {
-        scope == SearchScopeChoice.library ? "search_library" : "search_yt_music"
+        searchesLibrary ? "search_library" : "search_yt_music"
     }
 
     private var isRegular: Bool {
@@ -245,7 +245,7 @@ struct SearchView: View {
                 }
             }
             .padding(.top, SearchMetrics.emptyStateTop)
-        } else if scope == SearchScopeChoice.library {
+        } else if searchesLibrary {
             libraryResults
         } else {
             remoteResults
@@ -419,7 +419,7 @@ struct SearchView: View {
 
     /// What is on screen to be answered; a new value is sent to the model.
     private var request: SearchRequest {
-        let inLibrary: Bool = scope == SearchScopeChoice.library
+        let inLibrary: Bool = searchesLibrary
         let committed: Bool = isCommitted
         return SearchRequest(
             text: trimmed(query),
@@ -427,6 +427,11 @@ struct SearchView: View {
             filter: committed && !inLibrary ? filter.resultFilter : nil,
             inLibrary: inLibrary
         )
+    }
+
+    /// Offline, only the library can answer.
+    private var searchesLibrary: Bool {
+        scope == SearchScopeChoice.library || !app.isOnline
     }
 
     /// The model has answered what is on screen.

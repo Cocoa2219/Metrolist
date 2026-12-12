@@ -278,6 +278,7 @@ final class AppModel {
     var playlistToSelect: String?
 
     var showNowPlaying: Bool = false
+    private(set) var isOnline: Bool = ScreenModelKt.isOnline()
     /// True while the mini player's pager is off its resting place: the bar clips its artwork then,
     /// so no cover flies from or to it.
     var miniPlayerSliding: Bool = false
@@ -344,6 +345,14 @@ final class AppModel {
         paths[tab] = nil
         paths[AppTab.library] = path
         selectedTab = AppTab.library
+    }
+
+    /// Follows the network for the offline banner, offline search and reloads; returns only when cancelled.
+    func observeNetwork() async {
+        // The flow only signals the change; the value is read as a Swift Bool.
+        for await _ in ScreenModelKt.networkStatus() {
+            isOnline = ScreenModelKt.isOnline()
+        }
     }
 
     /// Keeps the sidebar playlists in step with the library; returns only when cancelled.
