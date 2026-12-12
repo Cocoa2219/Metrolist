@@ -23,6 +23,9 @@ open class ScreenModel {
     fun close() = scope.cancel()
 }
 
+/** Whether the device has a network connection: a failed page says so instead of a generic failure. */
+fun isOnline(): Boolean = SharedDependencies.networkConnectivity.isCurrentlyConnected()
+
 /** What a screen says when its load failed: the holders keep the cause to themselves or give raw text. */
 internal fun loadFailureText(): String =
     localizedString(if (SharedDependencies.networkConnectivity.isCurrentlyConnected()) "error_unknown" else "error_no_internet")

@@ -1147,4 +1147,11 @@
     <string name="added_to_queue_notice">Added to queue</string>
     <string name="playing_next_notice">Playing next</string>
     <string name="queue_failed_notice">Couldn\'t add to the queue</string>
+    <string name="page_load_failed">Couldn\'t load this page</string>
+    <string name="lastfm_scrobbling_footer">A song is scrobbled after it has played for the delay above: the given share of its length or the given minutes, whichever comes first. Songs shorter than the minimum length are not scrobbled.</string>
+    <string name="listen_together_username_hint">Enter a username to create or join a room</string>
+    <string name="listen_together_server">Server</string>
+    <string name="listen_together_lobby_footer">Create a room and share its code, or join a friend\'s room with theirs. Everyone in a room hears what the host plays.</string>
+    <string name="end_room">End room</string>
+    <string name="end_room_confirm_message">The room closes for everyone in it.</string>
 </resources>
