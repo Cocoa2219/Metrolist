@@ -270,6 +270,10 @@ final class DetailDownloadStore {
         }
     }
 
+    func isDownloaded(_ id: String) -> Bool {
+        states[id] == DownloadState.completed
+    }
+
     /// `key` names the button in sample mode; `ids` are the songs it stands for.
     func status(key: String, ids: [String]) -> Status {
         if BrowseKt.isSampleMode() {
@@ -973,6 +977,7 @@ struct DetailTrackRow: View {
                 .padding(.leading, separatorLeading)
                 .padding(.trailing, blockMargin)
         }
+        .offlineDimmed(item)
         .songSwipe(item, onRemove: onRemove)
         .itemContextMenu(item, removal: removal)
     }

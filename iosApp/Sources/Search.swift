@@ -903,6 +903,7 @@ struct SearchResultRow: View {
         .padding(.trailing, Theme.Spacing.listMargin)
         .frame(minHeight: Theme.Size.searchRowHeight)
         .contentShape(.rect)
+        .offlineDimmed(item)
     }
 
     private var labels: some View {

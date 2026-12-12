@@ -486,6 +486,30 @@ struct TopPickCard: View {
 
 /// A list row for any item: songs get a menu button, everything else a chevron.
 /// The row is the content only; wrap it in `ItemLink` (or a Button) to make it act.
+/// Offline, a song that is neither downloaded nor cached is shown faded: it cannot play.
+struct OfflineDim: ViewModifier {
+    let item: Item
+
+    @Environment(AppModel.self) private var app: AppModel
+
+    func body(content: Content) -> some View {
+        content.opacity(isUnplayable ? 0.4 : 1)
+    }
+
+    private var isUnplayable: Bool {
+        !app.isOnline
+            && item.kind == ItemKind.song
+            && !DetailDownloadStore.shared.isDownloaded(item.id)
+            && !IosPlayer.shared.isCached(id: item.id)
+    }
+}
+
+extension View {
+    func offlineDimmed(_ item: Item) -> some View {
+        modifier(OfflineDim(item: item))
+    }
+}
+
 struct ItemRow: View {
     let item: Item
     var artworkSize: CGFloat = Theme.Size.rowArtwork
@@ -522,6 +546,7 @@ struct ItemRow: View {
         }
         .frame(minHeight: artworkSize + 8)
         .contentShape(.rect)
+        .offlineDimmed(item)
     }
 
     @ViewBuilder
@@ -573,6 +598,7 @@ struct TrackRow: View {
         }
         .frame(minHeight: Theme.Size.trackRowHeight)
         .contentShape(.rect)
+        .offlineDimmed(item)
     }
 
     @ViewBuilder

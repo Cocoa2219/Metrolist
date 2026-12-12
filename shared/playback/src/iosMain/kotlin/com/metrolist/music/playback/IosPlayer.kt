@@ -687,6 +687,9 @@ object IosPlayer {
         if (state.value.current == null) stop() else load(state.value.index)
     }
 
+    /** Whether the song's audio is in the cache, so it plays offline. */
+    fun isCached(id: String): Boolean = IosSongCache.has(id)
+
     /** Puts an entry taken out with [removeQueueItem] back at [index]. */
     fun insertQueueItem(index: Int, track: PlayerTrack) {
         if (state.value.current == null) play(listOf(track), 0, emptyList()) else mutate { it.withInserted(index, track) }

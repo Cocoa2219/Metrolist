@@ -52,6 +52,9 @@ internal object IosSongCache {
 
     private fun path(id: String): String? = if (SAFE_ID.matches(id)) "$directory/$id$EXTENSION" else null
 
+    /** Whether [id] is cached, without counting as a use. */
+    fun has(id: String): Boolean = path(id)?.let { files.fileExistsAtPath(it) } == true
+
     /** The stored audio of [id], or null when it is not cached. Asking counts as a use: the file moves to the end of the eviction order. */
     fun file(id: String): NSURL? {
         val path = path(id)?.takeIf { files.fileExistsAtPath(it) } ?: return null
