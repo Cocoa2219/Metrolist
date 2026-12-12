@@ -20,15 +20,7 @@ struct QueueView: View {
     private static let nextID: String = "queue-next-up"
 
     var body: some View {
-        VStack(spacing: 0) {
-            if !wide {
-                QueueModeButtons()
-                    .padding(.horizontal, margin)
-                    .padding(.top, 34)
-                    .padding(.bottom, 20)
-            }
-            list
-        }
+        list
         .task {
             for await state in IosPlayer.shared.state {
                 let newHistory: [PlayerTrack] = state.history
@@ -51,7 +43,7 @@ struct QueueView: View {
         ScrollViewReader { proxy in
             List {
                 historyRows
-                QueueHeader(subtitle: player.current?.album, wide: wide, canClear: !upcoming.isEmpty)
+                QueueHeader(canClear: !upcoming.isEmpty)
                     .modifier(chrome(separator: false, vertical: 10))
                     .id(QueueView.nextID)
                 upcomingRows
@@ -228,27 +220,17 @@ struct QueueRowChrome: ViewModifier {
     }
 }
 
-/// "Next up", the album the queue came from, Clear and (iPad) the mode pills.
+/// "Next up", then Clear and the autoplay switch; shuffle and repeat live in the player's controls.
 struct QueueHeader: View {
-    let subtitle: String?
-    let wide: Bool
     let canClear: Bool
 
     @Environment(PlayerModel.self) private var player: PlayerModel
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("next_up")
-                    .font(Theme.Fonts.headline)
-                    .foregroundStyle(Color.white)
-                if let subtitle {
-                    Text(verbatim: "From " + subtitle)
-                        .font(wide ? Theme.Fonts.rowSubtitle : Theme.Fonts.rowTitle)
-                        .foregroundStyle(Color.white.opacity(0.5))
-                        .lineLimit(1)
-                }
-            }
+            Text("next_up")
+                .font(Theme.Fonts.headline)
+                .foregroundStyle(Color.white)
             Spacer(minLength: 8)
             Button {
                 withAnimation(.snappy) {
@@ -263,9 +245,7 @@ struct QueueHeader: View {
             }
             .buttonStyle(.plain)
             .disabled(!canClear)
-            if wide {
-                QueueModeButtons(pillWidth: 76)
-            }
+            QueueModeButtons(pillWidth: 52)
         }
         .accessibilityAddTraits(.isHeader)
     }
@@ -320,39 +300,17 @@ struct QueueRow: View {
     }
 }
 
-/// Shuffle, repeat (off / all / one) and autoplay as flat translucent pills; filled while on.
+/// The autoplay switch as a flat translucent pill; filled while on.
 struct QueueModeButtons: View {
-    /// nil: the pills share the width equally.
+    /// nil: the pill takes the width it is given.
     var pillWidth: CGFloat? = nil
 
     @Environment(PlayerModel.self) private var player: PlayerModel
 
     var body: some View {
-        HStack(spacing: 12) {
-            pill(systemImage: "shuffle", isOn: player.shuffle, label: "shuffle") {
-                player.toggleShuffle()
-            }
-            pill(systemImage: repeatSymbol, isOn: player.repeatMode != RepeatMode.off, label: repeatLabel) {
-                player.cycleRepeatMode()
-            }
-            pill(systemImage: "infinity", isOn: player.autoplay, label: "autoplay") {
-                player.toggleAutoplay()
-            }
+        pill(systemImage: "infinity", isOn: player.autoplay, label: "autoplay") {
+            player.toggleAutoplay()
         }
-    }
-
-    private var repeatSymbol: String {
-        player.repeatMode == RepeatMode.one ? "repeat.1" : "repeat"
-    }
-
-    private var repeatLabel: LocalizedStringKey {
-        if player.repeatMode == RepeatMode.one {
-            return "repeat_mode_one"
-        }
-        if player.repeatMode == RepeatMode.all {
-            return "repeat_mode_all"
-        }
-        return "repeat_mode_off"
     }
 
     private func pill(systemImage: String, isOn: Bool, label: LocalizedStringKey, action: @escaping () -> Void) -> some View {

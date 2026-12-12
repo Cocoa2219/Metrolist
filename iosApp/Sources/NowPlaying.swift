@@ -387,8 +387,9 @@ struct NowPlayingStackedLayout: View {
                     .transition(.opacity)
             }
             NowPlayingControlStack(
-                showsModes: isPad && !showsArtwork,
-                pitch: isPad ? NowPlayingMetrics.padTransportPitch : NowPlayingMetrics.phoneTransportPitch
+                showsModes: true,
+                // Tighter on Phone so that shuffle and repeat fit beside the transport.
+                pitch: isPad ? NowPlayingMetrics.padTransportPitch : 76
             )
             .padding(.horizontal, margin)
             NowPlayingBottomBar(isPad: isPad, pitch: NowPlayingMetrics.phoneBottomPitch)
@@ -493,7 +494,7 @@ struct NowPlayingPhoneLandscapeLayout: View {
                 Spacer(minLength: 0)
                 NowPlayingScrubber()
                 Spacer(minLength: 0)
-                NowPlayingTransport(showsModes: false, pitch: NowPlayingMetrics.landscapeTransportPitch)
+                NowPlayingTransport(showsModes: true, pitch: NowPlayingMetrics.landscapeTransportPitch)
                 Spacer(minLength: 0)
                 NowPlayingVolume()
                 Spacer(minLength: 0)
@@ -550,7 +551,7 @@ struct NowPlayingPadLandscapeLayout: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             NowPlayingTitleRow(dimsArtist: false, showsCircles: true, large: true)
                 .padding(.bottom, 15.5)
-            NowPlayingControlStack(showsModes: false, pitch: NowPlayingMetrics.padTransportPitch)
+            NowPlayingControlStack(showsModes: true, pitch: NowPlayingMetrics.padTransportPitch)
         }
     }
 
@@ -1138,7 +1139,7 @@ struct NowPlayingScrubber: View {
     }
 }
 
-/// Previous, play / pause, next; with shuffle and repeat at the ends on the iPad portrait panels.
+/// Previous, play / pause, next; with shuffle and repeat at the ends.
 struct NowPlayingTransport: View {
     var showsModes: Bool = false
     var pitch: CGFloat = NowPlayingMetrics.phoneTransportPitch
@@ -1211,7 +1212,7 @@ struct NowPlayingTransport: View {
             Image(systemName: systemImage)
                 .font(.system(size: 20, weight: .medium))
                 .foregroundStyle(Color.white.opacity(isOn ? 1.0 : 0.45))
-                .frame(width: 67, height: NowPlayingMetrics.transportHeight)
+                .frame(width: min(67, pitch * 0.66), height: NowPlayingMetrics.transportHeight)
                 .contentShape(.rect)
         }
         .buttonStyle(NowPlayingPressStyle(halo: 52))
