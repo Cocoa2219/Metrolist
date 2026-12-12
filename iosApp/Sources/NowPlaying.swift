@@ -589,7 +589,7 @@ struct NowPlayingCoverImage: View {
     }
 
     private var base: NowPlayingCover {
-        NowPlayingCover(url: player.current?.artworkUrl, radius: radius, video: player.current?.isVideo == true)
+        NowPlayingCover(url: player.current?.artworkUrl, radius: radius, video: player.current?.hasVideoFrame == true)
     }
 }
 
@@ -671,7 +671,7 @@ struct NowPlayingArtwork: View {
 
     private var covers: some View {
         ZStack {
-            NowPlayingCover(url: player.current?.artworkUrl, radius: Theme.Radius.nowPlayingArtwork, video: player.current?.isVideo == true)
+            NowPlayingCover(url: player.current?.artworkUrl, radius: Theme.Radius.nowPlayingArtwork, video: player.current?.hasVideoFrame == true)
                 .id(player.currentID ?? "")
                 .transition(slide)
         }
@@ -748,7 +748,7 @@ struct NowPlayingFullBleedArt: View {
     var body: some View {
         GeometryReader { full in
             let slot: CGSize = CGSize(width: full.size.width, height: NowPlayingFullBleedArt.height(in: full.size))
-            let video: Bool = player.current?.isVideo == true
+            let video: Bool = player.current?.hasVideoFrame == true
             let art: CGSize = video ? NowPlayingFullBleedArt.videoSize(in: slot) : slot
             RemoteImage(url: player.current?.artworkUrl, pixels: NowPlayingMetrics.coverPixels, video: video)
                 .frame(width: art.width, height: art.height)

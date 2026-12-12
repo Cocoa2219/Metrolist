@@ -1020,8 +1020,10 @@ object IosPlayer {
         if (old.repeatMode != new.repeatMode) storeSetting(RepeatModeKey, new.repeatMode.persisted)
         if (old.shuffle != new.shuffle && setting(RememberShuffleAndRepeatKey, true)) storeSetting(ShuffleModeKey, new.shuffle)
         playTime.update(new.current?.id.takeUnless { SampleMode.isEnabled }, new.isPlaying, nowMs)
-        if (trackChanged) scrobbler.onSongStop()
-        if (trackChanged || old.isPlaying != new.isPlaying) scrobble(new)
+        // Queue edits move the index under the playing track; that is not a new listen.
+        val songChanged = old.current != new.current
+        if (songChanged) scrobbler.onSongStop()
+        if (songChanged || old.isPlaying != new.isPlaying) scrobble(new)
     }
 
     private fun finishListen() {

@@ -29,4 +29,6 @@ targets:
     preBuildScripts:
       - name: Build Shared framework
         basedOnDependencyAnalysis: false
+        # The build settings hold the Last.fm keys; keep them out of the build log.
+        showEnvVars: false
         script: cd "$SRCROOT/.." && ./gradlew --console=plain :shared:presentation:embedAndSignAppleFrameworkForXcode

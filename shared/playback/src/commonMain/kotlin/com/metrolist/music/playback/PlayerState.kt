@@ -17,6 +17,9 @@ data class PlayerTrack(
     val metadata: MediaMetadata? = null,
 ) {
     val isVideo: Boolean get() = metadata?.isVideoSong == true
+
+    /** True when the artwork is a 16:9 video frame; other video-typed tracks (uploads) carry a square cover. */
+    val hasVideoFrame: Boolean get() = isVideo && artworkUrl?.contains("ytimg.com/vi") == true
 }
 
 enum class RepeatMode { OFF, ALL, ONE }
