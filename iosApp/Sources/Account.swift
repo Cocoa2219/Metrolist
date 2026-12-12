@@ -490,9 +490,6 @@ private struct PlayerSettingsPage: View {
     private var queueSection: some View {
         Section {
             SettingsToggle("persistent_queue", detail: "persistent_queue_desc", isOn: settings.binding(BoolSetting.persistentQueue))
-            SettingsToggle("auto_load_more", detail: "auto_load_more_desc", isOn: settings.binding(BoolSetting.autoLoadMore))
-            SettingsToggle("autoplay", detail: "autoplay_desc", isOn: autoplay)
-            SettingsToggle("enable_similar_content", detail: "similar_content_desc", isOn: settings.binding(BoolSetting.similarContent))
             SettingsToggle(
                 "remember_shuffle_and_repeat",
                 detail: "remember_shuffle_and_repeat_desc",
@@ -519,18 +516,6 @@ private struct PlayerSettingsPage: View {
         } header: {
             Text("misc")
         }
-    }
-
-    /// The player's own autoplay switch, the same one the queue shows.
-    private var autoplay: Binding<Bool> {
-        Binding<Bool>(
-            get: { player.autoplay },
-            set: { enabled in
-                if enabled != player.autoplay {
-                    player.toggleAutoplay()
-                }
-            }
-        )
     }
 }
 

@@ -12,7 +12,6 @@ import com.metrolist.innertube.models.WatchEndpoint
 import com.metrolist.lastfm.LastFM
 import com.metrolist.music.constants.AudioNormalizationKey
 import com.metrolist.music.constants.AudioQuality
-import com.metrolist.music.constants.AutoLoadMoreKey
 import com.metrolist.music.constants.AutoSkipNextOnErrorKey
 import com.metrolist.music.constants.AutoplayKey
 import com.metrolist.music.constants.CrossfadeDurationKey
@@ -34,7 +33,6 @@ import com.metrolist.music.constants.ScrobbleDelayPercentKey
 import com.metrolist.music.constants.ScrobbleDelaySecondsKey
 import com.metrolist.music.constants.ScrobbleMinSongDurationKey
 import com.metrolist.music.constants.ShuffleModeKey
-import com.metrolist.music.constants.SimilarContent
 import com.metrolist.music.constants.SleepTimerCustomDaysKey
 import com.metrolist.music.constants.SleepTimerDayTimesKey
 import com.metrolist.music.constants.SleepTimerDefaultKey
@@ -1020,7 +1018,6 @@ object IosPlayer {
         if (setting(DisableLoadMoreWhenRepeatAllKey, false) && current.repeatMode == RepeatMode.ALL) return
         val source = sourceQueue
         if (source?.hasNextPage() == true) {
-            if (!setting(AutoLoadMoreKey, true)) return
             pageJob = scope.launch {
                 try {
                     val tracks = source.nextPage().map { it.toPlayerTrack() }
@@ -1034,7 +1031,7 @@ object IosPlayer {
             return
         }
         // Sample queues bring their own autoplay tracks.
-        if (SampleMode.isEnabled || !current.autoplay || current.autoplayQueue.isNotEmpty() || !setting(SimilarContent, true)) return
+        if (SampleMode.isEnabled || !current.autoplay || current.autoplayQueue.isNotEmpty()) return
         val seed = current.queue.lastOrNull()?.id?.takeIf { it != autoplaySeed } ?: return
         autoplaySeed = seed
         pageJob = scope.launch {
