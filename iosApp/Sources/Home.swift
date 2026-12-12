@@ -6,10 +6,12 @@ struct HomeView: View {
     @State private var box: ScreenBox<HomeModel> = ScreenBox<HomeModel> { HomeModel() }
     @State private var state: HomeState?
     @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
+    @AppStorage("home.signInCardDismissed") private var signInCardDismissed: Bool = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
+                SignInCard(compact: false, margin: metrics.margin, spaceBelow: HomeMetrics.chipsToContent, dismissed: $signInCardDismissed)
                 if let state, !state.chips.isEmpty {
                     HomeChipsBar(chips: state.chips, selected: state.selectedChip, margin: metrics.margin) { (chip: String) in
                         box.model.toggleChip(title: chip)

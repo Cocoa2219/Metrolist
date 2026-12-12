@@ -101,6 +101,9 @@ struct MainTabs: View {
             .task(id: app.reloadKey) {
                 await app.observePlaylists()
             }
+            .task(id: app.reloadKey) {
+                await app.refreshAccount()
+            }
     }
 
     private var sheets: some View {
@@ -123,6 +126,18 @@ struct MainTabs: View {
                 AccountView()
                     .environment(app)
                     .environment(player)
+                    .presentationSizing(.page)
+            }
+            .sheet(isPresented: Binding<Bool>(
+                get: { app.showLogin && !app.showAccount },
+                set: { (shown: Bool) in
+                    if !shown {
+                        app.showLogin = false
+                    }
+                }
+            )) {
+                LoginView()
+                    .environment(app)
             }
             .sheet(isPresented: $showNewPlaylist) {
                 PlaylistDetailsSheet(onCreated: { (created: Item) in

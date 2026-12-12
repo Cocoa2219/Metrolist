@@ -1,13 +1,17 @@
 package com.metrolist.music.ios
 
 import co.touchlab.kermit.Logger
+import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.EpisodeItem
 import com.metrolist.innertube.models.PodcastItem
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.pages.HomePage
+import com.metrolist.music.constants.ContentCountryKey
+import com.metrolist.music.constants.ContentLanguageKey
 import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.localizedString
 import com.metrolist.music.playback.SampleMode
+import com.metrolist.music.utils.dataStore
 import com.metrolist.music.viewmodels.HomeStateHolder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -17,12 +21,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.random.Random
 
 data class HomeState(
@@ -122,6 +128,24 @@ class HomeModel : ScreenModel() {
             }.collect { _state.value = it }
         }
         holder.loadHomeData()
+        reloadOnLocaleChange()
+    }
+
+    /** A new content language or country reloads the feed, which Android leaves as it is until a pull to refresh. */
+    private fun reloadOnLocaleChange() {
+        scope.launch {
+            PlatformContext.INSTANCE.dataStore.data
+                .map { it[ContentLanguageKey] to it[ContentCountryKey] }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    // observeSettings sets YouTube.locale from the same change in a collector of its own, so
+                    // the reload waits for it; a change that leaves the locale as it was waits the full second.
+                    val before = YouTube.locale
+                    withTimeoutOrNull(1_000) { while (YouTube.locale == before) delay(20) }
+                    refresh()
+                }
+        }
     }
 
     /** The seed while the home is to be shuffled, else null. */

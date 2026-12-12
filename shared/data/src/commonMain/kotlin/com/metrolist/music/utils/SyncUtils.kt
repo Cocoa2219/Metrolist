@@ -46,6 +46,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
@@ -246,6 +249,10 @@ class SyncUtils(
     private val queuedOperationKeys = SynchronizedSet()
 
     private var lastfmSendLikes = false
+    private val fullSyncStepState = MutableStateFlow<SyncOperation?>(null)
+
+    /** The step a running full sync is on; null when none is running. */
+    val fullSyncStep: StateFlow<SyncOperation?> = fullSyncStepState.asStateFlow()
     @Volatile private var cachedLastSyncEpoch: Long = 0L
     private val playlistsBeingModified = mutableMapOf<String, Int>()
     private val playlistsBeingModifiedLock = SynchronizedObject()
@@ -681,30 +688,39 @@ class SyncUtils(
 
         try {
             // Sync in sequence to avoid overwhelming the API and database
+            fullSyncStepState.value = SyncOperation.LikedSongs
             executeSyncLikedSongs()
             delay(DB_OPERATION_DELAY_MS)
 
+            fullSyncStepState.value = SyncOperation.LibrarySongs
             executeSyncLibrarySongs()
             delay(DB_OPERATION_DELAY_MS)
 
+            fullSyncStepState.value = SyncOperation.UploadedSongs
             executeSyncUploadedSongs()
             delay(DB_OPERATION_DELAY_MS)
 
+            fullSyncStepState.value = SyncOperation.LikedAlbums
             executeSyncLikedAlbums()
             delay(DB_OPERATION_DELAY_MS)
 
+            fullSyncStepState.value = SyncOperation.UploadedAlbums
             executeSyncUploadedAlbums()
             delay(DB_OPERATION_DELAY_MS)
 
+            fullSyncStepState.value = SyncOperation.ArtistsSubscriptions
             executeSyncArtistsSubscriptions()
             delay(DB_OPERATION_DELAY_MS)
 
+            fullSyncStepState.value = SyncOperation.PodcastSubscriptions
             executeSyncPodcastSubscriptions()
             delay(DB_OPERATION_DELAY_MS)
 
+            fullSyncStepState.value = SyncOperation.EpisodesForLater
             executeSyncEpisodesForLater()
             delay(DB_OPERATION_DELAY_MS)
 
+            fullSyncStepState.value = SyncOperation.SavedPlaylists
             executeSyncSavedPlaylists()
             delay(DB_OPERATION_DELAY_MS)
 
@@ -721,6 +737,8 @@ class SyncUtils(
             Logger.e("Error during full sync", e)
             // Only in memory: a failed sync is not retried on every screen, but is at the next launch.
             cachedLastSyncEpoch = nowLocalDateTime().toEpochSecondsUtc()
+        } finally {
+            fullSyncStepState.value = null
         }
     }
 

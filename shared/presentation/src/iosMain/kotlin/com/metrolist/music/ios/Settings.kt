@@ -118,6 +118,8 @@ import com.metrolist.music.constants.SongSortTypeKey
 import com.metrolist.music.constants.SwipeThumbnailKey
 import com.metrolist.music.constants.SwipeToRemoveSongKey
 import com.metrolist.music.constants.SwipeToSongKey
+import com.metrolist.music.constants.TopSize
+import com.metrolist.music.constants.YtmSyncKey
 import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.ioDispatcher
 import com.metrolist.music.listentogether.ListenTogetherServers
@@ -193,6 +195,7 @@ enum class BoolSetting(internal val key: Preferences.Key<Boolean>, internal val 
     LISTEN_TOGETHER_SYNC_VOLUME(ListenTogetherSyncVolumeKey, true),
     CONNECT_ENABLED(ConnectEnabledKey, false),
     CONNECT_RELAY_ENABLED(ConnectRelayEnabledKey, false),
+    YTM_SYNC(YtmSyncKey, true),
     SLEEP_TIMER_STOP_AFTER_CURRENT_SONG(SleepTimerStopAfterCurrentSongKey, false),
     SLEEP_TIMER_FADE_OUT(SleepTimerFadeOutKey, false),
 
@@ -214,6 +217,9 @@ enum class TextSetting(internal val key: Preferences.Key<String>, internal val d
     CONTENT_COUNTRY(ContentCountryKey, SYSTEM_DEFAULT),
     QUICK_PICKS(QuickPicksKey, QuickPicks.QUICK_PICKS.name),
     ADD_TO_PLAYLIST_POSITION(AddToPlaylistPositionKey, AddToPlaylistPosition.BEGINNING.name),
+
+    /** The length of the My Top playlist, 1 to 100, kept as text as on Android. */
+    TOP_SIZE(TopSize, "50"),
     // The iOS lyrics are set left, as in Apple Music; Android centres them.
     LYRICS_TEXT_POSITION(LyricsTextPositionKey, "LEFT"),
     LYRICS_ANIMATION_STYLE(LyricsAnimationStyleKey, LyricsAnimationStyle.APPLE.name),

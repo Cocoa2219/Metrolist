@@ -1,5 +1,6 @@
 package com.metrolist.music.ios
 
+import com.metrolist.innertube.YouTube
 import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.utils.LoginChannel
 import com.metrolist.music.utils.completeLogin
@@ -43,9 +44,24 @@ suspend fun restoreSession(): String? = restoreSession(context).also { startAcco
 suspend fun loginChannels(cookie: String, visitorData: String, dataSyncId: String, authUser: String): List<LoginChannel> =
     com.metrolist.music.utils.loginChannels(cookie, visitorData, dataSyncId, authUser)
 
+/** The login sheet runs the first sync itself, so that it can show its steps. */
 @Throws(Throwable::class)
 suspend fun completeLogin(cookie: String, visitorData: String, dataSyncId: String, authUser: String): String =
-    completeLogin(context, cookie, visitorData, dataSyncId, authUser).also { startAccountSync() }
+    completeLogin(context, cookie, visitorData, dataSyncId, authUser)
+
+/** The stored session's cookie, for the login web view to switch channel in; null when signed out. */
+fun sessionCookie(): String? = YouTube.cookie
+
+/** The account's picture; [expired] when YouTube answers without an account, which a network failure never does. */
+class AccountProfile(val photo: String?, val expired: Boolean)
+
+@Throws(Throwable::class)
+suspend fun accountProfile(): AccountProfile =
+    YouTube.accountInfo().fold(
+        onSuccess = { AccountProfile(it.thumbnailUrl, expired = false) },
+        // accountInfo reads the active account header with `!!` and `actions[0]`.
+        onFailure = { AccountProfile(null, expired = it is NullPointerException || it is IndexOutOfBoundsException) },
+    )
 
 @Throws(Throwable::class)
 suspend fun logout() {

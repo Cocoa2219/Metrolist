@@ -18,6 +18,7 @@ import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.IosPlayer
 import com.metrolist.music.playback.IosPlayerController
 import com.metrolist.music.utils.ArtistNameAliases
+import com.metrolist.music.utils.SyncOperation
 import com.metrolist.music.utils.dataStore
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -413,11 +414,26 @@ fun startAccountSync() {
         .onFailure { Logger.e(it, "LibraryActions") { "The account sync could not be started" } }
 }
 
-/** A full sync with the account, whatever the age of the last one; returns when it is done. */
+/** A full sync with the account if sync is on, whatever the age of the last one; returns when it is done. */
 @Throws(Throwable::class)
 suspend fun syncNow() {
-    if (!sampleMode) syncUtils.performFullSyncSuspend()
+    if (!sampleMode && syncsWithAccount()) syncUtils.performFullSyncSuspend()
 }
+
+/** The string key naming the step a running full sync is on; empty when none is running. */
+fun fullSyncStep(): Flow<String> =
+    syncUtils.fullSyncStep.map { step ->
+        when (step) {
+            SyncOperation.LikedSongs -> "liked_songs"
+            SyncOperation.LibrarySongs, SyncOperation.UploadedSongs -> "songs"
+            SyncOperation.LikedAlbums, SyncOperation.UploadedAlbums -> "albums"
+            SyncOperation.ArtistsSubscriptions -> "artists"
+            SyncOperation.PodcastSubscriptions -> "filter_podcasts"
+            SyncOperation.EpisodesForLater -> "episodes_for_later"
+            SyncOperation.SavedPlaylists -> "playlists"
+            else -> ""
+        }
+    }
 
 /** Asks for what [kind] lists to be synced with the account; the rows follow as the sync writes them. */
 fun syncLibrary(kind: LibraryKind) {

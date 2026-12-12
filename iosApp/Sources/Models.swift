@@ -298,6 +298,8 @@ final class AppSettings {
 @Observable
 final class AppModel {
     var account: String?
+    /// The account's YouTube profile picture.
+    private(set) var accountPhoto: String?
     private(set) var sampleMode: Bool = BrowseKt.isSampleMode()
 
     /// Starts on the tab the settings name (Android's NavigationTab names).
@@ -337,6 +339,10 @@ final class AppModel {
     var miniPlayerLifted: Bool = false
     var nowPlayingPanel: NowPlayingPanel = .artwork
     var showAccount: Bool = false
+    /// The login sheet: shown by the account sheet while that is up, by the root otherwise.
+    var showLogin: Bool = false
+    /// The login sheet opens on the current session's channel chooser instead of Google sign-in.
+    private(set) var loginSwitchesChannel: Bool = false
     /// Set to offer the "add to playlist" sheet for an item.
     var playlistPickerItem: Item?
     /// Set to offer Edit details for a playlist of the user's own.
@@ -372,6 +378,32 @@ final class AppModel {
     /// Changes whenever loaded content is stale (other account, other data source); use it as a view id.
     var reloadKey: String {
         (sampleMode ? "sample:" : "live:") + (account ?? "")
+    }
+
+    func signIn(switchingChannel: Bool = false) {
+        loginSwitchesChannel = switchingChannel
+        showLogin = true
+    }
+
+    func signOut() async {
+        try? await SessionKt.logout()
+        accountPhoto = nil
+        account = nil
+    }
+
+    /// Loads the profile picture; when YouTube no longer accepts the session the login sheet reopens. The
+    /// stored session is kept, as the check is a guess from the shape of YouTube's reply.
+    func refreshAccount() async {
+        guard account != nil, !sampleMode else {
+            accountPhoto = nil
+            return
+        }
+        guard let profile: AccountProfile = try? await SessionKt.accountProfile() else { return }
+        if profile.expired {
+            signIn()
+        } else if let photo: String = profile.photo {
+            accountPhoto = photo
+        }
     }
 
     func setSampleMode(_ enabled: Bool) {

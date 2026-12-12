@@ -3,19 +3,25 @@ import SwiftUI
 import UIKit
 import WebKit
 
-/// The account sheet: the profile with sign in / out on top, then every settings category.
+/// The account sheet: the profile with sign in on top, then the account's settings, every settings
+/// category and Log out at the foot.
 struct AccountView: View {
     @Environment(AppModel.self) private var app: AppModel
     @Environment(\.dismiss) private var dismiss: DismissAction
-    @State private var showLogin: Bool = false
     @State private var confirmLogout: Bool = false
 
     var body: some View {
-        NavigationStack {
+        @Bindable var app: AppModel = app
+        return NavigationStack {
             List {
                 profileSection
+                if app.account != nil {
+                    accountSection
+                }
                 SettingsSections()
-                sampleSection
+                if app.account != nil {
+                    logoutSection
+                }
             }
             .environment(\.defaultMinListRowHeight, SettingsMetrics.rowHeight)
             .navigationTitle("account")
@@ -35,17 +41,16 @@ struct AccountView: View {
         // The window override alone does not restyle a sheet that is already up.
         .preferredColorScheme(AppSettings.shared.colorScheme)
         .modifier(ConnectLinkAlerts(isActive: true))
-        .sheet(isPresented: $showLogin) {
-            LoginView { name in
-                app.account = name
-            }
+        .sheet(isPresented: $app.showLogin) {
+            LoginView()
+                .environment(app)
         }
         .onChange(of: AppSettings.shared.text(TextSetting.darkMode), initial: true) { (_: String, mode: String) in
             SettingsAppearance.apply(mode)
         }
     }
 
-    /// Avatar, name and the sign in / out button, centred on the sheet's own background.
+    /// Avatar and name, or the sign in button, centred on the sheet's own background.
     private var profileSection: some View {
         Section {
             VStack(spacing: 6) {
@@ -58,18 +63,6 @@ struct AccountView: View {
                     Text(verbatim: "YouTube Music")
                         .font(Font.subheadline)
                         .foregroundStyle(.secondary)
-                    Button("action_logout", role: .destructive) {
-                        confirmLogout = true
-                    }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    // On the button, so that on iPad the question points at it.
-                    .confirmationDialog(Text("logout_confirm_message"), isPresented: $confirmLogout, titleVisibility: .visible) {
-                        Button("action_logout", role: .destructive) {
-                            logOut()
-                        }
-                    }
-                    .padding(.top, 10)
                 } else {
                     Text(verbatim: "YouTube Music")
                         .font(Font.title2.bold())
@@ -78,9 +71,9 @@ struct AccountView: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                     Button {
-                        showLogin = true
+                        app.signIn()
                     } label: {
-                        Text("action_login")
+                        Text("sign_in")
                             .font(Font.headline)
                             .padding(.horizontal, 28)
                             .padding(.vertical, 4)
@@ -92,42 +85,93 @@ struct AccountView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 4)
+            .background {
+                if app.account != nil, let photo: String = app.accountPhoto {
+                    AccountGlow(url: photo)
+                }
+            }
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets())
         }
     }
 
-    private var sampleSection: some View {
+    private var accountSection: some View {
         Section {
-            Toggle(isOn: sampleMode) {
+            Button {
+                app.signIn(switchingChannel: true)
+            } label: {
                 Label {
-                    Text("sample_data")
+                    Text("youtube_channel")
+                        .foregroundStyle(Color.primary)
                 } icon: {
-                    Image(systemName: "shippingbox")
+                    Image(systemName: "person.2.crop.square.stack")
                 }
             }
-        } footer: {
-            Text("sample_data_desc")
+            Toggle(isOn: AppSettings.shared.binding(BoolSetting.ytmSync)) {
+                Label("sync_with_youtube", systemImage: "arrow.triangle.2.circlepath")
+            }
         }
     }
 
-    private var sampleMode: Binding<Bool> {
-        Binding<Bool>(
-            get: { app.sampleMode },
-            set: { app.setSampleMode($0) }
-        )
+    private var logoutSection: some View {
+        Section {
+            Button("action_logout", role: .destructive) {
+                confirmLogout = true
+            }
+            // On the button, so that on iPad the question points at it.
+            .confirmationDialog(Text("logout_confirm_message"), isPresented: $confirmLogout, titleVisibility: .visible) {
+                Button("action_logout", role: .destructive) {
+                    logOut()
+                }
+            }
+        }
     }
 
     private func logOut() {
         Task {
-            try? await SessionKt.logout()
-            // Otherwise the web view would sign straight back in.
+            await app.signOut()
+            // Builds before the login web view had its own store kept the Google session in the default one.
             await WKWebsiteDataStore.default().removeData(
                 ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
                 modifiedSince: .distantPast
             )
-            app.account = nil
         }
+    }
+}
+
+/// The profile picture's colours, blurred and slowly drifting behind the profile. It moves only while
+/// it is on screen, and stands still under Reduce Motion.
+private struct AccountGlow: View {
+    let url: String
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion: Bool
+    @State private var visible: Bool = false
+
+    var body: some View {
+        DynamicBackground(
+            url: url,
+            paused: reduceMotion || !visible,
+            speed: 0.25,
+            warp: 1,
+            saturation: 1.6,
+            brightness: 0.9,
+            blurPasses: 12,
+            sharesNowPlaying: false
+        )
+        .mask {
+            Ellipse()
+                .padding(24)
+                .blur(radius: 24)
+        }
+        .opacity(0.8)
+        .onAppear {
+            visible = true
+        }
+        .onDisappear {
+            visible = false
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -616,7 +660,8 @@ private struct ContentSettingsPage: View {
 
     var body: some View {
         Form {
-            generalSection
+            regionSection
+            filteringSection
             homeSection
             playlistsSection
             artistSection
@@ -625,7 +670,7 @@ private struct ContentSettingsPage: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private var generalSection: some View {
+    private var regionSection: some View {
         Section {
             Picker("content_language", selection: settings.binding(TextSetting.contentLanguage)) {
                 Text("system_default").tag(SettingsKt.systemDefaultOption())
@@ -639,11 +684,20 @@ private struct ContentSettingsPage: View {
                     Text(verbatim: country.name).tag(country.code)
                 }
             }
+        } header: {
+            Text("content_region")
+        } footer: {
+            Text("content_locale_reload_note")
+        }
+    }
+
+    private var filteringSection: some View {
+        Section {
             SettingsToggle("hide_explicit", isOn: settings.binding(BoolSetting.hideExplicit))
             SettingsToggle("hide_video_songs", isOn: settings.binding(BoolSetting.hideVideoSongs))
             SettingsToggle("hide_youtube_shorts", isOn: settings.binding(BoolSetting.hideYoutubeShorts))
         } header: {
-            Text("general")
+            Text("content_filtering")
         }
     }
 
@@ -669,9 +723,18 @@ private struct ContentSettingsPage: View {
                 Text("playlist_position_beginning").tag("BEGINNING")
                 Text("playlist_position_end").tag("END")
             }
+            SettingsStepper(title: "top_length", suffix: "", range: 1...100, step: 1, value: topSize)
         } header: {
             Text("playlists")
         }
+    }
+
+    /// Stored as text, as on Android.
+    private var topSize: Binding<Int> {
+        Binding<Int>(
+            get: { Int(settings.text(TextSetting.topSize)) ?? 50 },
+            set: { (value: Int) in settings.set(TextSetting.topSize, to: String(value)) }
+        )
     }
 
     private var artistSection: some View {
@@ -922,28 +985,62 @@ private struct PrivacySettingsPage: View {
     var body: some View {
         Form {
             Section {
-                SettingsToggle("pause_listen_history", isOn: settings.binding(BoolSetting.pauseListenHistory))
-                SettingsClearButton(
-                    title: "clear_listen_history",
+                PauseHistoryToggle(
+                    title: "pause_listen_history",
                     question: "clear_listen_history_confirm",
-                    action: { SettingsKt.clearListenHistory() }
+                    isOn: settings.binding(BoolSetting.pauseListenHistory),
+                    clear: { SettingsKt.clearListenHistory() }
                 )
             } header: {
                 Text("listen_history")
+            } footer: {
+                Text("pause_listen_history_desc")
             }
             Section {
-                SettingsToggle("pause_search_history", isOn: settings.binding(BoolSetting.pauseSearchHistory))
-                SettingsClearButton(
-                    title: "clear_search_history",
+                PauseHistoryToggle(
+                    title: "pause_search_history",
                     question: "clear_search_history_confirm",
-                    action: { SearchKt.clearRecentSearches() }
+                    isOn: settings.binding(BoolSetting.pauseSearchHistory),
+                    clear: { SearchKt.clearRecentSearches() }
                 )
             } header: {
                 Text("search_history")
+            } footer: {
+                Text("pause_search_history_desc")
             }
         }
         .navigationTitle("privacy")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// A pause switch with a Clear button beside it, which asks before clearing.
+private struct PauseHistoryToggle: View {
+    let title: LocalizedStringKey
+    let question: LocalizedStringKey
+    @Binding var isOn: Bool
+    let clear: () -> Void
+
+    @State private var asking: Bool = false
+
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            HStack {
+                Text(title)
+                Spacer(minLength: 8)
+                // Borderless, so that only the button and not the whole row reacts.
+                Button("clear", role: .destructive) {
+                    asking = true
+                }
+                .buttonStyle(.borderless)
+                .confirmationDialog(Text(question), isPresented: $asking, titleVisibility: .visible) {
+                    Button("clear", role: .destructive) {
+                        clear()
+                    }
+                    Button("cancel", role: .cancel) {}
+                }
+            }
+        }
     }
 }
 
@@ -957,6 +1054,7 @@ private struct StorageSettingsPage: View {
 
     var body: some View {
         Form {
+            usageSection
             if !BrowseKt.isSampleMode() {
                 downloadsSection
             }
@@ -966,6 +1064,65 @@ private struct StorageSettingsPage: View {
         .navigationTitle("storage")
         .navigationBarTitleDisplayMode(.inline)
     }
+
+    /// What the app keeps on the device, split by store, each in the colour of its own bar below.
+    private var usageSection: some View {
+        let parts: [(title: LocalizedStringKey, bytes: Int64, color: Color)] = usageParts
+        let sizes: [Int64] = parts.map { (part: (title: LocalizedStringKey, bytes: Int64, color: Color)) -> Int64 in part.bytes }
+        let filledCount: Int = sizes.filter { (bytes: Int64) -> Bool in bytes > 0 }.count
+        let total: Int64 = sizes.reduce(0, +)
+        return Section {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(verbatim: String(format: String(localized: "size_used"), StorageSettingsPage.size(total)))
+                    .font(Theme.Fonts.headline)
+                GeometryReader { (proxy: GeometryProxy) in
+                    let gap: CGFloat = 2
+                    let width: CGFloat = max(proxy.size.width - gap * CGFloat(max(filledCount - 1, 0)), 0)
+                    HStack(spacing: gap) {
+                        ForEach(parts.indices, id: \.self) { (index: Int) in
+                            if parts[index].bytes > 0 {
+                                parts[index].color
+                                    .frame(width: width * CGFloat(parts[index].bytes) / CGFloat(max(total, 1)))
+                            }
+                        }
+                    }
+                }
+                .frame(height: 12)
+                .background(Color.secondary.opacity(0.2))
+                .clipShape(Capsule())
+            }
+            .padding(.vertical, 6)
+            ForEach(parts.indices, id: \.self) { (index: Int) in
+                LabeledContent {
+                    Text(verbatim: StorageSettingsPage.size(parts[index].bytes))
+                        .monospacedDigit()
+                } label: {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(parts[index].color)
+                            .frame(width: 10, height: 10)
+                        Text(parts[index].title)
+                    }
+                }
+            }
+        } header: {
+            Text("storage")
+        }
+    }
+
+    private var usageParts: [(title: LocalizedStringKey, bytes: Int64, color: Color)] {
+        var parts: [(title: LocalizedStringKey, bytes: Int64, color: Color)] = []
+        if !BrowseKt.isSampleMode() {
+            parts.append((title: "downloaded_songs", bytes: downloadBytes, color: StorageSettingsPage.downloadsColor))
+        }
+        parts.append((title: "song_cache", bytes: songCacheBytes, color: StorageSettingsPage.songCacheColor))
+        parts.append((title: "image_cache", bytes: Int64(imageCacheBytes), color: StorageSettingsPage.imageCacheColor))
+        return parts
+    }
+
+    private static let downloadsColor: Color = Theme.accent
+    private static let songCacheColor: Color = Color.orange
+    private static let imageCacheColor: Color = Color.teal
 
     // Sizes are stored in megabytes, as on Android.
 
@@ -980,7 +1137,7 @@ private struct StorageSettingsPage: View {
                 Text("unlimited").tag(-1)
             }
             .disabled(!settings.isOn(BoolSetting.enableSongCache))
-            usageRow(ByteCountFormatter.string(fromByteCount: songCacheBytes, countStyle: .file))
+            cacheBar(used: songCacheBytes, megabytes: settings.int(IntSetting.maxSongCacheSize), color: StorageSettingsPage.songCacheColor)
             SettingsClearButton(
                 title: "clear_song_cache",
                 question: "clear_song_cache_dialog",
@@ -996,7 +1153,7 @@ private struct StorageSettingsPage: View {
 
     private var downloadsSection: some View {
         Section {
-            usageRow(ByteCountFormatter.string(fromByteCount: downloadBytes, countStyle: .file))
+            usageRow(StorageSettingsPage.size(downloadBytes))
             SettingsClearButton(
                 title: "clear_all_downloads",
                 question: "clear_downloads_dialog",
@@ -1018,7 +1175,7 @@ private struct StorageSettingsPage: View {
                 Text(verbatim: "512 MB").tag(512)
                 Text(verbatim: "1 GB").tag(1024)
             }
-            usageRow(ByteCountFormatter.string(fromByteCount: Int64(imageCacheBytes), countStyle: .file))
+            cacheBar(used: Int64(imageCacheBytes), megabytes: settings.int(IntSetting.maxImageCacheSize), color: StorageSettingsPage.imageCacheColor)
             SettingsClearButton(
                 title: "clear_image_cache",
                 question: "clear_image_cache_dialog",
@@ -1037,9 +1194,32 @@ private struct StorageSettingsPage: View {
             .foregroundStyle(.secondary)
     }
 
-    /// Artwork is loaded through the shared URL cache.
+    /// The cache's use against its limit, as on Android; a cache with no limit shows its size only.
+    @ViewBuilder
+    private func cacheBar(used: Int64, megabytes: Int, color: Color) -> some View {
+        if megabytes > 0 {
+            let limit: Int64 = Int64(megabytes) * 1024 * 1024
+            VStack(alignment: .leading, spacing: 6) {
+                ProgressView(value: Double(min(used, limit)), total: Double(limit))
+                    .tint(color)
+                Text(verbatim: "\(StorageSettingsPage.size(used)) / \(StorageSettingsPage.size(limit))")
+                    .font(Theme.Fonts.footnote)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            .padding(.vertical, 4)
+        } else {
+            usageRow(StorageSettingsPage.size(used))
+        }
+    }
+
+    private static func size(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    /// Artwork is loaded through the shared URL cache; only its disk part is stored and capped by the limit.
     private nonisolated static func imageCacheUsage() -> Int {
-        URLCache.shared.currentDiskUsage + URLCache.shared.currentMemoryUsage
+        URLCache.shared.currentDiskUsage
     }
 }
 
@@ -1618,6 +1798,11 @@ private struct ConnectSettingsPage: View {
 // MARK: - About
 
 private struct AboutSettingsPage: View {
+    @Environment(AppModel.self) private var app: AppModel
+    /// Five taps on the version line show the Developer section for good.
+    @AppStorage("about.developerUnlocked") private var developerUnlocked: Bool = false
+    @State private var versionTaps: Int = 0
+
     var body: some View {
         Form {
             Section {
@@ -1627,8 +1812,36 @@ private struct AboutSettingsPage: View {
                     Text(verbatim: AboutSettingsPage.version)
                         .foregroundStyle(.secondary)
                 }
+                .contentShape(.rect)
+                .onTapGesture {
+                    versionTaps += 1
+                    if versionTaps >= 5 {
+                        withAnimation {
+                            developerUnlocked = true
+                        }
+                    }
+                }
             } header: {
                 Text(verbatim: "Metrolist")
+            }
+            // Also shown while sample data is on, so that it can always be turned off.
+            if developerUnlocked || app.sampleMode {
+                Section {
+                    Toggle(isOn: Binding<Bool>(
+                        get: { app.sampleMode },
+                        set: { (enabled: Bool) in app.setSampleMode(enabled) }
+                    )) {
+                        Label {
+                            Text("sample_data")
+                        } icon: {
+                            Image(systemName: "shippingbox")
+                        }
+                    }
+                } header: {
+                    Text("developer")
+                } footer: {
+                    Text("sample_data_desc")
+                }
             }
             Section {
                 link("credits_view_repo", systemImage: "chevron.left.forwardslash.chevron.right",

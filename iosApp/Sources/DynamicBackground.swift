@@ -40,14 +40,17 @@ struct DynamicBackground: View {
     let brightness: Float
     /// Kawase passes, 0 to 16.
     let blurPasses: Int
+    /// False for a picture other than the playing song's: it then keeps its own texture and clock.
+    let sharesNowPlaying: Bool
 
     /// Stays under the current texture while it fades in, so that it fades in over the old one and not over nothing.
     @State private var previous: CGImage?
     @State private var current: CGImage?
     @State private var generation: Int = 0
     @State private var fadeStart: Date = Date.distantPast
+    @State private var ownClock: DynamicBackgroundClock = DynamicBackgroundClock()
 
-    init(url: String?, paused: Bool, speed: Float, warp: Float, saturation: Float, brightness: Float, blurPasses: Int) {
+    init(url: String?, paused: Bool, speed: Float, warp: Float, saturation: Float, brightness: Float, blurPasses: Int, sharesNowPlaying: Bool = true) {
         self.url = url
         self.paused = paused
         self.speed = speed
@@ -55,13 +58,15 @@ struct DynamicBackground: View {
         self.saturation = saturation
         self.brightness = brightness
         self.blurPasses = blurPasses
-        _current = State(initialValue: NowPlayingSession.shared.dynamicBackgroundTexture?.image)
+        self.sharesNowPlaying = sharesNowPlaying
+        _current = State(initialValue: sharesNowPlaying ? NowPlayingSession.shared.dynamicBackgroundTexture?.image : nil)
     }
 
     var body: some View {
         let key: String = "\(blurPasses) \(url ?? "")"
         TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: paused)) { context in
-            let time: Float = NowPlayingSession.shared.dynamicBackgroundClock.advance(to: context.date, speed: speed)
+            let clock: DynamicBackgroundClock = sharesNowPlaying ? NowPlayingSession.shared.dynamicBackgroundClock : ownClock
+            let time: Float = clock.advance(to: context.date, speed: speed)
             ZStack {
                 if let previous {
                     warped(previous, time: time)
@@ -75,7 +80,7 @@ struct DynamicBackground: View {
         }
         .task(id: key) {
             let session: NowPlayingSession = NowPlayingSession.shared
-            if let cached: (key: String, image: CGImage) = session.dynamicBackgroundTexture, cached.key == key {
+            if sharesNowPlaying, let cached: (key: String, image: CGImage) = session.dynamicBackgroundTexture, cached.key == key {
                 current = cached.image
                 return
             }
@@ -87,7 +92,9 @@ struct DynamicBackground: View {
                 previous = nil
                 return
             }
-            session.dynamicBackgroundTexture = (key: key, image: texture)
+            if sharesNowPlaying {
+                session.dynamicBackgroundTexture = (key: key, image: texture)
+            }
             // As Android does, a fade still in progress keeps whichever texture shows more.
             if Date().timeIntervalSince(fadeStart) >= 0.5 {
                 previous = current

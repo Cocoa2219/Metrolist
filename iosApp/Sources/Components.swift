@@ -1508,30 +1508,41 @@ private struct RootTitle: ViewModifier {
     }
 }
 
-/// Initials on a gradient when signed in, a person glyph otherwise.
+/// The YouTube profile picture when signed in (initials on a gradient until it loads), a plain person glyph otherwise.
 struct AccountAvatar: View {
     var size: CGFloat = Theme.Size.avatar
 
     @Environment(AppModel.self) private var app: AppModel
 
     var body: some View {
-        ZStack {
-            Circle().fill(LinearGradient(
-                colors: [Color(hex: 0xA8BCD9), Color(hex: 0x8B95BD), Color(hex: 0x7D83B0)],
-                startPoint: .top,
-                endPoint: .bottom
-            ))
-            if let initials: String = initials {
-                Text(verbatim: initials)
-                    .font(.system(size: size * 0.39, weight: .semibold))
-                    .foregroundStyle(Color.white)
-            } else {
-                Image(systemName: "person.fill")
-                    .font(.system(size: size * 0.45))
-                    .foregroundStyle(Color.white)
+        if app.account == nil {
+            Image(systemName: "person.crop.circle.fill")
+                .resizable()
+                .foregroundStyle(.secondary)
+                .frame(width: size, height: size)
+        } else {
+            ZStack {
+                Circle().fill(LinearGradient(
+                    colors: [Color(hex: 0xA8BCD9), Color(hex: 0x8B95BD), Color(hex: 0x7D83B0)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ))
+                if let initials: String = initials {
+                    Text(verbatim: initials)
+                        .font(.system(size: size * 0.39, weight: .semibold))
+                        .foregroundStyle(Color.white)
+                }
+                if let photo: String = app.accountPhoto {
+                    AsyncImage(url: BrowseKt.artworkUrl(url: photo, pixels: Int32(size * 3)).flatMap { URL(string: $0) }) { (image: Image) in
+                        image.resizable().aspectRatio(contentMode: .fill)
+                    } placeholder: {
+                        Color.clear
+                    }
+                }
             }
+            .frame(width: size, height: size)
+            .clipShape(Circle())
         }
-        .frame(width: size, height: size)
     }
 
     private var initials: String? {
@@ -1540,6 +1551,58 @@ struct AccountAvatar: View {
             word.first.map { String($0).uppercased() }
         }
         return letters.isEmpty ? nil : letters.joined()
+    }
+}
+
+/// Offers sign-in while signed out; nothing in the app waits for it. Dismissing it hides it for good
+/// on its screen, which keeps the choice in `dismissed`.
+struct SignInCard: View {
+    let compact: Bool
+    /// Outside the card, so that a hidden card leaves no gap.
+    let margin: CGFloat
+    let spaceBelow: CGFloat
+    @Binding var dismissed: Bool
+
+    @Environment(AppModel.self) private var app: AppModel
+
+    var body: some View {
+        if app.account == nil && !app.sampleMode && !dismissed {
+            HStack(alignment: .top, spacing: compact ? 10 : 14) {
+                Image(systemName: "person.crop.circle.fill")
+                    .font(.system(size: compact ? 28 : 40))
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: compact ? 8 : 12) {
+                    Text("login_prompt")
+                        .font(compact ? Theme.Fonts.footnote : Font.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("sign_in") {
+                        app.signIn()
+                    }
+                    .buttonStyle(.glassProminent)
+                    .controlSize(compact ? .small : .regular)
+                }
+                Spacer(minLength: 0)
+                Button {
+                    withAnimation {
+                        dismissed = true
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(Font.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("dismiss"))
+            }
+            .padding(compact ? 12 : 16)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: Theme.Radius.topPick, style: .continuous))
+            .padding(.horizontal, margin)
+            .padding(.bottom, spaceBelow)
+            .transition(.opacity)
+        }
     }
 }
 

@@ -34,10 +34,14 @@ struct LibraryView: View {
     @State private var unpinned: Set<String> = []
     @State private var editing: Bool = false
     @State private var showNewPlaylist: Bool = false
+    /// Bumped by a pull, which reads the local lists again.
+    @State private var reloads: Int = 0
+    @AppStorage("library.signInCardDismissed") private var signInCardDismissed: Bool = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
+                SignInCard(compact: true, margin: margin, spaceBelow: 0, dismissed: $signInCardDismissed)
                 pinnedGrid
                 // On iPad the sidebar lists the categories.
                 if !app.padLayout {
@@ -49,11 +53,12 @@ struct LibraryView: View {
             }
             .padding(.bottom, Theme.Spacing.section)
         }
-        // The flow keeps the page current; a pull syncs the library with the account, if there is one.
+        // The flow keeps the page current; a pull reads it again and syncs the library with the account, if there is one.
         .reloadable {
+            reloads += 1
             try? await LibraryActionsKt.syncNow()
         }
-        .task {
+        .task(id: reloads) {
             for await overview in LibraryKt.libraryOverview() {
                 pinned = overview.pinned
                 recent = overview.recentlyAdded
@@ -432,6 +437,8 @@ struct LibraryListView: View {
     @State private var confirmClear: Bool = false
     /// What waits for the Unfollow or Delete playlist question: the artists, or playlists among which some are the user's own.
     @State private var asking: [Item] = []
+    /// Bumped by a pull, which reads the local list again.
+    @State private var reloads: Int = 0
 
     init(kind: LibraryKind, isRoot: Bool = false) {
         self.kind = kind
@@ -586,8 +593,9 @@ struct LibraryListView: View {
                     selectionBar
                 }
             }
-            // The flow keeps the list current; a pull asks the account, if there is one, for what it lists.
+            // The flow keeps the list current; a pull reads it again and asks the account, if there is one, for what it lists.
             .reloadable {
+                reloads += 1
                 LibraryActionsKt.syncLibrary(kind: kind)
             }
             .modifier(LibraryListTitleMode(isRoot: isRoot, title: Text(verbatim: LibraryListView.title(kind))))
@@ -597,8 +605,8 @@ struct LibraryListView: View {
                     toolbarButtons
                 }
             }
-            .task {
-                if kind == LibraryKind.albums {
+            .task(id: reloads) {
+                if kind == LibraryKind.albums && reloads == 0 {
                     LibraryActionsKt.syncAlbumsOnOpen()
                 }
                 await observe()

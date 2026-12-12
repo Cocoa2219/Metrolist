@@ -1205,4 +1205,19 @@
     <string name="lyrics_offline_desc">Lyrics load when you are back online</string>
     <string name="copy_line">Copy line</string>
     <string name="lyrics_behavior">Behavior</string>
+    <string name="sign_in">Sign in</string>
+    <string name="login_opening">Opening Google sign-in…</string>
+    <string name="login_signing_in">Signing in…</string>
+    <string name="login_syncing">Syncing your library…</string>
+    <string name="login_continue_in_background">Continue in background</string>
+    <string name="youtube_channel">Channel</string>
+    <string name="developer">Developer</string>
+    <string name="content_region">Region</string>
+    <string name="content_filtering">Filtering</string>
+    <string name="content_locale_reload_note">Changing the content language or country reloads Home.</string>
+    <string name="pause_listen_history_desc">While paused, songs you play are not added to your listening history, play counts or stats, nor to the history of your YouTube Music account. Clearing removes the history kept in the app, not your account\'s.</string>
+    <string name="pause_search_history_desc">While paused, your searches and the results you open are not saved, and searches are sent to YouTube Music without your account, so they stay out of its search history too. Clearing removes the searches kept in the app, not your account\'s.</string>
+    <string name="eq_off">Off</string>
+    <string name="eq_import_format_desc">Import the ParametricEQ text file AutoEQ makes for your headphones: a line such as “Preamp: -6.2 dB”, then up to 20 lines such as “Filter 1: ON PK Fc 105 Hz Gain 3.5 dB Q 0.70” (PK peaking, LSC low shelf, HSC high shelf).</string>
+    <string name="eq_autoeq_failed">Could not reach the AutoEQ database</string>
 </resources>

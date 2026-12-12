@@ -244,33 +244,50 @@ enum EqualizerTap {
 
 // MARK: - Settings page
 
-/// The equalizer profiles: none, or one of the imported AutoEq profiles, as on Android's equalizer screen.
+/// The equalizer profiles: none, or one of the AutoEq profiles found or imported, as on Android's
+/// equalizer screen. Until there is a profile the equalizer is simply off.
 struct EqualizerSettingsPage: View {
     @State private var state: EqualizerState?
     @State private var importing: Bool = false
+    @State private var searching: Bool = false
     @State private var failure: String?
 
     var body: some View {
         Form {
-            Section {
-                row(id: nil, title: Text("eq_disabled"), detail: nil)
-                ForEach(profiles, id: \.id) { (profile: EqualizerProfile) in
-                    row(id: profile.id, title: Text(verbatim: profile.name), detail: bandCount(Int(profile.bandCount)))
-                        .swipeActions(edge: .trailing) {
-                            Button("delete", role: .destructive) {
-                                EqualizerKt.deleteEqualizerProfile(id: profile.id)
-                            }
+            if state != nil {
+                if profiles.isEmpty {
+                    Section {
+                        LabeledContent {
+                            Text("eq_off")
+                        } label: {
+                            Text("equalizer")
                         }
-                }
-            } footer: {
-                if state != nil && profiles.isEmpty {
-                    Text("no_profiles")
+                    } footer: {
+                        Text("no_profiles")
+                    }
+                } else {
+                    Section {
+                        row(id: nil, title: Text("eq_disabled"), detail: nil)
+                        ForEach(profiles, id: \.id) { (profile: EqualizerProfile) in
+                            row(id: profile.id, title: Text(verbatim: profile.name), detail: detail(of: profile))
+                                .swipeActions(edge: .trailing) {
+                                    Button("delete", role: .destructive) {
+                                        EqualizerKt.deleteEqualizerProfile(id: profile.id)
+                                    }
+                                }
+                        }
+                    }
                 }
             }
             Section {
+                Button("eq_wizard") {
+                    searching = true
+                }
                 Button("import_from_file") {
                     importing = true
                 }
+            } footer: {
+                Text("eq_import_format_desc")
             }
         }
         .navigationTitle("equalizer_header")
@@ -279,6 +296,9 @@ struct EqualizerSettingsPage: View {
             for await next in EqualizerKt.equalizerState() {
                 state = next
             }
+        }
+        .sheet(isPresented: $searching) {
+            AutoEqSearchSheet()
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [UTType.plainText]) { (result: Result<URL, Error>) in
             importProfile(result)
@@ -326,8 +346,13 @@ struct EqualizerSettingsPage: View {
         .buttonStyle(.plain)
     }
 
-    private func bandCount(_ count: Int) -> String {
-        String.localizedStringWithFormat(NSLocalizedString("band_count", comment: ""), count)
+    /// Who measured it, if it came from AutoEQ, and its band count.
+    private func detail(of profile: EqualizerProfile) -> String {
+        let bands: String = String.localizedStringWithFormat(NSLocalizedString("band_count", comment: ""), Int(profile.bandCount))
+        guard let source: String = profile.source else {
+            return bands
+        }
+        return "\(source) · \(bands)"
     }
 
     private func importProfile(_ result: Result<URL, Error>) {
@@ -350,6 +375,197 @@ struct EqualizerSettingsPage: View {
                 try await EqualizerKt.importEqualizerProfile(fileName: url.lastPathComponent, content: content)
             } catch {
                 failure = error.localizedDescription
+            }
+        }
+    }
+}
+
+// MARK: - AutoEQ search
+
+/// Android's AutoEQ wizard: find a headphone model in the AutoEQ database, then keep one or more of
+/// its measurements as profiles.
+private struct AutoEqSearchSheet: View {
+    @Environment(\.dismiss) private var dismiss: DismissAction
+    @State private var isReady: Bool = false
+    @State private var isLoading: Bool = false
+    @State private var failed: Bool = false
+    @State private var query: String = ""
+    @State private var models: [AutoEqModel] = []
+
+    var body: some View {
+        NavigationStack {
+            content
+                .navigationTitle("eq_wizard")
+                .navigationBarTitleDisplayMode(.inline)
+                .navigationDestination(for: String.self) { (model: String) in
+                    AutoEqVariantsPage(model: model) {
+                        dismiss()
+                    }
+                }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("cancel") {
+                            dismiss()
+                        }
+                    }
+                }
+        }
+        .task {
+            // As on Android, the download is only asked for the first time.
+            if EqualizerKt.isAutoEqDownloaded() {
+                await load()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if isReady {
+            List(models, id: \.name) { (model: AutoEqModel) in
+                NavigationLink(value: model.name) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: model.name)
+                        if model.variantCount > 1 {
+                            Text("wizard_multiple_variants")
+                                .font(Theme.Fonts.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .overlay {
+                if models.isEmpty && !query.isEmpty {
+                    ContentUnavailableView("wizard_no_models", systemImage: "headphones")
+                }
+            }
+            .searchable(text: $query, prompt: Text("wizard_model_placeholder"))
+            .task(id: query) {
+                if !query.isEmpty {
+                    try? await Task.sleep(for: .milliseconds(300))
+                }
+                guard !Task.isCancelled, let found: [AutoEqModel] = try? await EqualizerKt.searchAutoEq(query: query) else {
+                    return
+                }
+                models = found
+            }
+        } else if isLoading {
+            ProgressView {
+                Text("eq_downloading")
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ContentUnavailableView {
+                Label("wizard_search_model_hint", systemImage: "headphones")
+            } description: {
+                if failed {
+                    Text("eq_autoeq_failed")
+                }
+            } actions: {
+                Button("eq_download_db") {
+                    Task {
+                        await load()
+                    }
+                }
+                .buttonStyle(.glass)
+            }
+        }
+    }
+
+    private func load() async {
+        isLoading = true
+        failed = false
+        let loaded: Bool = (try? await EqualizerKt.loadAutoEq())?.boolValue ?? false
+        isReady = loaded
+        failed = !loaded
+        isLoading = false
+    }
+}
+
+/// The measurements of one model to pick from; saving them closes the search.
+private struct AutoEqVariantsPage: View {
+    let model: String
+    let done: () -> Void
+
+    @State private var variants: [AutoEqVariant]?
+    @State private var selected: Set<Int> = []
+    @State private var isSaving: Bool = false
+    @State private var failed: Bool = false
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(Array((variants ?? []).enumerated()), id: \.offset) { index, variant in
+                    variantRow(variant, at: index)
+                }
+            } header: {
+                Text(verbatim: String(format: String(localized: "wizard_select_eq_profiles"), model))
+            } footer: {
+                if failed {
+                    Text("eq_autoeq_failed")
+                }
+            }
+        }
+        .overlay {
+            if variants == nil {
+                ProgressView()
+            }
+        }
+        .navigationTitle(model)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                if isSaving {
+                    ProgressView()
+                } else {
+                    Button("wizard_save_profiles") {
+                        save()
+                    }
+                    .disabled(selected.isEmpty)
+                }
+            }
+        }
+        .task {
+            variants = (try? await EqualizerKt.autoEqVariants(model: model)) ?? []
+        }
+    }
+
+    private func variantRow(_ variant: AutoEqVariant, at index: Int) -> some View {
+        Button {
+            if selected.contains(index) {
+                selected.remove(index)
+            } else {
+                selected.insert(index)
+            }
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: variant.label)
+                    Text(verbatim: variant.rig == "unknown" ? variant.source : "\(variant.source) · \(variant.rig)")
+                        .font(Theme.Fonts.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                if selected.contains(index) {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(Theme.accent)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func save() {
+        isSaving = true
+        failed = false
+        let indices: [KotlinInt] = selected.sorted().map { (index: Int) -> KotlinInt in KotlinInt(int: Int32(index)) }
+        Task {
+            let saved: Int = (try? await EqualizerKt.saveAutoEqProfiles(model: model, indices: indices))?.intValue ?? 0
+            isSaving = false
+            if saved > 0 {
+                done()
+            } else {
+                failed = true
             }
         }
     }
