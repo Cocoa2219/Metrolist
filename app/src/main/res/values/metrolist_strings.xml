@@ -1162,4 +1162,12 @@
     <string name="sleep_timer_stops_in">Stops in</string>
     <string name="sleep_timer_stops_at_song_end">Stops at the end of this song</string>
     <string name="sleep_timer_finish_song_first">Finish the current song first</string>
+    <string name="library_view_grid">Grid</string>
+    <string name="library_view_list">List</string>
+    <string name="library_sort_and_view">View and sort</string>
+    <string name="unfollow">Unfollow</string>
+    <string name="unfollow_confirm">Unfollow %1$s?</string>
+    <string name="library_pinned">Pinned</string>
+    <string name="library_recently_added">Recently added</string>
+    <string name="sort">Sort</string>
 </resources>

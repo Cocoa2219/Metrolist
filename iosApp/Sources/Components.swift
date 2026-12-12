@@ -134,16 +134,17 @@ struct ArtworkShape: Shape {
     }
 }
 
-/// The liked-songs tile: an accent star on a pale fill, the same in light and dark.
+/// A built-in playlist's tile (the star for the liked songs): an accent symbol on a pale fill, the same in light and dark.
 struct LikedSongsArtwork: View {
     var radius: CGFloat = Theme.Radius.card
+    var symbol: String = "star.fill"
 
     var body: some View {
         Color(hex: 0xF2F2F7)
             .aspectRatio(1, contentMode: .fit)
             .overlay {
                 GeometryReader { proxy in
-                    Image(systemName: "star.fill")
+                    Image(systemName: symbol)
                         .font(.system(size: proxy.size.width * 0.45))
                         .foregroundStyle(Theme.accent)
                         .frame(width: proxy.size.width, height: proxy.size.height)
@@ -153,7 +154,7 @@ struct LikedSongsArtwork: View {
     }
 }
 
-/// An item's artwork: circular for artists, the star tile for the liked songs. `size` nil fills the width.
+/// An item's artwork: circular for artists, an icon tile for the liked and downloaded songs. `size` nil fills the width.
 struct ItemArtwork: View {
     let item: Item
     var size: CGFloat? = nil
@@ -165,17 +166,19 @@ struct ItemArtwork: View {
             artwork.morphAnchor(
                 MorphID.item(item.id),
                 role: MorphRole.link,
-                style: MorphStyle(radius: radius, circular: item.kind == ItemKind.artist, likedSongs: item.id == likedSongsID && item.thumbnail == nil)
+                style: MorphStyle(radius: radius, circular: item.kind == ItemKind.artist, tileSymbol: tileSymbol)
             )
         } else {
             artwork
         }
     }
 
+    private var tileSymbol: String? { builtInTileSymbol(id: item.id, thumbnail: item.thumbnail) }
+
     @ViewBuilder
     private var artwork: some View {
-        if item.id == likedSongsID && item.thumbnail == nil {
-            LikedSongsArtwork(radius: radius).frame(width: size, height: size)
+        if let symbol: String = tileSymbol {
+            LikedSongsArtwork(radius: radius, symbol: symbol).frame(width: size, height: size)
         } else if let size {
             Artwork(url: item.thumbnail, size: size, radius: radius, circular: item.kind == ItemKind.artist, shadow: shadow)
         } else {
@@ -1338,7 +1341,11 @@ struct RouteView: View {
                 ItemListView(title: title, items: items)
             }
         case .library(let kind):
-            LibraryListView(kind: kind)
+            if kind == LibraryKind.downloaded {
+                PlaylistView(id: downloadedSongsID)
+            } else {
+                LibraryListView(kind: kind)
+            }
         case .category(let id, let title):
             CategoryView(id: id, title: title)
         case .recognition:
@@ -1513,7 +1520,7 @@ struct AccountAvatar: View {
 
 /// The sheet behind "Add to playlist": pick one of the library playlists or create one.
 struct PlaylistPickerView: View {
-    let item: Item
+    let items: [Item]
 
     @Environment(\.dismiss) private var dismiss: DismissAction
     @State private var showCreate: Bool = false
@@ -1581,7 +1588,7 @@ struct PlaylistPickerView: View {
 
     private func add(to playlistId: String) {
         Task {
-            let songs: [Item] = (try? await DetailKt.tracksOf(item: item)) ?? []
+            let songs: [Item] = await ItemActions.tracks(of: items)
             try? await LibraryActionsKt.addToPlaylist(playlistId: playlistId, songs: songs)
             dismiss()
         }
@@ -1607,7 +1614,7 @@ private struct PlaylistPickerSheet: ViewModifier {
     func body(content: Content) -> some View {
         content.sheet(isPresented: isPresented) {
             if let item: Item = app.playlistPickerItem {
-                PlaylistPickerView(item: item)
+                PlaylistPickerView(items: [item])
                     .environment(app)
                     .environment(player)
             }

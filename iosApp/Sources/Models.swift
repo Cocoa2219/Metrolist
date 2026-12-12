@@ -7,6 +7,16 @@ let likedSongsID: String = "liked"
 /// The playlist id of the downloaded songs (mirrors DOWNLOADED_SONGS_ID in Library.kt).
 let downloadedSongsID: String = "downloaded"
 
+/// The symbol of the icon tile that stands in for a built-in playlist without artwork; nil for anything else.
+func builtInTileSymbol(id: String, thumbnail: String?) -> String? {
+    guard thumbnail == nil else { return nil }
+    switch id {
+    case likedSongsID: return "star.fill"
+    case downloadedSongsID: return "arrow.down"
+    default: return nil
+    }
+}
+
 enum AppTab: Hashable {
     case home
     case library
@@ -361,9 +371,10 @@ final class AppModel {
     /// Keeps the sidebar playlists in step with the library; returns only when cancelled.
     func observePlaylists() async {
         for await items in LibraryKt.libraryItems(kind: LibraryKind.playlists) {
-            let fresh: [SidebarPlaylist] = items.map { (item: Item) -> SidebarPlaylist in
-                SidebarPlaylist(id: item.id, title: item.title)
-            }
+            // The liked and downloaded songs have their tabs in the Library section.
+            let fresh: [SidebarPlaylist] = items
+                .filter { (item: Item) -> Bool in item.id != likedSongsID && item.id != downloadedSongsID }
+                .map { (item: Item) -> SidebarPlaylist in SidebarPlaylist(id: item.id, title: item.title) }
             if fresh != sidebarPlaylists {
                 sidebarPlaylists = fresh
             }
@@ -648,9 +659,22 @@ enum ItemActions {
         }
     }
 
+    /// The songs of all `items`, in their order.
+    static func tracks(of items: [Item]) async -> [Item] {
+        var songs: [Item] = []
+        for item in items {
+            songs += (try? await DetailKt.tracksOf(item: item)) ?? []
+        }
+        return songs
+    }
+
     static func playNext(_ item: Item) {
+        playNext([item])
+    }
+
+    static func playNext(_ items: [Item]) {
         Task {
-            let songs: [Item] = (try? await DetailKt.tracksOf(item: item)) ?? []
+            let songs: [Item] = await tracks(of: items)
             guard !songs.isEmpty else {
                 NoticeCenter.shared.show(String(localized: "queue_failed_notice"), symbol: "exclamationmark.triangle")
                 return

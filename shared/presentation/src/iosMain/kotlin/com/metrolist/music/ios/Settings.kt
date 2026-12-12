@@ -73,6 +73,9 @@ import com.metrolist.music.constants.ShowMonthlyListenersKey
 import com.metrolist.music.constants.SimilarContent
 import com.metrolist.music.constants.SleepTimerFadeOutKey
 import com.metrolist.music.constants.SleepTimerStopAfterCurrentSongKey
+import com.metrolist.music.constants.SongSortDescendingKey
+import com.metrolist.music.constants.SongSortType
+import com.metrolist.music.constants.SongSortTypeKey
 import com.metrolist.music.constants.SwipeThumbnailKey
 import com.metrolist.music.constants.SwipeToRemoveSongKey
 import com.metrolist.music.constants.SwipeToSongKey
@@ -137,6 +140,9 @@ enum class BoolSetting(internal val key: Preferences.Key<Boolean>, internal val 
     CONNECT_RELAY_ENABLED(ConnectRelayEnabledKey, false),
     SLEEP_TIMER_STOP_AFTER_CURRENT_SONG(SleepTimerStopAfterCurrentSongKey, false),
     SLEEP_TIMER_FADE_OUT(SleepTimerFadeOutKey, false),
+
+    /** The order of the liked and downloaded songs, as on Android. */
+    SONG_SORT_DESCENDING(SongSortDescendingKey, true),
 }
 
 /**
@@ -164,6 +170,9 @@ enum class TextSetting(internal val key: Preferences.Key<String>, internal val d
     /** Empty: the device's own name. */
     CONNECT_DEVICE_NAME(ConnectDeviceNameKey, ""),
     CONNECT_RELAY_URL(ConnectRelayUrlKey, ""),
+
+    /** A SongSortType name: the order of the liked and downloaded songs, as on Android. */
+    SONG_SORT_TYPE(SongSortTypeKey, SongSortType.CREATE_DATE.name),
 }
 
 enum class IntSetting(internal val key: Preferences.Key<Int>, internal val default: Int) {

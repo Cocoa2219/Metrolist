@@ -40,9 +40,12 @@ struct LibraryView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 pinnedGrid
-                LibraryCategoryList(editing: editing)
-                    .padding(.horizontal, margin)
-                    .padding(.top, LibraryMetrics.pinnedToCategories)
+                // On iPad the sidebar lists the categories.
+                if !app.padLayout {
+                    LibraryCategoryList(editing: editing)
+                        .padding(.horizontal, margin)
+                        .padding(.top, LibraryMetrics.pinnedToCategories)
+                }
                 recentSection
             }
             .padding(.bottom, Theme.Spacing.section)
@@ -138,6 +141,10 @@ struct LibraryView: View {
     private var pinnedGrid: some View {
         let pins: [Item] = shownPins
         if !pins.isEmpty {
+            if app.padLayout {
+                sectionHeader("library_pinned")
+                    .padding(.top, LibraryMetrics.titleToPinned)
+            }
             LazyVGrid(
                 columns: [GridItem(
                     .adaptive(minimum: LibraryMetrics.pinnedMinimum, maximum: LibraryMetrics.pinnedMaximum),
@@ -147,12 +154,12 @@ struct LibraryView: View {
                 alignment: .leading,
                 spacing: LibraryMetrics.pinnedRowGap
             ) {
-                ForEach(Array(pins.enumerated()), id: \.offset) { _, item in
+                ForEach(pins, id: \.id) { (item: Item) in
                     pinnedButton(item)
                 }
             }
             .padding(.horizontal, margin)
-            .padding(.top, LibraryMetrics.titleToPinned)
+            .padding(.top, app.padLayout ? Theme.Spacing.headerToContent : LibraryMetrics.titleToPinned)
         }
     }
 
@@ -179,15 +186,19 @@ struct LibraryView: View {
     private var recentSection: some View {
         if !recent.isEmpty {
             VStack(alignment: .leading, spacing: Theme.Spacing.headerToContent) {
-                Text(verbatim: "Recently added")
-                    .font(Theme.Fonts.sectionHeader)
-                    .foregroundStyle(.primary)
-                    .accessibilityAddTraits(.isHeader)
-                    .padding(.horizontal, margin)
+                sectionHeader("library_recently_added")
                 LibraryGrid(items: recent, regular: sizeClass == .regular)
             }
             .padding(.top, Theme.Spacing.section)
         }
+    }
+
+    private func sectionHeader(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .font(Theme.Fonts.sectionHeader)
+            .foregroundStyle(.primary)
+            .accessibilityAddTraits(.isHeader)
+            .padding(.horizontal, margin)
     }
 
     private func pinnedTapped(_ item: Item, from anchor: MorphAnchor?) {
@@ -379,6 +390,11 @@ enum LibrarySort: String {
         case .year: return "sort_by_year"
         }
     }
+
+    /// Whether the order without a chosen direction is descending: newest first.
+    var descendingByDefault: Bool {
+        self == .recent || self == .year
+    }
 }
 
 /// The items under one index letter.
@@ -400,6 +416,8 @@ struct LibraryListView: View {
 
     @AppStorage private var layout: LibraryLayout
     @AppStorage private var sort: LibrarySort
+    /// Whether the sort's natural direction is turned around, so a missing value keeps the natural order.
+    @AppStorage private var reversed: Bool
 
     @State private var items: [Item] = []
     @State private var loaded: Bool = false
@@ -407,8 +425,14 @@ struct LibraryListView: View {
     @State private var removed: Set<String> = []
     @State private var query: String = ""
     @State private var editMode: EditMode = .inactive
+    /// Ids of the items checked while editing.
+    @State private var selection: Set<String> = []
+    /// The checked items, while the playlist picker adds them.
+    @State private var pickerItems: [Item] = []
     @State private var showNewPlaylist: Bool = false
     @State private var confirmClear: Bool = false
+    /// The artists waiting for the Unfollow question.
+    @State private var unfollowing: [Item] = []
 
     init(kind: LibraryKind, isRoot: Bool = false) {
         self.kind = kind
@@ -416,6 +440,7 @@ struct LibraryListView: View {
         let key: String = LibraryListView.key(kind)
         _layout = AppStorage(wrappedValue: LibraryListView.defaultLayout(kind), "library.layout." + key)
         _sort = AppStorage(wrappedValue: LibraryListView.defaultSort(kind), "library.sort." + key)
+        _reversed = AppStorage(wrappedValue: false, "library.reversed." + key)
     }
 
     // MARK: Per-kind facts
@@ -507,7 +532,7 @@ struct LibraryListView: View {
 
     private var hasLayoutChoice: Bool { !isSongKind }
 
-    private var hasSortChoice: Bool { LibraryListView.sortOptions(kind).count > 1 }
+    private var isGrid: Bool { hasLayoutChoice && layout == LibraryLayout.grid }
 
     /// A-Z sections for artists and songs while they are in alphabetical order.
     private var isSectioned: Bool {
@@ -556,6 +581,12 @@ struct LibraryListView: View {
 
     var body: some View {
         content
+            .animation(.default, value: layout)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if editMode.isEditing {
+                    selectionBar
+                }
+            }
             // The flow keeps the list current; a pull asks the account, if there is one, for what it lists.
             .reloadable {
                 LibraryActionsKt.syncLibrary(kind: kind)
@@ -568,7 +599,13 @@ struct LibraryListView: View {
                 }
             }
             .task {
+                if kind == LibraryKind.albums {
+                    LibraryActionsKt.syncAlbumsOnOpen()
+                }
                 await observe()
+            }
+            .onChange(of: sort) {
+                reversed = false
             }
             .sheet(isPresented: $showNewPlaylist) {
                 LibraryNewPlaylistSheet(onCreated: { (created: Item) in
@@ -577,16 +614,40 @@ struct LibraryListView: View {
                 .environment(app)
                 .environment(player)
             }
-            .confirmationDialog(
-                Text(clearQuestion ?? "clear"),
-                isPresented: $confirmClear,
-                titleVisibility: .visible
-            ) {
-                Button(role: .destructive) {
-                    clearAll()
-                } label: {
-                    Text(clearTitle)
+            .sheet(isPresented: Binding<Bool>(
+                get: { !pickerItems.isEmpty },
+                set: { (shown: Bool) in
+                    if !shown {
+                        pickerItems = []
+                    }
                 }
+            )) {
+                PlaylistPickerView(items: pickerItems)
+                    .environment(app)
+                    .environment(player)
+            }
+            .alert(
+                Text(verbatim: String(
+                    format: String(localized: "unfollow_confirm"),
+                    ListFormatter.localizedString(byJoining: unfollowing.map { (item: Item) -> String in item.title })
+                )),
+                isPresented: Binding<Bool>(
+                    get: { !unfollowing.isEmpty },
+                    set: { (shown: Bool) in
+                        if !shown {
+                            unfollowing = []
+                        }
+                    }
+                ),
+                presenting: unfollowing
+            ) { (artists: [Item]) in
+                Button("unfollow", role: .destructive) {
+                    withAnimation {
+                        remove(IndexSet(integersIn: 0..<artists.count), from: artists)
+                    }
+                    stopEditing()
+                }
+                Button("cancel", role: .cancel) {}
             }
     }
 
@@ -597,28 +658,35 @@ struct LibraryListView: View {
             SkeletonRows(artwork: rowArtwork)
         } else if shown.isEmpty {
             emptyState
-        } else if hasLayoutChoice && layout == LibraryLayout.grid && !editMode.isEditing {
+        } else if isGrid && !isSectioned {
             ScrollView {
-                LibraryGrid(items: shown, regular: sizeClass == .regular)
+                LibraryGrid(items: shown, regular: sizeClass == .regular, selection: editMode.isEditing ? $selection : nil)
                     .padding(.vertical, 8)
             }
+            .transition(.opacity)
         } else {
             list(shown)
+                .transition(.opacity)
         }
     }
 
-    @ViewBuilder
+    /// In a scroll view filled by the message, so that pull to refresh works on an empty list too.
     private var emptyState: some View {
-        if query.trimmingCharacters(in: .whitespaces).isEmpty {
-            ContentUnavailableView(LibraryListView.emptyText(kind), systemImage: LibraryListView.symbol(kind))
-        } else {
-            ContentUnavailableView.search(text: query)
+        ScrollView {
+            Group {
+                if query.trimmingCharacters(in: .whitespaces).isEmpty {
+                    ContentUnavailableView(LibraryListView.emptyText(kind), systemImage: LibraryListView.symbol(kind))
+                } else {
+                    ContentUnavailableView.search(text: query)
+                }
+            }
+            .containerRelativeFrame([.horizontal, .vertical])
         }
     }
 
     private func list(_ shown: [Item]) -> some View {
         List {
-            if isSongKind {
+            if isSongKind && !editMode.isEditing {
                 LibraryPlayButtons(items: shown)
                     .listRowInsets(EdgeInsets(top: 8, leading: margin, bottom: 8, trailing: margin))
                     .listRowSeparator(.hidden)
@@ -626,7 +694,13 @@ struct LibraryListView: View {
             if isSectioned {
                 ForEach(sections(shown), id: \.letter) { (section: LibrarySection) in
                     Section {
-                        rows(section.items, siblings: shown)
+                        if isGrid {
+                            LibraryGrid(items: section.items, regular: sizeClass == .regular, selection: editMode.isEditing ? $selection : nil)
+                                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 12, trailing: 0))
+                                .listRowSeparator(.hidden)
+                        } else {
+                            rows(section.items, siblings: shown)
+                        }
                     } header: {
                         Text(verbatim: section.letter)
                             .font(Theme.Fonts.headline)
@@ -641,35 +715,60 @@ struct LibraryListView: View {
         }
         .listStyle(.plain)
         .listSectionIndexVisibility(isSectioned ? Visibility.visible : Visibility.hidden)
-        .environment(\.editMode, $editMode)
     }
 
     private func rows(_ group: [Item], siblings: [Item]) -> some View {
-        ForEach(Array(group.enumerated()), id: \.offset) { _, item in
-            LibraryRowButton(item: item, siblings: siblings, artworkSize: rowArtwork, removal: historyRemoval(item))
-                .listRowInsets(rowInsets)
-                .deleteDisabled(item.id == likedSongsID)
-                .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                    if item.kind == ItemKind.song {
-                        Button {
-                            ItemActions.playNext(item)
-                        } label: {
-                            Label("play_next", systemImage: "text.line.first.and.arrowtriangle.forward")
-                                .labelStyle(.iconOnly)
+        ForEach(group, id: \.id) { (item: Item) in
+            if kind == LibraryKind.artists {
+                row(item, siblings: siblings)
+                    .swipeActions(edge: .trailing) {
+                        if !editMode.isEditing {
+                            // Not destructive: that role would take the row away before the question is answered.
+                            Button {
+                                unfollowing = [item]
+                            } label: {
+                                Label("unfollow", systemImage: "person.crop.circle.badge.minus")
+                            }
+                            .tint(Color.red)
                         }
-                        .tint(Theme.accent)
-                        Button {
-                            ItemActions.addToQueue(item)
-                        } label: {
-                            Label("add_to_queue", systemImage: "text.line.last.and.arrowtriangle.forward")
-                                .labelStyle(.iconOnly)
-                        }
-                        .tint(Color.orange)
                     }
-                }
+            } else {
+                row(item, siblings: siblings)
+            }
         }
         .onDelete { (offsets: IndexSet) in
             remove(offsets, from: group)
+        }
+    }
+
+    private func row(_ item: Item, siblings: [Item]) -> some View {
+        Group {
+            if editMode.isEditing {
+                selectableRow(item)
+            } else {
+                LibraryRowButton(item: item, siblings: siblings, artworkSize: rowArtwork, removal: historyRemoval(item))
+            }
+        }
+        .listRowInsets(rowInsets)
+        // Artists are unfollowed from their own swipe action, after a question.
+        .deleteDisabled(editMode.isEditing || item.id == likedSongsID || kind == LibraryKind.artists)
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            if item.kind == ItemKind.song && !editMode.isEditing {
+                Button {
+                    ItemActions.playNext(item)
+                } label: {
+                    Label("play_next", systemImage: "text.line.first.and.arrowtriangle.forward")
+                        .labelStyle(.iconOnly)
+                }
+                .tint(Theme.accent)
+                Button {
+                    ItemActions.addToQueue(item)
+                } label: {
+                    Label("add_to_queue", systemImage: "text.line.last.and.arrowtriangle.forward")
+                        .labelStyle(.iconOnly)
+                }
+                .tint(Color.orange)
+            }
         }
     }
 
@@ -680,6 +779,26 @@ struct LibraryListView: View {
                 remove(IndexSet(integer: 0), from: [item])
             }
         }
+    }
+
+    /// A row while editing: tapping checks it. The liked songs cannot be removed, so they cannot be checked.
+    @ViewBuilder
+    private func selectableRow(_ item: Item) -> some View {
+        let selectable: Bool = item.id != likedSongsID
+        let selected: Bool = selection.contains(item.id)
+        Button {
+            LibraryGrid.toggle(item.id, in: $selection)
+        } label: {
+            HStack(spacing: Theme.Spacing.rowTextGap) {
+                LibrarySelectionMark(selected: selected)
+                    .opacity(selectable ? 1 : 0)
+                ItemRow(item: item, artworkSize: rowArtwork, showsAccessory: false)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(!selectable)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var rowArtwork: CGFloat {
@@ -697,101 +816,158 @@ struct LibraryListView: View {
     private var toolbarButtons: some View {
         if editMode.isEditing {
             Button(role: .confirm) {
-                withAnimation {
-                    editMode = EditMode.inactive
-                }
+                stopEditing()
             }
         } else {
-            if hasLayoutChoice || hasSortChoice {
-                filterMenu
+            viewMenu
+            Button {
+                startEditing()
+            } label: {
+                Text("edit")
             }
-            moreMenu
+            .disabled(libraryEmpty)
+            if isPlaylists {
+                Button {
+                    showNewPlaylist = true
+                } label: {
+                    Label("create_playlist", systemImage: "plus")
+                }
+            }
+            if clearQuestion != nil {
+                moreMenu
+            }
         }
     }
 
-    private var filterMenu: some View {
+    /// Whether the library has nothing of this kind, whatever the search.
+    private var libraryEmpty: Bool {
+        items.allSatisfy { (item: Item) -> Bool in removed.contains(item.id) }
+    }
+
+    private var viewMenu: some View {
         Menu {
             if hasLayoutChoice {
                 Picker(selection: $layout) {
-                    Label {
-                        Text(verbatim: "List")
-                    } icon: {
-                        Image(systemName: "list.bullet")
-                    }
-                    .tag(LibraryLayout.list)
-                    Label {
-                        Text(verbatim: "Grid")
-                    } icon: {
-                        Image(systemName: "square.grid.2x2")
-                    }
-                    .tag(LibraryLayout.grid)
+                    Label("library_view_grid", systemImage: "square.grid.2x2")
+                        .tag(LibraryLayout.grid)
+                    Label("library_view_list", systemImage: "list.bullet")
+                        .tag(LibraryLayout.list)
                 } label: {
-                    Text(verbatim: "View")
+                    EmptyView()
                 }
-                .pickerStyle(.palette)
+                .pickerStyle(.inline)
             }
-            if hasSortChoice {
+            Group {
                 Picker(selection: $sort) {
                     ForEach(LibraryListView.sortOptions(kind), id: \.self) { (option: LibrarySort) in
                         Text(option.titleKey).tag(option)
                     }
                 } label: {
-                    Text(verbatim: "Sort")
+                    EmptyView()
+                }
+                .pickerStyle(.inline)
+                Picker(selection: Binding<Bool>(
+                    get: { reversed != sort.descendingByDefault },
+                    set: { (descending: Bool) in reversed = descending != sort.descendingByDefault }
+                )) {
+                    Label("sort_ascending", systemImage: "arrow.up").tag(false)
+                    Label("sort_descending", systemImage: "arrow.down").tag(true)
+                } label: {
+                    EmptyView()
                 }
                 .pickerStyle(.inline)
             }
+            .disabled(libraryEmpty)
         } label: {
-            Image(systemName: "line.3.horizontal.decrease")
+            Image(systemName: "line.3.horizontal")
         }
-        .accessibilityLabel(Text(verbatim: "Sort and view"))
+        .accessibilityLabel(Text("library_sort_and_view"))
     }
 
+    /// Only where the whole list can be cleared.
     private var moreMenu: some View {
         Menu {
-            moreItems
-        } label: {
-            Image(systemName: "ellipsis")
-        }
-        .accessibilityLabel(Text(verbatim: "More"))
-    }
-
-    @ViewBuilder
-    private var moreItems: some View {
-        let shown: [Item] = visible
-        if isPlaylists {
-            Button {
-                showNewPlaylist = true
-            } label: {
-                Label("create_playlist", systemImage: "text.badge.plus")
-            }
-        }
-        if isSongKind {
-            Button {
-                ItemActions.play(shown, shuffled: false)
-            } label: {
-                Label("play", systemImage: "play")
-            }
-            .disabled(shown.isEmpty)
-            Button {
-                ItemActions.play(shown, shuffled: true)
-            } label: {
-                Label("shuffle", systemImage: "shuffle")
-            }
-            .disabled(shown.isEmpty)
-        }
-        Button {
-            startEditing()
-        } label: {
-            Label("edit", systemImage: "pencil")
-        }
-        .disabled(shown.isEmpty)
-        if clearQuestion != nil {
             Button(role: .destructive) {
                 confirmClear = true
             } label: {
                 Label(clearTitle, systemImage: "trash")
             }
-            .disabled(shown.isEmpty)
+            .disabled(libraryEmpty)
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        .accessibilityLabel(Text("more_options"))
+        // On the menu, so that on iPad the question points at it rather than at the middle of the list.
+        .confirmationDialog(
+            Text(clearQuestion ?? "clear"),
+            isPresented: $confirmClear,
+            titleVisibility: .visible
+        ) {
+            Button(role: .destructive) {
+                clearAll()
+            } label: {
+                Text(clearTitle)
+            }
+        }
+    }
+
+    /// The bulk actions for the checked items, under the list while editing.
+    private var selectionBar: some View {
+        let chosen: [Item] = selectedItems
+        return HStack(spacing: 0) {
+            Button {
+                ItemActions.playNext(chosen)
+                stopEditing()
+            } label: {
+                Label("play_next", systemImage: "text.line.first.and.arrowtriangle.forward")
+                    .frame(maxWidth: .infinity)
+            }
+            if kind != LibraryKind.artists {
+                Button {
+                    pickerItems = chosen
+                    stopEditing()
+                } label: {
+                    Label("add_to_playlist", systemImage: "text.badge.plus")
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            Button(role: .destructive) {
+                if kind == LibraryKind.artists {
+                    unfollowing = chosen
+                } else {
+                    withAnimation {
+                        remove(IndexSet(integersIn: 0..<chosen.count), from: chosen)
+                    }
+                    stopEditing()
+                }
+            } label: {
+                Label(removeTitle, systemImage: kind == LibraryKind.artists ? "person.crop.circle.badge.minus" : "trash")
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .labelStyle(.iconOnly)
+        .font(.title3)
+        .frame(height: Theme.Size.buttonHeight)
+        .glassEffect(.regular, in: .capsule)
+        .disabled(chosen.isEmpty)
+        .padding(.horizontal, margin)
+        .padding(.bottom, 10)
+    }
+
+    private var removeTitle: LocalizedStringKey {
+        switch kind {
+        case .downloaded: return "remove_download"
+        case .history: return "remove_from_history"
+        case .artists: return "unfollow"
+        case .playlists, .albums, .songs: return "remove_from_library"
+        }
+    }
+
+    /// The checked items in the order shown, each once (the history can list a song more than once).
+    private var selectedItems: [Item] {
+        var seen: Set<String> = []
+        return visible.filter { (item: Item) -> Bool in
+            selection.contains(item.id) && seen.insert(item.id).inserted
         }
     }
 
@@ -806,7 +982,12 @@ struct LibraryListView: View {
                     || (item.subtitle ?? "").localizedCaseInsensitiveContains(needle)
             }
         }
-        return sorted(result)
+        let ordered: [Item] = sorted(result)
+        guard reversed else { return ordered }
+        // Turned around, with the liked songs still first.
+        let flipped: [Item] = ordered.reversed()
+        return flipped.filter { (item: Item) -> Bool in item.id == likedSongsID }
+            + flipped.filter { (item: Item) -> Bool in item.id != likedSongsID }
     }
 
     private func sorted(_ list: [Item]) -> [Item] {
@@ -874,7 +1055,10 @@ struct LibraryListView: View {
     /// Follows the library for as long as the page is on screen.
     private func observe() async {
         for await fresh in LibraryKt.libraryItems(kind: kind) {
-            items = fresh
+            // Animated once shown, so that a row the library took out leaves in place instead of the list jumping.
+            withAnimation(loaded ? Animation.default : nil) {
+                items = fresh
+            }
             if isLikedSongs && app.sampleMode {
                 // The sample's songs are its liked songs: the fresh list already leaves out what was unliked.
                 removed = []
@@ -893,7 +1077,7 @@ struct LibraryListView: View {
             guard kind != LibraryKind.downloaded else { continue }
             let action: String = kind == LibraryKind.history
                 ? String(localized: "remove_from_history")
-                : String(localized: "remove_from_library")
+                : kind == LibraryKind.artists ? String(localized: "unfollow") : String(localized: "remove_from_library")
             NoticeCenter.shared.removed(item.title, action: action) {
                 withAnimation {
                     if removed.remove(item.id) == nil {
@@ -924,15 +1108,22 @@ struct LibraryListView: View {
             if !cleared {
                 removed.formUnion(items.map { (item: Item) -> String in item.id })
             }
-            editMode = EditMode.inactive
         }
+        stopEditing()
     }
 
     private func startEditing() {
-        // Rows can only be edited in the list; `content` shows it while editing.
+        selection = []
         withAnimation {
             editMode = EditMode.active
         }
+    }
+
+    private func stopEditing() {
+        withAnimation {
+            editMode = EditMode.inactive
+        }
+        selection = []
     }
 
     private func playlistCreated(_ created: Item) {
@@ -959,6 +1150,16 @@ private struct LibraryListTitleMode: ViewModifier {
 struct LibraryGrid: View {
     let items: [Item]
     let regular: Bool
+    /// While editing: tapping a card checks it instead of opening it.
+    var selection: Binding<Set<String>>? = nil
+
+    static func toggle(_ id: String, in selection: Binding<Set<String>>) {
+        if selection.wrappedValue.contains(id) {
+            selection.wrappedValue.remove(id)
+        } else {
+            selection.wrappedValue.insert(id)
+        }
+    }
 
     var body: some View {
         LazyVGrid(
@@ -969,13 +1170,54 @@ struct LibraryGrid: View {
             )],
             spacing: 20
         ) {
-            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                ItemLink(item: item, siblings: items) {
-                    SquareCard(item: item, size: nil)
+            // By id, so that a card never keeps another item's artwork when the list changes under it.
+            ForEach(items, id: \.id) { (item: Item) in
+                if let selection {
+                    selectableCard(item, selection: selection)
+                } else {
+                    ItemLink(item: item, siblings: items) {
+                        SquareCard(item: item, size: nil)
+                    }
                 }
             }
         }
         .padding(.horizontal, regular ? Theme.Spacing.padMargin : Theme.Spacing.listMargin)
+    }
+
+    /// The liked songs cannot be removed, so they cannot be checked.
+    private func selectableCard(_ item: Item, selection: Binding<Set<String>>) -> some View {
+        let selectable: Bool = item.id != likedSongsID
+        let selected: Bool = selection.wrappedValue.contains(item.id)
+        return Button {
+            LibraryGrid.toggle(item.id, in: selection)
+        } label: {
+            SquareCard(item: item, size: nil)
+                .overlay(alignment: .topTrailing) {
+                    if selectable {
+                        LibrarySelectionMark(selected: selected, onArtwork: item.kind != ItemKind.artist)
+                            .padding(8)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .disabled(!selectable)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// The check circle of an item while editing.
+struct LibrarySelectionMark: View {
+    let selected: Bool
+    /// Over artwork the empty circle is white, with a shadow to stand out.
+    var onArtwork: Bool = false
+
+    var body: some View {
+        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+            .font(.title2)
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(selected ? Color.white : (onArtwork ? Color.white : Color.secondary), Theme.accent)
+            .shadow(color: onArtwork ? Color.black.opacity(0.3) : Color.clear, radius: 2)
+            .accessibilityHidden(true)
     }
 }
 
@@ -1001,6 +1243,8 @@ struct LibraryRowButton: View {
                 ItemRow(item: item, artworkSize: artworkSize)
             }
             .buttonStyle(.plain)
+            // The lifted preview is the row itself, not the list cell, which reaches under the iPad sidebar.
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
             .itemContextMenu(item, removal: removal)
         }
     }

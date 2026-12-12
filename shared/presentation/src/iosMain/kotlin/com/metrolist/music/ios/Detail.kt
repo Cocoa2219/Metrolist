@@ -5,14 +5,18 @@ import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.pages.ArtistPage
 import com.metrolist.innertube.pages.PlaylistPage
+import com.metrolist.music.constants.SongSortDescendingKey
 import com.metrolist.music.constants.SongSortType
+import com.metrolist.music.constants.SongSortTypeKey
 import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.localizedString
 import com.metrolist.music.db.entities.Album
 import com.metrolist.music.db.entities.Artist
 import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.db.entities.Song
+import com.metrolist.music.extensions.toEnum
 import com.metrolist.music.playback.SampleMode
+import com.metrolist.music.utils.dataStore
 import com.metrolist.music.viewmodels.AlbumStateHolder
 import com.metrolist.music.viewmodels.ArtistItemsStateHolder
 import com.metrolist.music.viewmodels.ArtistStateHolder
@@ -364,8 +368,13 @@ private fun Playlist.onlineId(): String? = playlist.browseId.takeIf { !playlist.
 /** [id] is the liked or downloaded songs, a podcast, a library playlist's database id or a YouTube playlist id. */
 private suspend fun playlistSongs(id: String): List<Item> {
     val database = SharedDependencies.database
-    if (id == LIKED_SONGS_ID) return database.likedSongs(SongSortType.CREATE_DATE, true).first().map(Song::toItem)
-    if (id == DOWNLOADED_SONGS_ID) return database.downloadedSongs(SongSortType.CREATE_DATE, true).first().map(Song::toItem)
+    if (id == LIKED_SONGS_ID || id == DOWNLOADED_SONGS_ID) {
+        val prefs = PlatformContext.INSTANCE.dataStore.data.first()
+        val sort = prefs[SongSortTypeKey].toEnum(SongSortType.CREATE_DATE)
+        val desc = prefs[SongSortDescendingKey] ?: true
+        val songs = if (id == LIKED_SONGS_ID) database.likedSongs(sort, desc) else database.downloadedSongs(sort, desc)
+        return songs.first().map(Song::toItem)
+    }
     if (id.startsWith(PODCAST_ID_PREFIX)) return YouTube.podcast(id).getOrThrow().episodes.toItems()
     val stored = database.playlist(id).first()
     val onlineId = if (stored == null) id else stored.onlineId()

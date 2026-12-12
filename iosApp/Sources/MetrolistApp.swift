@@ -167,9 +167,9 @@ struct MainTabs: View {
             sidebarTab(AppTab.artists, shown: true)
             sidebarTab(AppTab.albums, shown: true)
             sidebarTab(AppTab.songs, shown: true)
+            sidebarTab(AppTab.liked, shown: true)
             sidebarTab(AppTab.downloaded, shown: true)
             sidebarTab(AppTab.history, shown: true)
-            sidebarTab(AppTab.liked, shown: false)
             sidebarTab(AppTab.podcasts, shown: false)
             sidebarTab(AppTab.stats, shown: false)
         }
@@ -310,7 +310,9 @@ struct TabRoot: View {
 
     @ViewBuilder
     private var screen: some View {
-        if let kind: LibraryKind = tab.libraryKind {
+        if tab == AppTab.downloaded {
+            PlaylistView(id: downloadedSongsID)
+        } else if let kind: LibraryKind = tab.libraryKind {
             LibraryListView(kind: kind, isRoot: true)
         } else {
             switch tab {

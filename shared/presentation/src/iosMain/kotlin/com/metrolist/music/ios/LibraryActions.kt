@@ -177,9 +177,9 @@ private suspend fun togglePlaylist(id: String) {
 
 /**
  * Takes [item] out of what [kind] lists; the list follows from the database. False when the row can
- * only be hidden: SampleMode, the history (its events have no delete by song), and among the
- * playlists the liked and downloaded songs and the user's own, which are deleted from their page,
- * after a question.
+ * only be hidden: SampleMode, the history (its events have no delete by song), an artist that is
+ * not followed, and among the playlists the liked and downloaded songs and the user's own, which
+ * are deleted from their page, after a question.
  */
 fun removeFromLibrary(kind: LibraryKind, item: Item): Boolean {
     if (sampleMode || kind == LibraryKind.HISTORY) return false
@@ -187,13 +187,15 @@ fun removeFromLibrary(kind: LibraryKind, item: Item): Boolean {
         removeDownload(item.id)
         return true
     }
-    if (kind == LibraryKind.PLAYLISTS) {
+    if (kind == LibraryKind.PLAYLISTS || kind == LibraryKind.ARTISTS) {
         // The caller needs the answer at once; it is one row by its key.
         val saved =
             try {
-                runBlocking(ioDispatcher) { savedPlaylist(item.id) }
+                runBlocking(ioDispatcher) {
+                    if (kind == LibraryKind.ARTISTS) database.artistEntity(item.id)?.bookmarkedAt != null else savedPlaylist(item.id)
+                }
             } catch (e: Throwable) {
-                Logger.w("Could not read the playlist ${item.id}", e, "LibraryActions")
+                Logger.w("Could not read the ${kind.name.lowercase()} row ${item.id}", e, "LibraryActions")
                 false
             }
         if (!saved) return false
@@ -382,4 +384,9 @@ fun syncLibrary(kind: LibraryKind) {
             LibraryKind.DOWNLOADED, LibraryKind.HISTORY -> Unit
         }
     }.onFailure { Logger.e(it, "LibraryActions") { "The library sync could not be started" } }
+}
+
+/** As Android's albums screen: the saved albums are asked for when the page opens, if sync with the account is on. */
+fun syncAlbumsOnOpen() {
+    if (!sampleMode) act { if (syncsWithAccount()) syncUtils.syncLikedAlbums() }
 }

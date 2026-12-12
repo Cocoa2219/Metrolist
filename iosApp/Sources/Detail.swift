@@ -106,15 +106,18 @@ struct DetailSkeleton: View {
     private func artwork(wide: Bool, playlist: Bool) -> some View {
         let size: CGFloat = DetailHeader.artworkSize(wide: wide)
         let radius: CGFloat = DetailHeader.artworkRadius(playlist: playlist)
-        let liked: Bool = headerID == MorphID.item(likedSongsID)
+        let tile: String? = headerID.flatMap { (header: MorphID) -> String? in
+            guard case .item(let id) = header else { return nil }
+            return builtInTileSymbol(id: id, thumbnail: nil)
+        }
         return Group {
-            if liked {
-                LikedSongsArtwork(radius: radius).frame(width: size, height: size)
+            if let tile {
+                LikedSongsArtwork(radius: radius, symbol: tile).frame(width: size, height: size)
             } else {
                 Artwork(url: nil, size: size, radius: radius, shadow: true)
             }
         }
-        .morphAnchor(headerID, role: MorphRole.header, style: DetailHeader.morphStyle(radius: radius, scheme: colorScheme, liked: liked))
+        .morphAnchor(headerID, role: MorphRole.header, style: DetailHeader.morphStyle(radius: radius, scheme: colorScheme, tile: tile))
     }
 }
 
@@ -390,7 +393,9 @@ struct DetailPage: View {
         .navigationTitle(Text(verbatim: showsTitle ? detail.title : ""))
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if detail.id != likedSongsID {
+                if isBuiltIn {
+                    sortMenu
+                } else {
                     libraryButton
                 }
                 DetailMoreMenu(
@@ -401,6 +406,19 @@ struct DetailPage: View {
                     onRename: renameAction,
                     onDelete: deleteAction
                 )
+                // On the menu, so that on iPad the question points at it rather than at the middle of the page.
+                .confirmationDialog(
+                    Text(verbatim: String(format: String(localized: "delete_playlist_confirm"), detail.title)),
+                    isPresented: $deleting,
+                    titleVisibility: .visible
+                ) {
+                    Button(role: .destructive) {
+                        LibraryActionsKt.deletePlaylist(playlistId: detail.id)
+                        dismiss()
+                    } label: {
+                        Text("delete")
+                    }
+                }
             }
         }
         .tint(Color.primary)
@@ -412,18 +430,6 @@ struct DetailPage: View {
             Button("cancel", role: .cancel) {}
             Button("save") {
                 LibraryActionsKt.renamePlaylist(playlistId: detail.id, name: newName)
-            }
-        }
-        .confirmationDialog(
-            Text(verbatim: String(format: String(localized: "delete_playlist_confirm"), detail.title)),
-            isPresented: $deleting,
-            titleVisibility: .visible
-        ) {
-            Button(role: .destructive) {
-                LibraryActionsKt.deletePlaylist(playlistId: detail.id)
-                dismiss()
-            } label: {
-                Text("delete")
             }
         }
         .task(id: detail.thumbnail) {
@@ -491,6 +497,35 @@ struct DetailPage: View {
         }
         .padding(.bottom, detail.shelves.isEmpty ? 40 : 0)
         .foregroundStyle(Color.primary, tint.secondary, tint.secondary.opacity(0.6))
+    }
+
+    /// The liked and downloaded songs: always in the library, ordered by the shared song sort.
+    private var isBuiltIn: Bool { detail.id == likedSongsID || detail.id == downloadedSongsID }
+
+    /// The songs come from the database already in this order, so playing a row follows what is shown.
+    private var sortMenu: some View {
+        let settings: AppSettings = AppSettings.shared
+        return Menu {
+            Picker(selection: settings.binding(TextSetting.songSortType)) {
+                Text("sort_by_create_date").tag("CREATE_DATE")
+                Text("sort_by_name").tag("NAME")
+                Text("sort_by_artist").tag("ARTIST")
+                Text("sort_by_play_time").tag("PLAY_TIME")
+            } label: {
+                EmptyView()
+            }
+            .pickerStyle(.inline)
+            Picker(selection: settings.binding(BoolSetting.songSortDescending)) {
+                Label("sort_ascending", systemImage: "arrow.up").tag(false)
+                Label("sort_descending", systemImage: "arrow.down").tag(true)
+            } label: {
+                EmptyView()
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Image(systemName: "arrow.up.arrow.down")
+        }
+        .accessibilityLabel(Text("sort"))
     }
 
     private var libraryButton: some View {
@@ -602,8 +637,8 @@ struct DetailHeader: View {
     static func artworkSize(wide: Bool) -> CGFloat { wide ? DetailMetrics.padArtwork : Theme.Size.detailArtwork }
     static func artworkRadius(playlist: Bool) -> CGFloat { playlist ? DetailMetrics.playlistRadius : DetailMetrics.albumRadius }
     static func artworkTop(wide: Bool, playlist: Bool) -> CGFloat { wide ? 16 : (playlist ? 12 : 18) }
-    static func morphStyle(radius: CGFloat, scheme: ColorScheme, liked: Bool) -> MorphStyle {
-        MorphStyle(radius: radius, shadow: liked ? MorphShadow() : MorphShadow(color: Theme.cardShadow(scheme), radius: 15, y: 8), likedSongs: liked)
+    static func morphStyle(radius: CGFloat, scheme: ColorScheme, tile: String?) -> MorphStyle {
+        MorphStyle(radius: radius, shadow: tile != nil ? MorphShadow() : MorphShadow(color: Theme.cardShadow(scheme), radius: 15, y: 8), tileSymbol: tile)
     }
 
     var body: some View {
@@ -671,7 +706,7 @@ struct DetailHeader: View {
             .morphAnchor(
                 headerID,
                 role: MorphRole.header,
-                style: DetailHeader.morphStyle(radius: radius, scheme: colorScheme, liked: detail.id == likedSongsID && detail.thumbnail == nil)
+                style: DetailHeader.morphStyle(radius: radius, scheme: colorScheme, tile: builtInTileSymbol(id: detail.id, thumbnail: detail.thumbnail))
             )
             .background {
                 RadialGradient(
@@ -909,7 +944,7 @@ struct DetailMoreMenu: View {
         return Menu {
             ItemMenu(item: detail.asItem(), app: app, player: player, showsDownload: false, isOnOwnPage: true)
             Section {
-                if !isArtist {
+                if !isArtist && detail.id != downloadedSongsID {
                     Button {
                         store.toggle(key: detail.id, items: detail.tracks)
                     } label: {
@@ -1202,6 +1237,9 @@ struct ArtistDetailPage: View {
             }
             if !detail.tracks.isEmpty {
                 DetailTopSongs(tracks: detail.tracks, more: detail.tracksMoreEndpoint, tint: tint)
+                    .padding(.top, Theme.Spacing.section)
+            } else if detail.id == downloadedSongsID {
+                ContentUnavailableView(LibraryListView.emptyText(LibraryKind.downloaded), systemImage: LibraryListView.symbol(LibraryKind.downloaded))
                     .padding(.top, Theme.Spacing.section)
             }
             ShelfList(shelves: detail.shelves)
