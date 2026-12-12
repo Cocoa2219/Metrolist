@@ -22,6 +22,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
+	<key>MetrolistCommit</key>
+	<string>$(METROLIST_COMMIT)</string>
 	<key>LastFMApiKey</key>
 	<string>$(LASTFM_API_KEY)</string>
 	<key>LastFMSecret</key>

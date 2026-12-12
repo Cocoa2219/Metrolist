@@ -1400,6 +1400,9 @@ private struct AboutSettingsPage: View {
     }
 
     private static var version: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0"
+        let info: [String: Any] = Bundle.main.infoDictionary ?? [:]
+        let version: String = (info["CFBundleShortVersionString"] as? String) ?? "1.0"
+        guard let commit: String = info["MetrolistCommit"] as? String, !commit.isEmpty else { return version }
+        return "\(version) (\(commit))"
     }
 }
