@@ -872,6 +872,7 @@ struct SearchRowList: View {
                         SearchResultRow(item: item)
                     }
                     .buttonStyle(.plain)
+                    .songSwipe(item)
                     .itemContextMenu(item)
                 }
                 Divider()

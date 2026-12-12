@@ -379,6 +379,17 @@ struct DetailPage: View {
         }
     }
 
+    /// Only a playlist of the user's own can lose a song.
+    private func removal(of track: Item) -> (() -> Void)? {
+        guard detail.isEditable, !app.sampleMode else { return nil }
+        let playlistId: String = detail.id
+        return {
+            Task {
+                try? await DetailKt.removeSongFromPlaylist(playlistId: playlistId, songId: track.id)
+            }
+        }
+    }
+
     /// The scroll distance after which the big title is under the bar.
     private var titleThreshold: CGFloat { isWide ? 120 : 330 }
 
@@ -430,7 +441,8 @@ struct DetailPage: View {
                     tint: tint,
                     leadingInset: inset,
                     fullSeparator: index == tracks.count - 1,
-                    showsDuration: isWide
+                    showsDuration: isWide,
+                    onRemove: removal(of: track)
                 ) {
                     ItemActions.play(tracks, at: index)
                 }
@@ -851,6 +863,8 @@ struct DetailTrackRow: View {
     /// Artist page: 13 pt subtitle and a tinted ellipsis.
     var artistStyle: Bool = false
     var showsDuration: Bool = false
+    /// Set where a swipe can take the row out of its playlist.
+    var onRemove: (() -> Void)? = nil
     let action: @MainActor () -> Void
 
     @Environment(AppModel.self) private var app: AppModel
@@ -874,6 +888,7 @@ struct DetailTrackRow: View {
                 .padding(.leading, separatorLeading)
                 .padding(.trailing, blockMargin)
         }
+        .songSwipe(item, onRemove: onRemove)
         .itemContextMenu(item)
     }
 

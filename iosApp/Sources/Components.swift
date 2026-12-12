@@ -543,6 +543,89 @@ struct TrackRow: View {
     private var isCurrent: Bool { player.currentID == item.id }
 }
 
+/// Android's SwipeToSongBox for rows outside a List: dragged to the right the song plays next, to the
+/// left it joins the queue. With only "swipe to remove" on, either way takes the row out where
+/// `onRemove` is given.
+struct SongSwipe: ViewModifier {
+    let item: Item
+    var onRemove: (() -> Void)? = nil
+
+    @GestureState(resetTransaction: Transaction(animation: .easeOut(duration: 0.3))) private var offset: CGFloat = 0
+
+    private static let threshold: CGFloat = 96
+
+    private var adds: Bool {
+        item.kind == ItemKind.song && AppSettings.shared.isOn(BoolSetting.swipeSongToAdd)
+    }
+
+    private var removes: Bool {
+        !adds && onRemove != nil && AppSettings.shared.isOn(BoolSetting.swipeSongToRemove)
+    }
+
+    private var isArmed: Bool { abs(offset) >= SongSwipe.threshold }
+
+    func body(content: Content) -> some View {
+        if adds || removes {
+            content
+                // The row's button would otherwise also act when the swipe is let go over it.
+                .disabled(offset != 0)
+                .offset(x: offset)
+                .background {
+                    hint
+                }
+                .contentShape(.rect)
+                .simultaneousGesture(drag)
+                .sensoryFeedback(.impact(weight: .light), trigger: isArmed) { (_: Bool, armed: Bool) -> Bool in
+                    armed
+                }
+        } else {
+            content
+        }
+    }
+
+    private var hint: some View {
+        let right: Bool = offset > 0
+        let add: String = right ? "text.line.first.and.arrowtriangle.forward" : "text.line.last.and.arrowtriangle.forward"
+        return Image(systemName: removes ? "minus.circle" : add)
+            .font(Font.title3)
+            .foregroundStyle(isArmed ? Theme.accent : Color.secondary)
+            .frame(maxWidth: .infinity, alignment: right ? Alignment.leading : Alignment.trailing)
+            .padding(.horizontal, 24)
+            .opacity(offset == 0 ? 0 : 1)
+            .accessibilityHidden(true)
+    }
+
+    private var drag: some Gesture {
+        DragGesture(minimumDistance: 20)
+            .updating($offset) { (value: DragGesture.Value, state: inout CGFloat, _: inout Transaction) in
+                state = SongSwipe.offset(for: value.translation)
+            }
+            .onEnded { (value: DragGesture.Value) in
+                let moved: CGFloat = SongSwipe.offset(for: value.translation)
+                guard abs(moved) >= SongSwipe.threshold else { return }
+                if removes {
+                    onRemove?()
+                } else if moved > 0 {
+                    ItemActions.playNext(item)
+                } else {
+                    ItemActions.addToQueue(item)
+                }
+            }
+    }
+
+    /// A mostly vertical movement is the list scrolling.
+    private static func offset(for translation: CGSize) -> CGFloat {
+        guard abs(translation.width) > abs(translation.height) * 2 else { return 0 }
+        return max(-threshold, min(threshold, translation.width))
+    }
+}
+
+extension View {
+    func songSwipe(_ item: Item, onRemove: (() -> Void)? = nil) -> some View {
+        modifier(SongSwipe(item: item, onRemove: onRemove))
+    }
+}
+
 /// A library category row: icon, label, chevron. Pass an already localized title.
 struct CategoryRow: View {
     let title: String
@@ -844,6 +927,7 @@ struct ItemListView: View {
                         ItemLink(item: item, siblings: items) {
                             ItemRow(item: item)
                         }
+                        .songSwipe(item)
                         Divider().padding(.leading, Theme.Size.rowArtwork + Theme.Spacing.rowTextGap)
                     }
                     if let onEnd {
