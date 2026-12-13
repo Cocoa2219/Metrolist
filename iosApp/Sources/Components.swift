@@ -194,6 +194,8 @@ struct ArtworkPalette: Equatable {
     let hue: Double
     let saturation: Double
     let brightness: Double
+    /// The artwork's mean luminance, 0...1.
+    let luminance: Double
     private let bottom: PaletteSample
 
     var dominant: Color {
@@ -300,6 +302,7 @@ struct ArtworkPalette: Equatable {
             hue: dominant.hue,
             saturation: dominant.saturation,
             brightness: dominant.brightness,
+            luminance: samples.map { (sample: PaletteSample) -> Double in 0.299 * sample.red + 0.587 * sample.green + 0.114 * sample.blue }.reduce(0, +) / Double(samples.count),
             bottom: bottom
         )
     }
@@ -344,7 +347,7 @@ struct ExplicitBadge: View {
         Image(systemName: "e.square.fill")
             .font(.system(size: Theme.Size.explicitBadge))
             .foregroundStyle(.secondary)
-            .accessibilityLabel(Text(verbatim: "Explicit"))
+            .accessibilityLabel(Text("song_explicit"))
     }
 }
 
@@ -566,6 +569,7 @@ struct DownloadMark: View {
     let item: Item
 
     @Environment(\.hidesCompletedDownloadMark) private var hidesCompleted: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion: Bool
 
     private enum Mark {
         case downloaded
@@ -606,7 +610,7 @@ struct DownloadMark: View {
         switch mark {
         case .downloaded: Image(systemName: "arrow.down.circle.fill")
         // A ring: the repository reports no byte progress.
-        case .downloading: Image(systemName: "circle.dotted").symbolEffect(.rotate)
+        case .downloading: Image(systemName: "circle.dotted").symbolEffect(.rotate, isActive: !reduceMotion)
         case .queued: Image(systemName: "arrow.down.circle.dotted")
         case .failed: Image(systemName: "exclamationmark.circle")
         }
@@ -619,6 +623,20 @@ struct DownloadMark: View {
         case .queued: return "download_mark_queued"
         case .failed: return "download_mark_failed"
         }
+    }
+}
+
+/// VoiceOver's value on a song row's title: playing and liked. The download state is `DownloadMark`'s label.
+enum SongRowState {
+    @MainActor static func value(_ item: Item, isCurrent: Bool, player: PlayerModel) -> Text {
+        var states: [String] = []
+        if isCurrent {
+            states.append(String(localized: "now_playing"))
+        }
+        if item.kind == ItemKind.song && player.isFavourite(item.id) {
+            states.append(String(localized: "liked"))
+        }
+        return Text(verbatim: states.joined(separator: ", "))
     }
 }
 
@@ -640,6 +658,7 @@ struct ItemRow: View {
                         .font(Theme.Fonts.rowTitle)
                         .foregroundStyle(isCurrent ? Theme.accent : Color.primary)
                         .lineLimit(1)
+                        .accessibilityValue(SongRowState.value(item, isCurrent: isCurrent, player: player))
                     if item.isExplicit {
                         ExplicitBadge()
                     }
@@ -690,6 +709,7 @@ struct TrackRow: View {
     var showsArtist: Bool = false
 
     @Environment(PlayerModel.self) private var player: PlayerModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion: Bool
 
     var body: some View {
         HStack(spacing: 14) {
@@ -700,6 +720,7 @@ struct TrackRow: View {
                         .font(Theme.Fonts.rowTitle)
                         .foregroundStyle(isCurrent ? Theme.accent : Color.primary)
                         .lineLimit(1)
+                        .accessibilityValue(SongRowState.value(item, isCurrent: isCurrent, player: player))
                     if item.isExplicit {
                         ExplicitBadge()
                     }
@@ -725,7 +746,8 @@ struct TrackRow: View {
             Image(systemName: "waveform")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Theme.accent)
-                .symbolEffect(.variableColor.iterative, isActive: player.isPlaying)
+                .symbolEffect(.variableColor.iterative, isActive: player.isPlaying && !reduceMotion)
+                .accessibilityHidden(true)
         } else {
             Text(verbatim: String(number))
                 .font(Theme.Fonts.rowTitle)
@@ -742,6 +764,8 @@ struct TrackRow: View {
 struct SongSwipe: ViewModifier {
     let item: Item
     var onRemove: (() -> Void)? = nil
+    /// Off where the row's own button carries the actions, so that a sibling button does not repeat them.
+    var exposesAccessibilityActions: Bool = true
 
     @GestureState(resetTransaction: Transaction(animation: .easeOut(duration: 0.3))) private var offset: CGFloat = 0
 
@@ -765,6 +789,7 @@ struct SongSwipe: ViewModifier {
                 .sensoryFeedback(.impact(weight: .light), trigger: isArmed) { (_: Bool, armed: Bool) -> Bool in
                     armed
                 }
+                .songAccessibilityActions(item, onRemove: onRemove, isEnabled: exposesAccessibilityActions)
         } else {
             content
         }
@@ -807,9 +832,38 @@ struct SongSwipe: ViewModifier {
     }
 }
 
+/// The swipe's two actions for VoiceOver.
+struct SongAccessibilityActions: ViewModifier {
+    let item: Item
+    var onRemove: (() -> Void)? = nil
+    var isEnabled: Bool = true
+
+    func body(content: Content) -> some View {
+        if isEnabled && item.kind == ItemKind.song {
+            content
+                .accessibilityAction(named: Text("play_next")) {
+                    ItemActions.playNext(item)
+                }
+                .accessibilityAction(named: onRemove != nil ? Text("remove_from_playlist") : Text("add_to_queue")) {
+                    if let onRemove {
+                        onRemove()
+                    } else {
+                        ItemActions.addToQueue(item)
+                    }
+                }
+        } else {
+            content
+        }
+    }
+}
+
 extension View {
-    func songSwipe(_ item: Item, onRemove: (() -> Void)? = nil) -> some View {
-        modifier(SongSwipe(item: item, onRemove: onRemove))
+    func songSwipe(_ item: Item, onRemove: (() -> Void)? = nil, exposesAccessibilityActions: Bool = true) -> some View {
+        modifier(SongSwipe(item: item, onRemove: onRemove, exposesAccessibilityActions: exposesAccessibilityActions))
+    }
+
+    func songAccessibilityActions(_ item: Item, onRemove: (() -> Void)? = nil, isEnabled: Bool = true) -> some View {
+        modifier(SongAccessibilityActions(item: item, onRemove: onRemove, isEnabled: isEnabled))
     }
 }
 

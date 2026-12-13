@@ -11,16 +11,23 @@ import com.metrolist.music.constants.VisitorDataKey
 import com.metrolist.music.core.PlatformContext
 import kotlinx.coroutines.flow.first
 
-/** Applies the stored account to the API client; returns the account name when signed in. */
-suspend fun restoreSession(context: PlatformContext): String? {
+/**
+ * Applies the stored account to the API client; returns the account name when signed in. Without
+ * [fetchVisitorData] missing visitor data is left to the observeSettings collector, which fetches it
+ * in the background, so that the call never waits for the network.
+ */
+suspend fun restoreSession(context: PlatformContext, fetchVisitorData: Boolean = true): String? {
     val settings = context.dataStore.data.first()
     YouTube.cookie = settings[InnerTubeCookieKey]
     YouTube.dataSyncId = settings[DataSyncIdKey]
     YouTube.authUser = settings[InnerTubeAuthUserKey] ?: "0"
-    YouTube.visitorData = settings[VisitorDataKey]?.takeIf { it != "null" }
-        ?: YouTube.visitorData().getOrNull()?.also { fresh ->
-            context.safeDataStoreEdit { it[VisitorDataKey] = fresh }
-        }
+    val stored = settings[VisitorDataKey]?.takeIf { it != "null" }
+    if (stored != null || fetchVisitorData) {
+        YouTube.visitorData = stored
+            ?: YouTube.visitorData().getOrNull()?.also { fresh ->
+                context.safeDataStoreEdit { it[VisitorDataKey] = fresh }
+            }
+    }
     return settings[AccountNameKey]?.takeIf { settings[InnerTubeCookieKey] != null }
 }
 

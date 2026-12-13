@@ -1216,6 +1216,8 @@ private struct AccompanistItemView: View, Equatable {
     let onTap: () -> Void
 
     @Environment(\.displayScale) private var displayScale: CGFloat
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency: Bool
+    @Environment(\.colorSchemeContrast) private var contrast: ColorSchemeContrast
 
     private static let maxBlur: CGFloat = 12
     private static let reveal: Animation = Animation.interpolatingSpring(mass: 1, stiffness: 180, damping: 26.83)
@@ -1254,7 +1256,7 @@ private struct AccompanistItemView: View, Equatable {
                 content.scaleEffect(focused ? 1 : 0.98, anchor: item.rightAligned ? UnitPoint.bottomTrailing : UnitPoint.bottomLeading)
             }
             .animation(Animation.timingCurve(0.4, 0, 0.2, 1, duration: manual ? 0.1 : 0.3)) { content in
-                content.blur(radius: manual || !near ? 0 : blurRadius)
+                content.blur(radius: manual || !near || reduceTransparency || contrast == ColorSchemeContrast.increased ? 0 : blurRadius)
             }
         }
     }

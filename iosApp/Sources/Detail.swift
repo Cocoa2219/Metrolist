@@ -31,7 +31,12 @@ struct ArtistView: View {
 
     var body: some View {
         DetailLoader(kind: ItemKind.artist, make: { ArtistModel(browseId: id) }) { (detail: Detail, state: DetailState, model: DetailModel) in
-            ArtistDetailPage(detail: detail, state: state, toggleLibrary: { model.toggleLibrary() })
+            ArtistDetailPage(
+                detail: detail,
+                state: state,
+                toggleLibrary: { model.toggleLibrary() },
+                playShuffle: { (model as? ArtistModel)?.playShuffle() ?? false }
+            )
         }
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -125,17 +130,27 @@ private struct DetailObserver<Content: View>: View {
     let content: (Detail, DetailState, DetailModel) -> Content
 
     @State private var state: DetailState?
+    /// A page that had content and has none left, no longer loading, was deleted elsewhere (a library playlist).
+    @State private var hadDetail: Bool = false
+    /// The kind of that page: only a playlist is said to be unavailable.
+    @State private var lastKind: ItemKind?
 
     var body: some View {
         let current: DetailState = state ?? box.model.state.value
         Group {
             if let detail: Detail = current.detail {
                 content(detail, current, box.model)
+            } else if hadDetail && !current.isLoading && lastKind == ItemKind.playlist {
+                ContentUnavailableView("playlist_unavailable", systemImage: "music.note.list")
             }
         }
         .task {
             for await next in box.model.state {
                 state = next
+                if let detail: Detail = next.detail {
+                    hadDetail = true
+                    lastKind = detail.kind
+                }
             }
         }
     }
@@ -239,19 +254,23 @@ struct DetailTint {
 
 enum DetailText {
     static func songCount(_ count: Int) -> String {
-        count == 1 ? "1 song" : "\(count) songs"
+        counted("n_song", count)
     }
 
     static func duration(seconds: Int) -> String {
         let minutes: Int = seconds / 60
         let hours: Int = minutes / 60
         let rest: Int = minutes % 60
-        let minuteText: String = rest == 1 ? "1 minute" : "\(rest) minutes"
+        let minuteText: String = counted("minute", rest)
         if hours == 0 {
             return minuteText
         }
-        let hourText: String = hours == 1 ? "1 hour" : "\(hours) hours"
+        let hourText: String = counted("n_hour", hours)
         return rest == 0 ? hourText : hourText + " " + minuteText
+    }
+
+    static func counted(_ key: String, _ count: Int) -> String {
+        String.localizedStringWithFormat(NSLocalizedString(key, comment: ""), count)
     }
 
     /// "12 songs, 43 minutes"
@@ -485,7 +504,8 @@ struct DetailPage: View {
     private var pageButtons: some View {
         if detail.id == likedSongsID || detail.id == downloadedSongsID {
             sortMenu
-        } else if !isBuiltIn {
+        } else if !isBuiltIn && !detail.isEditable {
+            // The user's own playlists are deleted, never unsaved.
             libraryButton
         }
         if canEditSongs {
@@ -667,7 +687,7 @@ struct DetailPage: View {
         }
         selection = []
         let title: String = items.count == 1 ? items[0].title : DetailText.songCount(items.count)
-        NoticeCenter.shared.removed(title, action: String(localized: "remove_from_playlist")) {
+        NoticeCenter.shared.removed(title, quoted: items.count == 1, action: String(localized: "remove_from_playlist")) {
             LibraryActionsKt.restorePlaylistSongs(playlistId: playlistId, items: items, positions: positions)
         } remove: {
             LibraryActionsKt.removePlaylistSongs(playlistId: playlistId, positions: positions, songIds: songIds)
@@ -802,8 +822,8 @@ struct DetailPage: View {
         if !numbered {
             return track.subtitle
         }
-        guard let artist: String = track.artist, artist != detail.artist else { return nil }
-        return artist
+        guard let artists: String = track.subtitle, artists != detail.artist else { return nil }
+        return artists
     }
 
     private var footer: some View {
@@ -1136,7 +1156,8 @@ struct DetailDescription: View {
     }
 
     private var more: some View {
-        Text(verbatim: "MORE")
+        Text("description_more")
+            .textCase(.uppercase)
             .font(Font.footnote.weight(.bold))
             .foregroundStyle(Color.primary)
             .padding(.leading, 32)
@@ -1275,6 +1296,7 @@ struct DetailTrackRow: View {
 
     @Environment(AppModel.self) private var app: AppModel
     @Environment(PlayerModel.self) private var player: PlayerModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1285,6 +1307,8 @@ struct DetailTrackRow: View {
                     label
                 }
                 .buttonStyle(.plain)
+                .accessibilityValue(SongRowState.value(item, isCurrent: isCurrent, player: player))
+                .songAccessibilityActions(item, onRemove: onRemove)
                 menu
             }
             .padding(.leading, leadingInset)
@@ -1295,7 +1319,7 @@ struct DetailTrackRow: View {
                 .padding(.trailing, blockMargin)
         }
         .offlineDimmed(item)
-        .songSwipe(item, onRemove: onRemove)
+        .songSwipe(item, onRemove: onRemove, exposesAccessibilityActions: false)
         // Only album pages number their rows.
         .itemContextMenu(item, removal: removal, onAlbumPage: isNumbered)
     }
@@ -1386,7 +1410,8 @@ struct DetailTrackRow: View {
     private var playingGlyph: some View {
         Image(systemName: "waveform")
             .font(Font.footnote.weight(.semibold))
-            .symbolEffect(.variableColor.iterative, isActive: player.isPlaying)
+            .symbolEffect(.variableColor.iterative, isActive: player.isPlaying && !reduceMotion)
+            .accessibilityHidden(true)
     }
 
     private var playingOverlay: some View {
@@ -1445,6 +1470,8 @@ struct ArtistDetailPage: View {
     let state: DetailState
     /// Subscribes to the artist or unsubscribes.
     let toggleLibrary: () -> Void
+    /// Plays YouTube Music's shuffle of the whole artist; false when there is none (offline, library only).
+    let playShuffle: () -> Bool
 
     @State private var palette: ArtworkPalette?
     @State private var showsTitle: Bool = false
@@ -1489,9 +1516,10 @@ struct ArtistDetailPage: View {
 
     private var isWide: Bool { sizeClass == .regular }
 
-    /// The newest album, when the page lists albums.
+    /// The newest album, when the page lists albums; not one of the library's, which are in no particular order.
     private var latestRelease: Item? {
-        for shelf in detail.shelves {
+        let fromLibrary: String = String(localized: "from_your_library")
+        for shelf in detail.shelves where !shelf.title.hasPrefix(fromLibrary) {
             if let first: Item = shelf.items.first, first.kind == ItemKind.album {
                 return first
             }
@@ -1520,7 +1548,12 @@ struct ArtistDetailPage: View {
                 .padding(.top, Theme.Spacing.section)
             }
             if !detail.tracks.isEmpty {
-                DetailTopSongs(tracks: detail.tracks, more: detail.tracksMoreEndpoint, tint: tint)
+                DetailTopSongs(
+                    title: detail.tracksFromLibrary ? String(localized: "from_your_library") : String(localized: "artist_top_songs"),
+                    tracks: detail.tracks,
+                    more: detail.tracksMoreEndpoint,
+                    tint: tint
+                )
                     .padding(.top, Theme.Spacing.section)
             } else if detail.id == downloadedSongsID {
                 ContentUnavailableView(LibraryListView.emptyText(LibraryKind.downloaded), systemImage: LibraryListView.symbol(LibraryKind.downloaded))
@@ -1610,7 +1643,7 @@ struct ArtistDetailPage: View {
     private func buttons(_ tint: DetailTint) -> some View {
         HStack(spacing: DetailMetrics.heroButtonGap) {
             DetailRoundButton(systemImage: "shuffle", label: "shuffle", tint: tint) {
-                ItemActions.play(detail.tracks, shuffled: true)
+                shuffle()
             }
             playButton(tint)
             followButton(tint)
@@ -1620,9 +1653,17 @@ struct ArtistDetailPage: View {
     @ViewBuilder
     private func sideButtons(_ tint: DetailTint) -> some View {
         DetailRoundButton(systemImage: "shuffle", label: "shuffle", tint: tint) {
-            ItemActions.play(detail.tracks, shuffled: true)
+            shuffle()
         }
         followButton(tint)
+    }
+
+    /// The artist's whole catalogue, as on Android; the songs shown here when there is no online page. A guest
+    /// goes the shown songs' way, which tells that only the host can change what plays.
+    private func shuffle() {
+        if ListenTogetherModel.shared.isGuest || !playShuffle() {
+            ItemActions.play(detail.tracks, shuffled: true)
+        }
     }
 
     /// A person with a plus or a tick, so that it does not read as the song star; unfollowing asks first.
@@ -1766,6 +1807,7 @@ struct DetailLatestReleaseCard: View {
 
 /// The artist's top songs in columns of four that page sideways; the header opens the full list.
 struct DetailTopSongs: View {
+    let title: String
     let tracks: [Item]
     /// Where the full list is, when the page shows only the first songs.
     let more: String?
@@ -1773,7 +1815,7 @@ struct DetailTopSongs: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.headerToContent) {
-            SectionHeader(title: "Top Songs", route: more.map { (more: String) -> Route in Route.items(title: "Top Songs", items: tracks, more: more) })
+            SectionHeader(title: title, route: more.map { (more: String) -> Route in Route.items(title: title, items: tracks, more: more) })
             Carousel(spacing: Theme.Spacing.cardGap) {
                 ForEach(Array(columns.enumerated()), id: \.offset) { _, column in
                     DetailTopSongsColumn(tracks: tracks, column: column.items, firstIndex: column.start, tint: tint)

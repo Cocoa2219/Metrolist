@@ -100,10 +100,11 @@ object IosPlayerController : PlayerController {
     override val events: Flow<PlayerEvent> get() = player.events
 
     override val currentMediaId: String? get() = mediaMetadata.value?.id
-    override val positionMs: Long get() = (current.positionSeconds * 1000).toLong()
+    override val positionMs: Long get() = (player.livePositionSeconds * 1000).toLong()
     override val durationMs: Long? get() = current.durationSeconds.takeIf { it > 0 }?.let { (it * 1000).toLong() }
     override var playWhenReady: Boolean
-        get() = current.playWhenReady
+        // A load paused meanwhile opens paused: it must read as paused, so that a resume reaches the player.
+        get() = current.isPlaying || (current.isLoading && player.playsWhenLoaded)
         set(value) = if (value) player.resume() else player.pause()
     override val speed: Float get() = player.speed
     override val pitch: Float get() = 1f
@@ -119,6 +120,11 @@ object IosPlayerController : PlayerController {
 
     override fun playQueue(queue: Queue) {
         if (!blocked) player.playQueue(queue)
+    }
+
+    /** [playQueue] with the shuffle chosen for the new queue; null keeps it only when the setting asks for it. */
+    fun playQueue(queue: Queue, shuffle: Boolean?) {
+        if (!blocked) player.playQueue(queue, shuffle)
     }
 
     override fun playNext(items: List<MediaMetadata>) {
@@ -194,6 +200,7 @@ object IosPlayerController : PlayerController {
 
     override fun setQueue(items: List<MediaMetadata>, startIndex: Int, positionMs: Long) {
         if (items.isEmpty()) return player.stop()
+        val shuffled = current.shuffle
         // Shuffle only reorders what follows the start track, so the unshuffled start index is also the playback index.
         player.start(
             items.map { it.toPlayerTrack() },
@@ -202,7 +209,9 @@ object IosPlayerController : PlayerController {
             title = queueTitle.value,
             startSeconds = positionMs / 1000.0,
             playNow = playWhenReady,
+            shuffle = false,
         )
+        if (shuffled) player.edit { it.withShuffle(true) }
     }
 
     override fun insertItems(index: Int, items: List<MediaMetadata>) {

@@ -105,6 +105,8 @@ data class Detail(
     val browseId: String? = null,
     /** A playlist of the user's own: the place of each of [tracks] in the playlist's own order, which a sort or hidden videos can make differ from the row. */
     val trackPositions: List<Int> = emptyList(),
+    /** Artists only: with no online page [tracks] are the library's songs of the artist, not its top songs. */
+    val tracksFromLibrary: Boolean = false,
 ) {
     val trackCount: Int get() = tracks.size
     val durationSeconds: Int get() = tracks.sumOf { it.durationSeconds }

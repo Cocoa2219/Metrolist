@@ -12,13 +12,23 @@ private struct Removal {
     static let lifetime: TimeInterval = 600
 
     let title: String
+    /// False for a count ("3 albums"), which is not a name to quote.
+    let quoted: Bool
     let action: String
     let restore: @MainActor () -> Void
     let remove: @MainActor () -> Void
     let at: Date
 
     func renewed() -> Removal {
-        Removal(title: title, action: action, restore: restore, remove: remove, at: Date.now)
+        Removal(title: title, quoted: quoted, action: action, restore: restore, remove: remove, at: Date.now)
+    }
+
+    var removedText: String {
+        String(format: String(localized: quoted ? "removed_notice" : "removed_count_notice"), title)
+    }
+
+    var restoredText: String {
+        String(format: String(localized: quoted ? "restored_notice" : "restored_count_notice"), title)
     }
 }
 
@@ -38,13 +48,14 @@ final class NoticeCenter {
     /// each for 10 minutes. `restore` and `remove` do nothing when their target is gone.
     func removed(
         _ title: String,
+        quoted: Bool = true,
         action: String,
         restore: @escaping @MainActor () -> Void,
         remove: @escaping @MainActor () -> Void
     ) {
-        let removal: Removal = Removal(title: title, action: action, restore: restore, remove: remove, at: Date.now)
+        let removal: Removal = Removal(title: title, quoted: quoted, action: action, restore: restore, remove: remove, at: Date.now)
         registerUndo(removal)
-        show(String(format: String(localized: "removed_notice"), title), symbol: "trash") { [weak self] in
+        show(removal.removedText, symbol: "trash") { [weak self] in
             guard let self else { return }
             if let manager: UndoManager = undoManager, manager.canUndo {
                 manager.undo()
@@ -64,13 +75,13 @@ final class NoticeCenter {
     private func undo(_ removal: Removal) {
         guard Date.now.timeIntervalSince(removal.at) < Removal.lifetime else { return }
         removal.restore()
-        show(String(format: String(localized: "restored_notice"), removal.title), symbol: "arrow.uturn.backward")
+        show(removal.restoredText, symbol: "arrow.uturn.backward")
         // Registered while undoing, so it is the redo.
         undoManager?.registerUndo(withTarget: self) { (center: NoticeCenter) in
             MainActor.assumeIsolated {
                 removal.remove()
                 center.registerUndo(removal.renewed())
-                center.show(String(format: String(localized: "removed_notice"), removal.title), symbol: "trash")
+                center.show(removal.removedText, symbol: "trash")
             }
         }
         undoManager?.setActionName(removal.action)

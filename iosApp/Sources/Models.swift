@@ -75,6 +75,10 @@ enum AppTab: Hashable {
 
     /// The page that stands for this tab when it is pushed on the Library tab instead.
     var route: Route? {
+        // The tab shows the playlist page, not the library list of that kind.
+        if self == AppTab.downloaded {
+            return Route.playlist(downloadedSongsID)
+        }
         if let kind: LibraryKind = libraryKind {
             return Route.library(kind)
         }
@@ -413,7 +417,15 @@ final class AppModel {
 
     /// Changes whenever loaded content is stale (other account, other data source); use it as a view id.
     var reloadKey: String {
-        (sampleMode ? "sample:" : "live:") + (account ?? "")
+        (sampleMode ? "sample:" : "live:") + (account ?? "") + ":" + String(sessionGeneration)
+    }
+
+    /// Bumped by every sign-in: signing in again as the same account still brings a new session.
+    private(set) var sessionGeneration: Int = 0
+
+    func signedIn(_ name: String) {
+        account = name
+        sessionGeneration += 1
     }
 
     func signIn(switchingChannel: Bool = false) {
@@ -459,12 +471,11 @@ final class AppModel {
         }
         let tab: AppTab = selectedTab
         guard !pad, !tab.isFixed else { return }
-        var path: [Route] = paths[tab] ?? []
+        // A page without a route of its own (Charts, Stats) cannot be carried over: Library keeps its own stack.
         if let route: Route = tab.route {
-            path.insert(route, at: 0)
+            paths[AppTab.library] = [route] + (paths[tab] ?? [])
         }
         paths[tab] = nil
-        paths[AppTab.library] = path
         selectedTab = AppTab.library
     }
 
@@ -859,10 +870,8 @@ enum ItemActions {
     /// Play and Shuffle buttons: all songs from the start, or shuffled from a random one.
     static func play(_ items: [Item], shuffled: Bool) {
         guard !items.isEmpty, !refusedForGuest() else { return }
-        if IosPlayer.shared.state.value.shuffle != shuffled {
-            IosPlayer.shared.toggleShuffle()
-        }
-        play(items, at: shuffled ? Int.random(in: 0..<items.count) : 0)
+        let index: Int = shuffled ? Int.random(in: 0..<items.count) : 0
+        PlaybackKt.playItems(items: items, startIndex: Int32(index), shuffled: shuffled)
     }
 
     /// Plays whatever the item stands for: the song, or the songs of an album, playlist or artist.
@@ -870,6 +879,10 @@ enum ItemActions {
         guard !refusedForGuest() else { return }
         Task {
             let songs: [Item] = (try? await DetailKt.tracksOf(item: item)) ?? []
+            guard !songs.isEmpty else {
+                NoticeCenter.shared.show(String(format: String(localized: "playback_failed_notice"), item.title), symbol: "exclamationmark.triangle")
+                return
+            }
             play(songs, shuffled: shuffled)
         }
     }

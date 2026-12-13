@@ -7,6 +7,7 @@ struct LyricsView: View {
     var margin: CGFloat = Theme.Spacing.nowPlayingMargin
 
     @Environment(PlayerModel.self) private var player: PlayerModel
+    @Environment(\.systemColorScheme) private var systemColorScheme: ColorScheme
     @State private var lines: [LyricLine] = []
     @State private var synced: Bool = true
     @State private var status: LyricsStatus = LyricsStatus.loading
@@ -57,6 +58,8 @@ struct LyricsView: View {
         }
         .sheet(item: $sheet) { (sheet: LyricsSheet) in
             sheetContent(sheet)
+                .foregroundStyle(Color.primary)
+                .preferredColorScheme(systemColorScheme)
         }
     }
 
@@ -147,6 +150,26 @@ struct LyricsView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text("more_options"))
+        .accessibilityActions {
+            if !lines.isEmpty {
+                Button("lyrics_read_line", action: readLine)
+            }
+        }
+    }
+
+    /// VoiceOver reads the lyrics only when asked: the line being sung, or all of lyrics without times.
+    private func readLine() {
+        let flat: [LyricLine] = LyricsView.flattened(lines)
+        let text: String
+        if synced {
+            let index: Int = LyricsLines.activeIndex(in: flat, at: player.state.positionSeconds)
+            // Before the first line or in a gap, the next line to be sung.
+            text = flat[max(index, 0)...].first { (line: LyricLine) -> Bool in !line.text.isEmpty }?.text ?? ""
+        } else {
+            text = flat.map { (line: LyricLine) -> String in line.text }.joined(separator: "\n")
+        }
+        guard !text.isEmpty else { return }
+        AccessibilityNotification.Announcement(text).post()
     }
 
     private func copyAll() {
@@ -660,6 +683,8 @@ struct LyricsLineLabel: View {
     private static let lineFill: Double = 1.2
 
     @ScaledMetric(relativeTo: .largeTitle) private var scaledDesignSize: CGFloat = LyricsLineLabel.designSize
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency: Bool
+    @Environment(\.colorSchemeContrast) private var contrast: ColorSchemeContrast
 
     var body: some View {
         VStack(alignment: position == "CENTER" ? HorizontalAlignment.center : (position == "RIGHT" ? HorizontalAlignment.trailing : HorizontalAlignment.leading), spacing: 4) {
@@ -673,7 +698,7 @@ struct LyricsLineLabel: View {
         }
         .lineSpacing(lineSpacing)
         .multilineTextAlignment(position == "CENTER" ? TextAlignment.center : (position == "RIGHT" ? TextAlignment.trailing : TextAlignment.leading))
-        .blur(radius: sharp ? 0 : blurRadius)
+        .blur(radius: sharp || reduceTransparency || contrast == ColorSchemeContrast.increased ? 0 : blurRadius)
         .frame(maxWidth: .infinity, alignment: position == "CENTER" ? Alignment.center : (position == "RIGHT" ? Alignment.trailing : Alignment.leading))
         .contentShape(.rect)
         .animation(.easeInOut(duration: 0.35), value: distance)
@@ -697,7 +722,7 @@ struct LyricsLineLabel: View {
                 }
             } else {
                 content
-                    .foregroundStyle(Color.white.opacity(distance == 0 ? 1.0 : 0.35))
+                    .foregroundStyle(Color.white.opacity(distance == 0 ? 1.0 : (contrast == ColorSchemeContrast.increased ? 0.6 : 0.35)))
             }
         }
     }
@@ -706,7 +731,7 @@ struct LyricsLineLabel: View {
     private func caption(_ text: String) -> some View {
         Text(verbatim: text)
             .font(.system(size: size * 0.55, weight: .semibold))
-            .foregroundStyle(Color.white.opacity(distance == 0 ? 0.7 : 0.3))
+            .foregroundStyle(Color.white.opacity(distance == 0 ? 0.7 : (contrast == ColorSchemeContrast.increased ? 0.55 : 0.3)))
     }
 
     private var content: Text {

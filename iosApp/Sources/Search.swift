@@ -533,9 +533,13 @@ struct SearchView: View {
         } else if LinksKt.parseLink(text: request.text) != nil {
             // The song a pasted link points to.
             app.linkedSong = item
-        } else {
+        } else if searchesLibrary {
+            // As Android's library search: the matching songs as the queue.
             let songs: [Item] = siblings.filter { $0.kind == ItemKind.song }
             ItemActions.play(item, among: songs)
+        } else {
+            // As Android's online results: the tapped song's radio.
+            ItemActions.playSong(item)
         }
         refreshRecents()
     }
@@ -1014,6 +1018,8 @@ struct SearchRowList: View {
     let siblings: [Item]
     let onOpen: (Item, [Item], MorphAnchor?) -> Void
 
+    @Environment(PlayerModel.self) private var player: PlayerModel
+
     var body: some View {
         VStack(spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
@@ -1024,6 +1030,7 @@ struct SearchRowList: View {
                         SearchResultRow(item: item)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityValue(SongRowState.value(item, isCurrent: item.kind == ItemKind.song && player.currentID == item.id, player: player))
                     .songSwipe(item)
                     .itemContextMenu(item)
                 }

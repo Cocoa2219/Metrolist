@@ -96,8 +96,8 @@ final class NowPlayingSession {
     private(set) var sleepMinutes: Int?
     private(set) var sleepsAtEndOfSong: Bool = false
 
-    /// Set by the output picker while it is open.
-    @ObservationIgnored weak var volumeView: MPVolumeView?
+    /// The system volume views on screen (Now Playing's bar, the output picker); any one sets the volume.
+    @ObservationIgnored let volumeViews: NSHashTable<MPVolumeView> = NSHashTable<MPVolumeView>.weakObjects()
     @ObservationIgnored weak var routePicker: AVRoutePickerView?
     @ObservationIgnored private var volumeObservation: NSKeyValueObservation?
     /// The route picker had no control to send the tap to, so its own glyph has to take touches.
@@ -118,7 +118,8 @@ final class NowPlayingSession {
             return
         }
         // There is no public setter: the system volume follows the slider inside an MPVolumeView on screen.
-        guard let slider: UISlider = NowPlayingSession.firstSubview(of: UISlider.self, in: volumeView) else { return }
+        let view: MPVolumeView? = volumeViews.allObjects.first { (candidate: MPVolumeView) -> Bool in candidate.window != nil }
+        guard let slider: UISlider = NowPlayingSession.firstSubview(of: UISlider.self, in: view) else { return }
         volume = value
         slider.value = Float(value)
         slider.sendActions(for: .valueChanged)
@@ -266,6 +267,7 @@ struct NowPlayingView: View {
     @Environment(PlayerModel.self) private var player: PlayerModel
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass: UserInterfaceSizeClass?
     @Environment(\.verticalSizeClass) private var verticalSizeClass: UserInterfaceSizeClass?
+    @Environment(\.colorScheme) private var colorScheme: ColorScheme
     /// The cover moves between the big artwork and the header thumbnail when the panel changes.
     @Namespace private var artworkSpace: Namespace.ID
 
@@ -289,11 +291,18 @@ struct NowPlayingView: View {
         .ignoresSafeArea(.keyboard)
         .foregroundStyle(Color.white)
         .background {
-            NowPlayingBackdrop(showsMesh: showsMesh)
+            NowPlayingBackdrop()
                 .ignoresSafeArea()
         }
+        // Dark in light mode too; the sheets below are outside it and follow the system.
+        .environment(\.colorScheme, ColorScheme.dark)
+        .environment(\.systemColorScheme, colorScheme)
         .task(id: player.current?.artworkUrl) {
-            NowPlayingSession.shared.palette = await ArtworkPalette.load(player.current?.artworkUrl)
+            let palette: ArtworkPalette? = await ArtworkPalette.load(player.current?.artworkUrl)
+            // A cancelled load returns nil after the next track's palette may already be set.
+            if !Task.isCancelled {
+                NowPlayingSession.shared.palette = palette
+            }
         }
         .onChange(of: player.hasTrack) { _, hasTrack in
             if !hasTrack {
@@ -334,10 +343,6 @@ struct NowPlayingView: View {
         horizontalSizeClass == .regular && verticalSizeClass == .regular
     }
 
-    private var showsMesh: Bool {
-        isPad || app.nowPlayingPanel != NowPlayingPanel.artwork
-    }
-
     /// Regular in both size classes: the split layout from 900 pt when wider than tall, otherwise
     /// the stacked one with the blended header. Everything else is a phone layout.
     private func kind(for size: CGSize) -> NowPlayingLayoutKind {
@@ -372,10 +377,15 @@ struct NowPlayingView: View {
 /// Dragging down on the grabber, the artwork or the header slides the content and closes past a threshold.
 struct NowPlayingDismissDrag: ViewModifier {
     @Environment(AppModel.self) private var app: AppModel
+    /// Also reset by a drag the system cancelled (Control Center, a call), which never reaches `onEnded`.
+    @GestureState private var active: Bool = false
 
     func body(content: Content) -> some View {
         content.simultaneousGesture(
             DragGesture(minimumDistance: 12)
+                .updating($active) { (_: DragGesture.Value, state: inout Bool, _: inout Transaction) in
+                    state = true
+                }
                 .onChanged { (value: DragGesture.Value) in
                     NowPlayingDismissDrag.changed(value)
                 }
@@ -383,6 +393,11 @@ struct NowPlayingDismissDrag: ViewModifier {
                     NowPlayingDismissDrag.ended(value, app: app)
                 }
         )
+        .onChange(of: active) { (_: Bool, now: Bool) in
+            if !now {
+                NowPlayingDismissDrag.cancelled(app: app)
+            }
+        }
     }
 
     static func changed(_ value: DragGesture.Value) {
@@ -402,6 +417,14 @@ struct NowPlayingDismissDrag: ViewModifier {
             }
         }
     }
+
+    /// Springs back a drag that ended without `ended`; one that closed the cover keeps its offset.
+    static func cancelled(app: AppModel) {
+        guard app.showNowPlaying, NowPlayingSession.shared.dragOffset != 0 else { return }
+        withAnimation(.spring(duration: 0.35)) {
+            NowPlayingSession.shared.dragOffset = 0
+        }
+    }
 }
 
 struct NowPlayingDragOffset: ViewModifier {
@@ -413,33 +436,49 @@ struct NowPlayingDragOffset: ViewModifier {
     }
 }
 
+extension EnvironmentValues {
+    /// The scheme outside Now Playing's dark override, for sheets opened from inside it.
+    @Entry var systemColorScheme: ColorScheme = ColorScheme.dark
+}
+
 // MARK: - Background
 
-/// The flat-to-dark artwork gradient; behind lyrics and the queue (and on iPad) a slow mesh of the
-/// artwork's colours, darkened so that white text stays readable. That is Android's DEFAULT player
-/// background; GRADIENT never shows the mesh and BLUR shows the blurred cover. DYNAMIC draws Android's
-/// warped cover over a still mesh, which shows while the cover loads or if the shader fails.
+/// The flat-to-dark artwork gradient (GRADIENT), the blurred cover (BLUR), or Android's warped cover over a
+/// still mesh of the artwork's colours (DYNAMIC; the mesh shows while the cover loads or if the shader fails).
+/// DEFAULT follows the theme on Android; Now Playing stays dark here, so it is a fixed near-black.
+/// Pale covers are darkened so that white text stays readable.
 struct NowPlayingBackdrop: View {
-    let showsMesh: Bool
+    private static let plain: Color = Color(white: 0.07)
+    /// The brightest the backdrop may look under white text.
+    private static let maximumLuminance: Double = 0.35
+    private static let increasedContrastLuminance: Double = 0.2
 
     @Environment(PlayerModel.self) private var player: PlayerModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion: Bool
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency: Bool
+    @Environment(\.colorSchemeContrast) private var contrast: ColorSchemeContrast
 
     var body: some View {
         let palette: ArtworkPalette? = NowPlayingSession.shared.palette
         let settings: AppSettings = AppSettings.shared
-        let style: String = settings.text(TextSetting.playerBackgroundStyle)
-        let meshed: Bool = style == "DYNAMIC" || (style == "DEFAULT" && showsMesh)
+        let chosen: String = settings.text(TextSetting.playerBackgroundStyle)
+        // The blurred and warped covers give way to the plain gradient.
+        let style: String = reduceTransparency && (chosen == "BLUR" || chosen == "DYNAMIC") ? "GRADIENT" : chosen
+        let brightness: Float = settings.float(FloatSetting.dynamicBackgroundBrightness)
         ZStack {
-            LinearGradient(
-                stops: [
-                    Gradient.Stop(color: palette?.playerTop ?? Color(white: 0.3), location: 0),
-                    Gradient.Stop(color: palette?.playerTop ?? Color(white: 0.3), location: 0.58),
-                    Gradient.Stop(color: palette?.playerBottom ?? Color(white: 0.12), location: 1)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+            if style == "DEFAULT" {
+                NowPlayingBackdrop.plain
+            } else {
+                LinearGradient(
+                    stops: [
+                        Gradient.Stop(color: palette?.playerTop ?? Color(white: 0.3), location: 0),
+                        Gradient.Stop(color: palette?.playerTop ?? Color(white: 0.3), location: 0.58),
+                        Gradient.Stop(color: palette?.playerBottom ?? Color(white: 0.12), location: 1)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
             if style == "BLUR" {
                 Color.clear
                     .overlay {
@@ -451,8 +490,8 @@ struct NowPlayingBackdrop: View {
                         Color.black.opacity(0.42)
                     }
                     .transition(.opacity)
-            } else if meshed, let palette, palette.grid.count == 9 {
-                NowPlayingMesh(colors: palette.grid, paused: !player.isPlaying || style == "DYNAMIC")
+            } else if style == "DYNAMIC", let palette, palette.grid.count == 9 {
+                NowPlayingMesh(colors: palette.grid, paused: true)
                     .transition(.opacity)
             }
             if style == "DYNAMIC" {
@@ -462,15 +501,47 @@ struct NowPlayingBackdrop: View {
                     speed: settings.float(FloatSetting.dynamicBackgroundSpeed),
                     warp: settings.float(FloatSetting.dynamicBackgroundWarp),
                     saturation: settings.float(FloatSetting.dynamicBackgroundSaturation),
-                    brightness: settings.float(FloatSetting.dynamicBackgroundBrightness),
+                    brightness: brightness,
                     blurPasses: Int(settings.float(FloatSetting.dynamicBackgroundBlur).rounded())
                 )
                 .transition(.opacity)
             }
+            Color.black.opacity(NowPlayingBackdrop.scrim(
+                style: style,
+                palette: palette,
+                brightness: Double(brightness),
+                maximum: contrast == ColorSchemeContrast.increased ? NowPlayingBackdrop.increasedContrastLuminance : NowPlayingBackdrop.maximumLuminance
+            ))
         }
         .animation(.easeInOut(duration: 0.6), value: palette)
-        .animation(.easeInOut(duration: 0.6), value: meshed)
         .animation(.easeInOut(duration: 0.6), value: style)
+    }
+
+    /// The extra darkening that keeps a pale cover at `maximumLuminance`; 0 for most covers.
+    private static func scrim(style: String, palette: ArtworkPalette?, brightness: Double, maximum: Double) -> Double {
+        // No palette yet (or none could be read): the cover may still be white.
+        let luminance: Double = palette?.luminance ?? 1
+        let shown: Double
+        switch style {
+        case "BLUR":
+            shown = luminance * 0.58
+        case "DYNAMIC":
+            // The mesh under the shader (0.58 after its own scrim) shows while the cover loads.
+            shown = luminance * max(brightness, 0.58)
+        case "GRADIENT":
+            shown = NowPlayingBackdrop.luminance(of: palette?.playerTop ?? Color(white: 0.3))
+        default:
+            return 0
+        }
+        return shown > maximum ? 1 - maximum / shown : 0
+    }
+
+    private static func luminance(of color: Color) -> Double {
+        var red: CGFloat = 0
+        var green: CGFloat = 0
+        var blue: CGFloat = 0
+        UIColor(color).getRed(&red, green: &green, blue: &blue, alpha: nil)
+        return 0.299 * Double(red) + 0.587 * Double(green) + 0.114 * Double(blue)
     }
 }
 
@@ -658,6 +729,8 @@ struct NowPlayingPhoneLandscapeLayout: View {
                 Spacer(minLength: 0)
                 NowPlayingTransport(showsModes: true, pitch: NowPlayingMetrics.landscapeTransportPitch)
                 Spacer(minLength: 0)
+                NowPlayingVolume()
+                Spacer(minLength: 0)
             }
             .transition(.opacity)
         case .lyrics:
@@ -783,6 +856,8 @@ struct NowPlayingArtwork: View {
     @State private var dragAxis: Axis?
     /// Where the drag that chose `dragAxis` began; a cancelled drag never reaches `onEnded`.
     @State private var dragStart: CGPoint?
+    /// Unlike `dragAxis`, also reset by a cancelled drag.
+    @GestureState private var dragging: Bool = false
     /// The last skip was a swipe to the previous track: the new cover enters from the left.
     @State private var backwards: Bool = false
 
@@ -795,6 +870,18 @@ struct NowPlayingArtwork: View {
             .offset(x: dragX)
             .contentShape(.rect)
             .gesture(drag)
+            .onChange(of: dragging) { (_: Bool, now: Bool) in
+                // A cancelled drag never reached `onEnded`, which clears `dragAxis`.
+                guard !now, let axis: Axis = dragAxis else { return }
+                dragAxis = nil
+                if axis == Axis.horizontal {
+                    withAnimation(.spring(duration: 0.4, bounce: 0.1)) {
+                        dragX = 0
+                    }
+                } else {
+                    NowPlayingDismissDrag.cancelled(app: app)
+                }
+            }
             .task(id: player.currentID) {
                 // After the slide has finished; a skip from the buttons enters from the right again.
                 try? await Task.sleep(for: .milliseconds(600))
@@ -852,6 +939,9 @@ struct NowPlayingArtwork: View {
     private var drag: some Gesture {
         // Global: the artwork (and, while dismissing, the whole cover) moves under the finger.
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
+            .updating($dragging) { (_: DragGesture.Value, state: inout Bool, _: inout Transaction) in
+                state = true
+            }
             .onChanged { (value: DragGesture.Value) in
                 let x: CGFloat = value.translation.width
                 if dragAxis == nil || dragStart != value.startLocation {
@@ -1060,6 +1150,7 @@ struct NowPlayingTitleMenu: View {
         }
         // Only a label whose text differs fades.
         .animation(.snappy(duration: 0.3), value: player.currentID)
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 
     private var titleFont: Font {
@@ -1120,6 +1211,7 @@ struct NowPlayingMoreMenu: View {
 
     @Environment(AppModel.self) private var app: AppModel
     @Environment(PlayerModel.self) private var player: PlayerModel
+    @Environment(\.systemColorScheme) private var systemColorScheme: ColorScheme
 
     var body: some View {
         let item: Item = PlaybackKt.itemOf(track: track)
@@ -1184,11 +1276,13 @@ struct NowPlayingMoreMenu: View {
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: "More"))
+        .accessibilityLabel(Text("more_options"))
         // On iPad the sleep timer opens from this button; Phone keeps the sheet.
         .popover(isPresented: sleepPopover) {
             NowPlayingSleepSheet()
                 .frame(minWidth: 320, minHeight: 440)
+                .foregroundStyle(Color.primary)
+                .preferredColorScheme(systemColorScheme)
                 .presentationCompactAdaptation(.popover)
         }
     }
@@ -1228,8 +1322,13 @@ struct NowPlayingBar: View {
     let track: Color
     let onDrag: (Double) -> Void
     let onEnded: (Double) -> Void
+    /// A drag the system cancelled (Control Center, a call) ends without `onEnded`.
+    var onCancel: () -> Void = {}
 
-    @State private var isDragging: Bool = false
+    /// Unlike `dragOrigin`, also reset by a cancelled drag.
+    @GestureState private var isDragging: Bool = false
+    /// Where the running drag began; nil once it has ended.
+    @State private var dragOrigin: CGPoint?
     @State private var startValue: Double = 0
 
     var body: some View {
@@ -1248,20 +1347,29 @@ struct NowPlayingBar: View {
         }
         .frame(height: NowPlayingMetrics.barHitHeight)
         .animation(.spring(duration: 0.25), value: isDragging)
+        .onChange(of: isDragging) { (_: Bool, now: Bool) in
+            if !now && dragOrigin != nil {
+                dragOrigin = nil
+                onCancel()
+            }
+        }
     }
 
     private func drag(width: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 0)
+            .updating($isDragging) { (_: DragGesture.Value, state: inout Bool, _: inout Transaction) in
+                state = true
+            }
             .onChanged { gesture in
-                if !isDragging {
-                    isDragging = true
+                if dragOrigin != gesture.startLocation {
+                    dragOrigin = gesture.startLocation
                     startValue = min(1, max(0, value))
                 }
                 onDrag(moved(by: gesture.translation.width, width: width))
             }
             .onEnded { gesture in
                 onEnded(moved(by: gesture.translation.width, width: width))
-                isDragging = false
+                dragOrigin = nil
             }
     }
 
@@ -1297,6 +1405,9 @@ struct NowPlayingScrubber: View {
                     seeking = value
                     player.seek(to: value * duration)
                     scrub = nil
+                },
+                onCancel: {
+                    scrub = nil
                 }
             )
             // A Listen Together guest follows the host's position.
@@ -1326,6 +1437,7 @@ struct NowPlayingScrubber: View {
                 Text(verbatim: "-" + Theme.time(duration - fraction * duration))
             }
             .font(NowPlayingMetrics.timeFont)
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
             .foregroundStyle(tint.opacity(scrub == nil ? 0.65 : 1.0))
             if let error: String = player.state.error {
                 Text(verbatim: error)
@@ -1335,7 +1447,23 @@ struct NowPlayingScrubber: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: Theme.time(fraction * duration)))
+        .accessibilityLabel(Text("playback_position"))
+        .accessibilityValue(Text(verbatim: player.state.durationSeconds > 0 ? Theme.time(fraction * duration) + " / " + Theme.time(duration) : Theme.time(0)))
+        .accessibilityAdjustableAction { (direction: AccessibilityAdjustmentDirection) in
+            guard !player.isGuest, player.state.durationSeconds > 0 else { return }
+            let step: Double
+            switch direction {
+            case .increment:
+                step = 10
+            case .decrement:
+                step = -10
+            @unknown default:
+                return
+            }
+            let target: Double = min(duration, max(0, fraction * duration + step))
+            seeking = target / duration
+            player.seek(to: target)
+        }
     }
 }
 
@@ -1361,9 +1489,10 @@ struct NowPlayingTransport: View {
                 player.next()
             }
             if showsModes {
-                modeButton(systemImage: repeatSymbol, isOn: player.repeatMode != RepeatMode.off, label: "repeat_mode_all") {
+                modeButton(systemImage: repeatSymbol, isOn: player.repeatMode != RepeatMode.off, label: "repeat") {
                     player.cycleRepeatMode()
                 }
+                .accessibilityValue(Text(NowPlayingTransport.repeatValue(player.repeatMode)))
             }
         }
         .frame(maxWidth: .infinity)
@@ -1371,6 +1500,14 @@ struct NowPlayingTransport: View {
 
     private var repeatSymbol: String {
         player.repeatMode == RepeatMode.one ? "repeat.1" : "repeat"
+    }
+
+    static func repeatValue(_ mode: RepeatMode) -> LocalizedStringKey {
+        switch mode {
+        case .one: return "repeat_mode_one"
+        case .all: return "repeat_mode_all"
+        default: return "repeat_mode_off"
+        }
     }
 
     private var playButton: some View {
@@ -1419,12 +1556,13 @@ struct NowPlayingTransport: View {
         }
         .buttonStyle(NowPlayingPressStyle(halo: 52))
         .accessibilityLabel(Text(label))
+        .accessibilityAddTraits(isOn ? AccessibilityTraits.isSelected : AccessibilityTraits())
         .disabled(player.isGuest)
         .opacity(player.isGuest ? 0.5 : 1)
     }
 }
 
-/// Scrubber and transport at the measured distances; identical in every stacked variant.
+/// Scrubber, transport and volume at the measured distances; identical in every stacked variant.
 struct NowPlayingControlStack: View {
     var showsModes: Bool = false
     var pitch: CGFloat = NowPlayingMetrics.phoneTransportPitch
@@ -1434,7 +1572,108 @@ struct NowPlayingControlStack: View {
             NowPlayingScrubber()
             NowPlayingTransport(showsModes: showsModes, pitch: pitch)
                 .padding(.top, NowPlayingMetrics.isPad ? 36 : 24)
+            NowPlayingVolume()
+                .padding(.top, 41)
         }
+    }
+}
+
+/// The system volume, or the Connect device's while one plays; the end glyphs jump to the limits.
+struct NowPlayingVolume: View {
+    @Environment(PlayerModel.self) private var player: PlayerModel
+    /// The level under the finger, until the system or the remote device reports it.
+    @State private var dragLevel: Double?
+    /// While the finger is on the bar, the level it set is kept however long it rests.
+    @State private var dragging: Bool = false
+
+    var body: some View {
+        let session: NowPlayingSession = NowPlayingSession.shared
+        let remote: ConnectDeviceRow? = session.remoteDevice(localPlaying: player.isPlaying)
+        let level: Double = dragLevel ?? remote.map { (device: ConnectDeviceRow) -> Double in Double(device.volume) } ?? session.volume
+        HStack(spacing: 10) {
+            endButton(systemImage: "speaker.fill", target: 0, remote: remote)
+                .frame(width: 15, alignment: .leading)
+            NowPlayingBar(
+                value: level,
+                fill: Color.white.opacity(0.6),
+                track: Color.white.opacity(0.22),
+                onDrag: { (value: Double) in
+                    dragging = true
+                    set(value, remote: remote)
+                },
+                onEnded: { (value: Double) in
+                    dragging = false
+                    set(value, remote: remote)
+                    finish(remote: remote)
+                },
+                onCancel: {
+                    dragging = false
+                    finish(remote: remote)
+                }
+            )
+            endButton(systemImage: "speaker.wave.3.fill", target: 1, remote: remote)
+                .frame(width: 26, alignment: .trailing)
+        }
+        .background {
+            SystemVolumeView()
+                .frame(width: 1, height: 1)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("volume"))
+        .accessibilityValue(Text(verbatim: String(Int((level * 100).rounded())) + " %"))
+        .accessibilityAdjustableAction { (direction: AccessibilityAdjustmentDirection) in
+            switch direction {
+            case .increment:
+                set(min(1, level + 0.0625), remote: remote)
+                finish(remote: remote)
+            case .decrement:
+                set(max(0, level - 0.0625), remote: remote)
+                finish(remote: remote)
+            @unknown default:
+                break
+            }
+        }
+        // A remote device's report is debounced; its old level would flash in between.
+        .task(id: dragging ? nil : dragLevel) {
+            guard !dragging, dragLevel != nil else { return }
+            try? await Task.sleep(for: .milliseconds(1500))
+            if !Task.isCancelled {
+                dragLevel = nil
+            }
+        }
+    }
+
+    private func set(_ value: Double, remote: ConnectDeviceRow?) {
+        // Whole percents, so that a remote device gets a command per step rather than per frame.
+        let next: Double = (value * 100).rounded() / 100
+        guard next != dragLevel else { return }
+        dragLevel = next
+        NowPlayingSession.shared.setVolume(next, remote: remote)
+    }
+
+    private func finish(remote: ConnectDeviceRow?) {
+        guard remote == nil else { return }
+        NowPlayingSession.shared.refreshSystemVolume()
+        // A linked device may have lowered the player's own level; setting the volume here brings it back
+        // to full. A Listen Together guest keeps the host's level.
+        if ListenTogetherModel.shared.state?.isGuest != true {
+            IosPlayerController.shared.setVolume(volume: 1)
+        }
+    }
+
+    private func endButton(systemImage: String, target: Double, remote: ConnectDeviceRow?) -> some View {
+        Button {
+            withAnimation(.spring(duration: 0.3)) {
+                set(target, remote: remote)
+            }
+            finish(remote: remote)
+        } label: {
+            Image(systemName: systemImage)
+                .font(.system(size: 15))
+                .frame(height: NowPlayingMetrics.barHitHeight)
+                .contentShape(.rect)
+        }
+        .buttonStyle(NowPlayingPressStyle(halo: 0))
     }
 }
 
@@ -1516,6 +1755,7 @@ struct NowPlayingRouteButton: View {
             showPicker = true
         } label: {
             content
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                 .foregroundStyle(NowPlayingSession.shared.tint)
                 .contentShape(.rect)
         }
@@ -1688,15 +1928,21 @@ struct NowPlayingRoutePicker: View {
             .onEnded { (_: DragGesture.Value) in
                 let horizontal: Bool = dragAxis == Axis.horizontal
                 dragAxis = nil
-                guard horizontal && remote == nil else { return }
-                dragLevel = nil
-                NowPlayingSession.shared.refreshSystemVolume()
-                // A linked device may have lowered the player's own level; dragging here brings it back to full.
-                // A Listen Together guest keeps the host's level.
-                if ListenTogetherModel.shared.state?.isGuest != true {
-                    IosPlayerController.shared.setVolume(volume: 1)
+                if horizontal {
+                    finishVolumeChange(remote: remote)
                 }
             }
+    }
+
+    private func finishVolumeChange(remote: ConnectDeviceRow?) {
+        guard remote == nil else { return }
+        dragLevel = nil
+        NowPlayingSession.shared.refreshSystemVolume()
+        // A linked device may have lowered the player's own level; setting it here brings it back to full.
+        // A Listen Together guest keeps the host's level.
+        if ListenTogetherModel.shared.state?.isGuest != true {
+            IosPlayerController.shared.setVolume(volume: 1)
+        }
     }
 
     private var header: some View {
@@ -1766,12 +2012,12 @@ private struct SystemRoutePicker: UIViewRepresentable {
 
 /// The system volume view whose slider sets the system volume. Nearly transparent rather than hidden or
 /// detached: those show the system's volume HUD or ignore the slider.
-private struct SystemVolumeView: UIViewRepresentable {
+struct SystemVolumeView: UIViewRepresentable {
     func makeUIView(context: Context) -> MPVolumeView {
         let view: MPVolumeView = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
         view.alpha = 0.01
         view.isUserInteractionEnabled = false
-        NowPlayingSession.shared.volumeView = view
+        NowPlayingSession.shared.volumeViews.add(view)
         return view
     }
 
@@ -1851,7 +2097,7 @@ struct NowPlayingSleepSheet: View {
                 }
                 Section {
                     ForEach(NowPlayingSession.sleepMinuteChoices, id: \.self) { minutes in
-                        row(title: Text(verbatim: String(minutes) + " min"), isOn: session.sleepMinutes == minutes) {
+                        row(title: Text(verbatim: Duration.seconds(minutes * 60).formatted(.units(allowed: [.minutes], width: .abbreviated))), isOn: session.sleepMinutes == minutes) {
                             session.startSleepTimer(minutes: minutes)
                             dismiss()
                         }
@@ -1908,7 +2154,7 @@ struct NowPlayingSleepSheet: View {
     @MainActor static func remainingShort() -> String? {
         guard let deadline: Date = NowPlayingSession.shared.sleepDeadline else { return nil }
         let minutes: Int = max(1, Int((deadline.timeIntervalSinceNow / 60).rounded(.up)))
-        return String(minutes) + "m"
+        return Duration.seconds(minutes * 60).formatted(.units(allowed: [.minutes], width: .narrow))
     }
 
     private func row(title: Text, isOn: Bool, action: @escaping () -> Void) -> some View {

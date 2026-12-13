@@ -2,10 +2,15 @@
 
 package com.metrolist.music.ios
 
+import androidx.datastore.preferences.core.Preferences
 import co.touchlab.kermit.Logger
+import com.metrolist.music.constants.AlbumSortType
+import com.metrolist.music.constants.ArtistSortType
 import com.metrolist.music.constants.HideExplicitKey
 import com.metrolist.music.constants.HideVideoSongsKey
+import com.metrolist.music.constants.HideYoutubeShortsKey
 import com.metrolist.music.constants.MyTopFilter
+import com.metrolist.music.constants.PlaylistSortType
 import com.metrolist.music.constants.ShowCachedPlaylistKey
 import com.metrolist.music.constants.ShowDownloadedPlaylistKey
 import com.metrolist.music.constants.ShowLikedPlaylistKey
@@ -21,7 +26,9 @@ import com.metrolist.music.db.entities.Artist
 import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.extensions.filterExplicit
+import com.metrolist.music.extensions.filterExplicitAlbums
 import com.metrolist.music.extensions.filterVideoSongs
+import com.metrolist.music.extensions.filterYoutubeShorts
 import com.metrolist.music.playback.IosPlayer
 import com.metrolist.music.playback.SampleMode
 import com.metrolist.music.playback.cachedSongIds
@@ -30,7 +37,6 @@ import com.metrolist.music.viewmodels.HistoryStateHolder
 import com.metrolist.music.viewmodels.LibraryAlbumsStateHolder
 import com.metrolist.music.viewmodels.LibraryArtistsStateHolder
 import com.metrolist.music.viewmodels.LibraryMixStateHolder
-import com.metrolist.music.viewmodels.LibraryPlaylistsStateHolder
 import com.metrolist.music.viewmodels.StatsStateHolder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -91,13 +97,24 @@ fun libraryItems(kind: LibraryKind): Flow<List<Item>> =
             when (kind) {
                 LibraryKind.SONGS -> songItems(database.songs(SongSortType.CREATE_DATE, true))
                 LibraryKind.DOWNLOADED -> songItems(database.downloadedSongs(SongSortType.CREATE_DATE, true))
-                LibraryKind.ALBUMS ->
-                    LibraryAlbumsStateHolder(scope, context, database, syncUtils).allAlbums.map { it.map(Album::toItem) }.settled()
-                LibraryKind.ARTISTS ->
-                    LibraryArtistsStateHolder(scope, context, database, syncUtils).allArtists.map { it.map(Artist::toItem) }.settled()
+                // Android's filter and sort settings have no control on iOS (they can arrive with a restored
+                // backup), so these lists are always the saved items, newest first. The holders are kept for
+                // their background refresh of missing details.
+                LibraryKind.ALBUMS -> {
+                    LibraryAlbumsStateHolder(scope, context, database, syncUtils)
+                    combine(database.albumsLiked(AlbumSortType.CREATE_DATE, true), setting(HideExplicitKey)) { albums, hideExplicit ->
+                        albums.filterExplicitAlbums(hideExplicit).map(Album::toItem)
+                    }.settled()
+                }
+                LibraryKind.ARTISTS -> {
+                    LibraryArtistsStateHolder(scope, context, database, syncUtils)
+                    database.artistsBookmarked(ArtistSortType.CREATE_DATE, true).map { it.map(Artist::toItem) }.settled()
+                }
                 LibraryKind.PLAYLISTS ->
                     combine(
-                        LibraryPlaylistsStateHolder(scope, context, database, syncUtils).allPlaylists.settled(),
+                        combine(database.playlists(PlaylistSortType.CREATE_DATE, true), setting(HideYoutubeShortsKey)) { playlists, hideShorts ->
+                            playlists.filterYoutubeShorts(hideShorts)
+                        }.settled(),
                         autoPlaylists(),
                     ) { playlists, auto ->
                         auto + playlists.filterNot { it.playlist.browseId == YOUTUBE_LIKED_ID }.map(Playlist::toItem)
@@ -157,6 +174,9 @@ private fun <T> holderFlow(fallback: T, create: (CoroutineScope) -> Flow<T>): Fl
         Logger.e(it, "Library") { "The library could not be read" }
         emit(fallback)
     }.flowOn(Dispatchers.Default)
+
+private fun setting(key: Preferences.Key<Boolean>): Flow<Boolean> =
+    PlatformContext.INSTANCE.dataStore.data.map { it[key] ?: false }.distinctUntilChanged()
 
 /**
  * A holder's list is empty until the database has answered. This holds that first empty list back

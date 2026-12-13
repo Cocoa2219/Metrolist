@@ -8,6 +8,7 @@ import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.db.entities.SongEntity
 import com.metrolist.music.playback.DownloadState
 import com.metrolist.music.utils.dataStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,7 +57,17 @@ fun download(items: List<Item>) {
     if (sampleMode) return
     scope.launch {
         items.forEach { item ->
-            tracksOf(item).filter { it.kind == ItemKind.SONG }.forEach { repository.download(it.toMediaMetadata()) }
+            // One item whose songs cannot be fetched must not cost the others theirs.
+            val tracks =
+                try {
+                    tracksOf(item)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Logger.w(e, "Downloads") { "The songs of ${item.id} could not be fetched for download" }
+                    emptyList()
+                }
+            tracks.filter { it.kind == ItemKind.SONG }.forEach { repository.download(it.toMediaMetadata()) }
         }
     }
 }

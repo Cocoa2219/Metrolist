@@ -24,11 +24,17 @@ internal fun Item.toMediaMetadata() = toTrack().toMediaMetadata()
 private fun List<Item>.toTracks() = filter { it.kind == ItemKind.SONG }.map { it.toTrack() }
 
 /** Replaces the queue with the songs among [items] and plays the one at [startIndex] (an index into [items]). */
-fun playItems(items: List<Item>, startIndex: Int) {
+fun playItems(items: List<Item>, startIndex: Int) = playSongs(items, startIndex, shuffled = null)
+
+/** [playItems] that turns shuffle on or off for the new queue, for the Play and Shuffle buttons. */
+fun playItems(items: List<Item>, startIndex: Int, shuffled: Boolean) = playSongs(items, startIndex, shuffled)
+
+/** With [shuffled] null the new queue keeps the shuffle only when the setting asks for it. */
+private fun playSongs(items: List<Item>, startIndex: Int, shuffled: Boolean?) {
     val songs = items.filter { it.kind == ItemKind.SONG }
     val start = songs.indexOf(items.getOrNull(startIndex)).coerceAtLeast(0)
-    if (SampleMode.isEnabled) return IosPlayer.play(songs.toTracks(), start, SampleData.autoplayAfter(songs).toTracks())
-    IosPlayerController.playQueue(ListQueue(items = songs.map { it.toMediaMetadata() }, startIndex = start))
+    if (SampleMode.isEnabled) return IosPlayer.play(songs.toTracks(), start, SampleData.autoplayAfter(songs).toTracks(), shuffled)
+    IosPlayerController.playQueue(ListQueue(items = songs.map { it.toMediaMetadata() }, startIndex = start), shuffled)
 }
 
 /** Plays a song tapped on its own and continues with its radio, as a tapped song does on Android. */

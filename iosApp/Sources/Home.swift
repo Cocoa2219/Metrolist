@@ -251,7 +251,6 @@ struct HomeSongPages: View {
                     ForEach(Array(page.enumerated()), id: \.offset) { rowIndex, item in
                         HomeSongRow(
                             item: item,
-                            siblings: items,
                             rank: ranked ? pageIndex * HomeSongPages.rowsPerPage + rowIndex + 1 : nil,
                             showsSeparator: rowIndex < page.count - 1
                         )
@@ -274,12 +273,12 @@ struct HomeSongPages: View {
 
 struct HomeSongRow: View {
     let item: Item
-    let siblings: [Item]
     let rank: Int?
     let showsSeparator: Bool
 
     var body: some View {
-        ItemLink(item: item, siblings: siblings) {
+        // No siblings: as on Android, a tapped song plays its radio, not the shelf.
+        ItemLink(item: item, siblings: []) {
             HStack(spacing: Theme.Spacing.rowTextGap) {
                 if let rank {
                     Text(verbatim: String(rank))

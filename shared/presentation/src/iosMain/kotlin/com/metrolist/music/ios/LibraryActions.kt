@@ -11,6 +11,7 @@ import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.ioDispatcher
 import com.metrolist.music.core.nowLocalDateTime
 import com.metrolist.music.db.entities.ArtistEntity
+import com.metrolist.music.db.entities.Event
 import com.metrolist.music.db.entities.PlaylistEntity
 import com.metrolist.music.db.entities.PodcastEntity
 import com.metrolist.music.extensions.toEnum
@@ -20,6 +21,7 @@ import com.metrolist.music.playback.IosPlayerController
 import com.metrolist.music.utils.ArtistNameAliases
 import com.metrolist.music.utils.SyncOperation
 import com.metrolist.music.utils.dataStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,9 +36,8 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.coroutines.resume
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 // Everything that changes the library: the database first, then YouTube Music when an account is
 // logged in, as the Android menus and screens do. With SampleMode on these change the sample
@@ -176,14 +177,27 @@ private suspend fun togglePlaylist(id: String) {
     }
 }
 
+/** The listens [removeFromLibrary] took out of the history, by song, for [restoreToLibrary]; only touched under [removedHistoryLock]. */
+private val removedHistory = mutableMapOf<String, List<Event>>()
+private val removedHistoryLock = Mutex()
+
 /**
  * Takes [item] out of what [kind] lists; the list follows from the database. False when the row can
- * only be hidden: SampleMode, the history (its events have no delete by song), an artist that is
- * not followed, and among the playlists the liked and downloaded songs and the user's own, which
- * are deleted from their page, after a question.
+ * only be hidden: SampleMode, an artist that is not followed, and among the playlists the liked and
+ * downloaded songs and the user's own, which are deleted from their page, after a question. The
+ * history row is the song, so all of its listens go, as Android's Remove from history.
  */
 fun removeFromLibrary(kind: LibraryKind, item: Item): Boolean {
-    if (sampleMode || kind == LibraryKind.HISTORY) return false
+    if (sampleMode) return false
+    if (kind == LibraryKind.HISTORY) {
+        act {
+            removedHistoryLock.withLock {
+                removedHistory[item.id] = database.eventsForSong(item.id)
+                database.deleteEventsForSong(item.id)
+            }
+        }
+        return true
+    }
     if (kind == LibraryKind.DOWNLOADED) {
         removeDownload(item.id)
         return true
@@ -225,6 +239,13 @@ fun restoreToLibrary(kind: LibraryKind, item: Item) {
             LibraryKind.PLAYLISTS ->
                 if (database.playlistBlocking(item.id)?.playlist?.let { !it.isEditable && it.bookmarkedAt == null } == true) {
                     togglePlaylist(item.id)
+                }
+            LibraryKind.HISTORY ->
+                // Under the lock, so that a Redo cannot read the history before the listens are back.
+                removedHistoryLock.withLock {
+                    removedHistory.remove(item.id)?.let { events ->
+                        database.withTransaction { events.forEach { insert(it) } }
+                    }
                 }
             else -> Unit
         }
@@ -272,15 +293,31 @@ suspend fun createPlaylist(name: String, cover: String?, syncWithYouTube: Boolea
     if (sampleMode) return sample { createPlaylist(name) }
     val playlist = PlaylistEntity(name = name, bookmarkedAt = nowLocalDateTime(), isEditable = true, thumbnailUrl = cover)
     val sync = syncWithYouTube && syncsWithAccount()
-    // No answer comes if the row could not be written, hence the limit.
-    val id =
-        withTimeoutOrNull(30_000) {
-            suspendCancellableCoroutine<String> { continuation ->
-                syncUtils.createPlaylist(playlist, sync) { id, _ -> continuation.resume(id) }
+    // SyncUtils.createPlaylist's steps, awaited here: a timeout on its callback could fire before the
+    // network call ends, and a retry would then make a second playlist.
+    val browseId =
+        if (sync) {
+            try {
+                YouTube.createPlaylist(name).takeIf { it.isNotBlank() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Logger.e(e, "LibraryActions") { "Could not create the playlist on YouTube Music" }
+                null
             }
-        } ?: return null
-    val browseId = database.playlistBlocking(id)?.playlist?.browseId
-    return Item(id, ItemKind.PLAYLIST, name, null, cover, false, isEditable = true, browseId = browseId)
+        } else {
+            null
+        }
+    val created = playlist.copy(browseId = browseId, isAutoSync = browseId != null)
+    try {
+        database.insert(created)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Logger.e(e, "LibraryActions") { "Could not store the new playlist" }
+        return null
+    }
+    return Item(created.id, ItemKind.PLAYLIST, name, null, cover, false, isEditable = true, browseId = browseId)
 }
 
 /** How many of [songIds] each of the [addablePlaylists] has already; those with none are left out. */
@@ -414,12 +451,6 @@ fun startAccountSync() {
         .onFailure { Logger.e(it, "LibraryActions") { "The account sync could not be started" } }
 }
 
-/** A full sync with the account if sync is on, whatever the age of the last one; returns when it is done. */
-@Throws(Throwable::class)
-suspend fun syncNow() {
-    if (!sampleMode && syncsWithAccount()) syncUtils.performFullSyncSuspend()
-}
-
 /** The string key naming the step a running full sync is on; empty when none is running. */
 fun fullSyncStep(): Flow<String> =
     syncUtils.fullSyncStep.map { step ->
@@ -439,11 +470,12 @@ fun fullSyncStep(): Flow<String> =
 enum class ManualSyncResult { SKIPPED, DONE, FAILED }
 
 /**
- * [syncNow] for a sync the user started. [ManualSyncResult.SKIPPED] without an account or with sync off;
- * [ManualSyncResult.FAILED] offline, when the sync broke off, or when any of its steps gave up after its retries.
+ * A full sync with the account, whatever the age of the last one; returns when it is done.
+ * [ManualSyncResult.SKIPPED] without an account or with sync off; [ManualSyncResult.FAILED] offline,
+ * when the sync broke off, or when any of its steps gave up after its retries.
  */
 @Throws(Throwable::class)
-suspend fun syncNowReporting(): ManualSyncResult {
+suspend fun syncNow(): ManualSyncResult {
     if (sampleMode || !syncsWithAccount()) return ManualSyncResult.SKIPPED
     if (!SharedDependencies.networkConnectivity.isCurrentlyConnected()) return ManualSyncResult.FAILED
     return if (syncUtils.performFullSyncSuspend().succeeded) ManualSyncResult.DONE else ManualSyncResult.FAILED
@@ -475,7 +507,9 @@ fun fullSyncProgress(): Flow<FullSyncStep?> =
 /** Asks for what [kind] lists to be synced with the account; the rows follow as the sync writes them. */
 fun syncLibrary(kind: LibraryKind) {
     if (sampleMode) return
-    runCatching {
+    // As on Android, only with sync on: the sync also applies the account's removals.
+    act {
+        if (!syncsWithAccount()) return@act
         when (kind) {
             LibraryKind.SONGS -> {
                 syncUtils.syncLikedSongs()
@@ -486,7 +520,7 @@ fun syncLibrary(kind: LibraryKind) {
             LibraryKind.PLAYLISTS -> syncUtils.syncSavedPlaylists()
             LibraryKind.DOWNLOADED, LibraryKind.HISTORY -> Unit
         }
-    }.onFailure { Logger.e(it, "LibraryActions") { "The library sync could not be started" } }
+    }
 }
 
 /** As Android's albums screen: the saved albums are asked for when the page opens, if sync with the account is on. */

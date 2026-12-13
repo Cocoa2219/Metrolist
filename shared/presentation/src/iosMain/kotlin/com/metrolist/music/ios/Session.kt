@@ -37,8 +37,9 @@ suspend fun startSettingsSync(conjunction: String) {
     observeSettings(context, applicationScope, onInvalidCookie = { logout(context) })
 }
 
+/** Never waits for the network: the launch screen goes straight to Home, and startSettingsSync fetches missing visitor data. */
 @Throws(Throwable::class)
-suspend fun restoreSession(): String? = restoreSession(context).also { startAccountSync() }
+suspend fun restoreSession(): String? = restoreSession(context, fetchVisitorData = false).also { startAccountSync() }
 
 @Throws(Throwable::class)
 suspend fun loginChannels(cookie: String, visitorData: String, dataSyncId: String, authUser: String): List<LoginChannel> =

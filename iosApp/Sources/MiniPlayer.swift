@@ -46,6 +46,7 @@ struct MiniPlayer: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!player.hasTrack || player.isGuest)
+                .accessibilityLabel(Text("next"))
             }
         }
         .padding(.leading, isInline ? 12 : 16)
@@ -86,6 +87,7 @@ struct MiniPlayerLabels: View {
                     .lineLimit(1)
             }
         }
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 }
 
@@ -142,6 +144,7 @@ struct ListenTogetherBadge: View {
                     .monospacedDigit()
             }
             .font(.caption.weight(.semibold))
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text("connected_users"))
             .accessibilityValue(Text(verbatim: String(count)))
@@ -214,21 +217,26 @@ struct PadMiniPlayer: View {
                     player.toggleShuffle()
                 }
                 .disabled(player.isGuest)
+                .accessibilityLabel(Text("shuffle"))
             }
             glyphButton(systemImage: "backward.fill", size: 20) {
                 player.previous()
             }
             .disabled(player.isGuest)
+            .accessibilityLabel(Text("previous"))
             PlayPauseButton(glyphSize: 28)
             glyphButton(systemImage: "forward.fill", size: 20) {
                 player.next()
             }
             .disabled(player.isGuest)
+            .accessibilityLabel(Text("next"))
             if !narrow {
                 modeButton(systemImage: player.repeatMode == RepeatMode.one ? "repeat.1" : "repeat", isOn: player.repeatMode != RepeatMode.off) {
                     player.cycleRepeatMode()
                 }
                 .disabled(player.isGuest)
+                .accessibilityLabel(Text("repeat"))
+                .accessibilityValue(Text(NowPlayingTransport.repeatValue(player.repeatMode)))
             }
         }
         .disabled(!player.hasTrack)
@@ -262,9 +270,11 @@ struct PadMiniPlayer: View {
             glyphButton(systemImage: "quote.bubble", size: 20) {
                 app.openNowPlaying(.lyrics)
             }
+            .accessibilityLabel(Text("lyrics"))
             glyphButton(systemImage: "list.bullet", size: 20) {
                 app.openNowPlaying(.queue)
             }
+            .accessibilityLabel(Text("queue"))
         }
         .disabled(!player.hasTrack)
     }
@@ -281,6 +291,7 @@ struct PadMiniPlayer: View {
                     .contentShape(.rect)
             }
             .foregroundStyle(.primary)
+            .accessibilityLabel(Text("more_options"))
             // Never while Now Playing is open: its ellipsis presents the same timer.
             .popover(isPresented: Binding<Bool>(
                 get: { NowPlayingSession.shared.showSleepTimer && !app.showNowPlaying },
@@ -317,6 +328,7 @@ struct PadMiniPlayer: View {
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? AccessibilityTraits.isSelected : AccessibilityTraits())
     }
 }
 
@@ -444,7 +456,28 @@ struct MiniPlayerPager<Row: View>: View {
             }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: skips)
+        .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
+        .accessibilityAction {
+            if player.hasTrack {
+                app.openNowPlaying(.artwork)
+            }
+        }
+        // The swipes to the neighbouring tracks.
+        .accessibilityActions {
+            if player.hasTrack && !player.isGuest {
+                if player.nextTrack != nil {
+                    Button("next") {
+                        player.next()
+                    }
+                }
+                if player.previousTrack != nil {
+                    Button("previous") {
+                        player.skipToPrevious()
+                    }
+                }
+            }
+        }
         .contextMenu {
             if let track: PlayerTrack = player.current {
                 MiniPlayerTrackMenu(track: track, app: app, player: player)

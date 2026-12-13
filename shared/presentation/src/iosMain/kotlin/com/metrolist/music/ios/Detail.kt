@@ -15,7 +15,9 @@ import com.metrolist.music.db.entities.Artist
 import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.extensions.toEnum
+import com.metrolist.music.playback.IosPlayerController
 import com.metrolist.music.playback.SampleMode
+import com.metrolist.music.playback.queues.YouTubeQueue
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.viewmodels.AlbumStateHolder
 import com.metrolist.music.viewmodels.ArtistItemsStateHolder
@@ -158,6 +160,14 @@ class ArtistModel(browseId: String) : DetailModel() {
     override fun toggleLibrary() {
         live?.toggleChannelSubscription() ?: super.toggleLibrary()
     }
+
+    /** Plays YouTube Music's shuffle of the whole artist, as Android's Shuffle button; false without the online page. */
+    fun playShuffle(): Boolean {
+        val endpoint = live?.artistPage?.value?.artist?.shuffleEndpoint ?: return false
+        // The endpoint is shuffled already.
+        IosPlayerController.playQueue(YouTubeQueue(endpoint), false)
+        return true
+    }
 }
 
 /** The online [page], or with none (offline, never opened) what the library knows of the artist. */
@@ -197,6 +207,7 @@ private fun artistDetail(
         kind = ItemKind.ARTIST,
         about = page?.description.takeIf { settings.isOn(BoolSetting.SHOW_ARTIST_DESCRIPTION) },
         tracksMoreEndpoint = topSongs?.moreEndpoint,
+        tracksFromLibrary = page == null,
     )
 }
 
@@ -248,8 +259,11 @@ class PlaylistModel(private val playlistId: String) : DetailModel() {
     private fun observeLocal() {
         val holder = LocalPlaylistStateHolder(scope, PlatformContext.INSTANCE, SharedDependencies.database, playlistId)
         scope.launch {
+            // A playlist that was shown and is gone has been deleted elsewhere: no longer loading.
+            var loaded = false
             // A synced playlist's description is only on YouTube Music; the holder fetches its page anyway.
             combine(holder.playlist, holder.playlistSongs.settled(), holder.onlinePlaylist) { playlist, songs, online ->
+                if (playlist != null) loaded = true
                 DetailState(
                     detail = playlist?.let {
                         libraryDetail(it.title, it.thumbnails.firstOrNull(), songs.map { each -> each.song })
@@ -260,7 +274,7 @@ class PlaylistModel(private val playlistId: String) : DetailModel() {
                                 about = online?.description,
                             )
                     },
-                    isLoading = playlist == null,
+                    isLoading = playlist == null && !loaded,
                     inLibrary = playlist?.playlist?.bookmarkedAt != null,
                 )
             }.collect { mutableState.value = it }
@@ -378,7 +392,10 @@ suspend fun tracksOf(item: Item): List<Item> =
                     else -> artist(item.id)
                 }.tracks
             }
-        item.kind == ItemKind.ALBUM -> YouTube.album(item.id).getOrThrow().songs.toItems()
+        // A stored album also works offline, as Android's album menu does.
+        item.kind == ItemKind.ALBUM ->
+            SharedDependencies.database.albumWithSongs(item.id).first()?.songs?.takeIf { it.isNotEmpty() }?.map(Song::toItem)
+                ?: YouTube.album(item.id).getOrThrow().songs.toItems()
         item.kind == ItemKind.PLAYLIST -> playlistSongs(item.id)
         else ->
             YouTube.artist(item.id).getOrThrow().sections.map { it.items.toItems() }

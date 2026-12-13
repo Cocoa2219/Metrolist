@@ -64,7 +64,7 @@ struct LoginView: View {
         .interactiveDismissDisabled(model.phase == .signingIn)
         .onAppear {
             model.start(switchingChannel: app.loginSwitchesChannel) { (name: String) in
-                app.account = name
+                app.signedIn(name)
                 app.showLogin = false
             }
         }
@@ -353,9 +353,12 @@ private final class LoginModel: NSObject, WKNavigationDelegate {
         }
         // Unstructured, so that "Continue in background" and closing the sheet leave it running.
         Task { [weak self] in
-            try? await LibraryActionsKt.syncNow()
+            let result: ManualSyncResult? = try? await LibraryActionsKt.syncNow()
             steps.cancel()
             self?.finish()
+            if result != ManualSyncResult.done && result != ManualSyncResult.skipped {
+                NoticeCenter.shared.show(String(localized: "library_sync_failed_notice"), symbol: "exclamationmark.triangle")
+            }
         }
     }
 

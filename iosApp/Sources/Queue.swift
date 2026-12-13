@@ -121,7 +121,7 @@ struct QueueView: View {
     @ViewBuilder
     private var upcomingRows: some View {
         if upcoming.isEmpty {
-            Text(verbatim: "Nothing queued")
+            Text("queue_nothing_queued")
                 .font(Theme.Fonts.rowSubtitle)
                 .foregroundStyle(Color.white.opacity(0.5))
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -134,6 +134,21 @@ struct QueueView: View {
                 }
                 .contextMenu {
                     upcomingMenu(entry)
+                }
+                // The drag to reorder; the swipe to remove is the list's own delete action.
+                .accessibilityActions {
+                    if !player.isGuest {
+                        if entry.index > 0 {
+                            Button("queue_move_up") {
+                                moveUpcoming(entry.index, toOffset: entry.index - 1)
+                            }
+                        }
+                        if entry.index < upcoming.count - 1 {
+                            Button("queue_move_down") {
+                                moveUpcoming(entry.index, toOffset: entry.index + 2)
+                            }
+                        }
+                    }
                 }
                 .modifier(chrome(separator: wide, vertical: rowPadding))
         }
@@ -165,6 +180,12 @@ struct QueueView: View {
                 removeUpcoming(offsets)
             }
         )
+    }
+
+    private func moveUpcoming(_ index: Int, toOffset destination: Int) {
+        let offsets: IndexSet = IndexSet(integer: index)
+        upcoming.move(fromOffsets: offsets, toOffset: destination)
+        player.moveUpcoming(fromOffsets: offsets, toOffset: destination)
     }
 
     private func removeUpcoming(_ offsets: IndexSet) {
@@ -210,8 +231,7 @@ struct QueueView: View {
                     .opacity(0.8)
                     .onTapGesture {
                         if !player.isGuest {
-                            IosPlayer.shared.playNext(tracks: [entry.track])
-                            IosPlayer.shared.next()
+                            IosPlayer.shared.playAutoplayItem(offset: Int32(entry.index))
                         }
                     }
                     .contextMenu {
@@ -326,6 +346,8 @@ struct QueueRow: View {
     var wide: Bool = false
     var showsHandle: Bool = true
 
+    @Environment(\.colorSchemeContrast) private var contrast: ColorSchemeContrast
+
     var body: some View {
         HStack(spacing: Theme.Spacing.rowTextGap) {
             Artwork(url: track.artworkUrl, size: Theme.Size.rowArtwork, radius: 6)
@@ -336,7 +358,7 @@ struct QueueRow: View {
                     .lineLimit(1)
                 Text(verbatim: track.artist ?? "")
                     .font(wide ? Theme.Fonts.footnote : Theme.Fonts.rowSubtitle)
-                    .foregroundStyle(Color.white.opacity(0.55))
+                    .foregroundStyle(Color.white.opacity(contrast == ColorSchemeContrast.increased ? 0.8 : 0.55))
                     .lineLimit(1)
             }
             Spacer(minLength: 8)

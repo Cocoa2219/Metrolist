@@ -1150,6 +1150,8 @@
     <string name="offline_banner">Offline. Showing what is on this device</string>
     <string name="removed_notice">Removed \"%1$s\"</string>
     <string name="restored_notice">Restored \"%1$s\"</string>
+    <string name="removed_count_notice">Removed %1$s</string>
+    <string name="restored_count_notice">Restored %1$s</string>
     <string name="queue_failed_notice">Couldn\'t add to the queue</string>
     <string name="page_load_failed">Couldn\'t load this page</string>
     <string name="lastfm_scrobbling_footer">A song is scrobbled after it has played for the delay above: the given share of its length or the given minutes, whichever comes first. Songs shorter than the minimum length are not scrobbled.</string>
@@ -1246,4 +1248,16 @@
     <string name="menu_controls">Controls</string>
     <string name="menu_go">Go</string>
     <string name="repeat">Repeat</string>
+    <string name="playback_position">Playback position</string>
+    <string name="queue_move_up">Move up</string>
+    <string name="queue_move_down">Move down</string>
+    <string name="lyrics_read_line">Read current line</string>
+    <string name="artist_top_songs">Top Songs</string>
+    <string name="description_more">More</string>
+    <string name="library_reset_pins">Reset pins</string>
+    <string name="queue_nothing_queued">Nothing queued</string>
+    <plurals name="n_hour">
+        <item quantity="one">%d hour</item>
+        <item quantity="other">%d hours</item>
+    </plurals>
 </resources>

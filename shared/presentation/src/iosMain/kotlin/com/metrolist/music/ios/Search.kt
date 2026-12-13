@@ -133,7 +133,15 @@ class SearchModel : ScreenModel() {
 
     /** Asks for the next page of the filtered results; nothing happens when there is none. */
     fun loadMore() {
-        if (_state.value.hasMore) online?.holder?.loadMore()
+        val state = _state.value
+        val holder = online?.holder ?: return
+        if (!state.hasMore) return
+        // The holder pages only the filter it is on. The last filter's rows are at the bottom of the list,
+        // so Playlists pages community first and featured once community has run out.
+        state.request.filter.youTubeFilters().lastOrNull { holder.viewStateMap.value[it.value]?.continuation != null }?.let { filter ->
+            holder.filter.value = filter
+            holder.loadMore()
+        }
     }
 
     private suspend fun run(request: SearchRequest) {
@@ -235,8 +243,7 @@ class SearchModel : ScreenModel() {
                     request = request,
                     shelves = shelves,
                     filtered = loaded.flatMap { it.items }.toItems().distinctBy { it.id },
-                    // Paging follows the filter the holder was left on, the last one.
-                    hasMore = isSettled && filters.lastOrNull()?.let { pages[it.value]?.continuation } != null,
+                    hasMore = isSettled && filters.any { pages[it.value]?.continuation != null },
                     isLoading = !isSettled,
                     error = if (isSettled && isMissing && error != null) failureMessage() else null,
                 )

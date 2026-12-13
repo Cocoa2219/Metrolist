@@ -114,7 +114,7 @@ struct LibraryView: View {
                 syncStep = step
             }
         }
-        let result: ManualSyncResult? = try? await LibraryActionsKt.syncNowReporting()
+        let result: ManualSyncResult? = try? await LibraryActionsKt.syncNow()
         steps.cancel()
         syncStep = nil
         if result == ManualSyncResult.done {
@@ -142,7 +142,7 @@ struct LibraryView: View {
                 menuItems
             } label: {
                 Label {
-                    Text(verbatim: "More")
+                    Text("more_options")
                 } icon: {
                     Image(systemName: "ellipsis")
                 }
@@ -169,7 +169,7 @@ struct LibraryView: View {
                 resetPins()
             } label: {
                 Label {
-                    Text(verbatim: "Reset pins")
+                    Text("library_reset_pins")
                 } icon: {
                     Image(systemName: "pin")
                 }
@@ -1062,7 +1062,7 @@ struct LibraryListView: View {
         return Button(role: .destructive) {
             if kind == LibraryKind.artists {
                 withAnimation {
-                    remove(IndexSet(integersIn: 0..<items.count), from: items)
+                    remove(IndexSet(integersIn: 0..<items.count), from: items, undoable: false)
                 }
             } else {
                 for playlist in items {
@@ -1188,26 +1188,42 @@ struct LibraryListView: View {
 
     // MARK: Actions
 
-    private func remove(_ offsets: IndexSet, from group: [Item]) {
-        for offset in offsets where offset < group.count {
-            let item: Item = group[offset]
+    /// Takes the rows out behind one notice, so that Undo brings all of them back. A removal the user
+    /// already confirmed (`undoable` off) gets none.
+    private func remove(_ offsets: IndexSet, from group: [Item], undoable: Bool = true) {
+        let items: [Item] = offsets.filter { (offset: Int) -> Bool in offset < group.count }.map { (offset: Int) -> Item in group[offset] }
+        for item in items {
             removeOne(item)
-            // A removed download is gone for good.
-            guard kind != LibraryKind.downloaded else { continue }
-            let action: String = kind == LibraryKind.history
-                ? String(localized: "remove_from_history")
-                : kind == LibraryKind.artists ? String(localized: "unfollow") : String(localized: "remove_from_library")
-            NoticeCenter.shared.removed(item.title, action: action) {
-                withAnimation {
+        }
+        // A removed download is gone for good.
+        guard undoable, kind != LibraryKind.downloaded, let first: Item = items.first else { return }
+        let action: String = kind == LibraryKind.history
+            ? String(localized: "remove_from_history")
+            : kind == LibraryKind.artists ? String(localized: "unfollow") : String(localized: "remove_from_library")
+        NoticeCenter.shared.removed(items.count == 1 ? first.title : countText(items.count), quoted: items.count == 1, action: action) {
+            withAnimation {
+                for item in items {
                     if removed.remove(item.id) == nil {
                         LibraryActionsKt.restoreToLibrary(kind: kind, item: item)
                     }
                 }
-            } remove: {
-                withAnimation {
+            }
+        } remove: {
+            withAnimation {
+                for item in items {
                     removeOne(item)
                 }
             }
+        }
+    }
+
+    /// "3 albums", in the noun of this list.
+    private func countText(_ count: Int) -> String {
+        switch kind {
+        case LibraryKind.albums: return DetailText.counted("n_album", count)
+        case LibraryKind.artists: return DetailText.counted("n_artist", count)
+        case LibraryKind.playlists: return DetailText.counted("n_playlist", count)
+        default: return DetailText.songCount(count)
         }
     }
 
