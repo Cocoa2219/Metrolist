@@ -126,6 +126,8 @@ import platform.AVFoundation.AVPlayerItemStatusFailed
 import platform.AVFoundation.AVPlayerItemStatusReadyToPlay
 import platform.AVFoundation.AVPlayerItemStatusUnknown
 import platform.AVFoundation.AVPlayerRateDidChangeNotification
+import platform.AVFoundation.AVPlayerActionAtItemEndPause
+import platform.AVFoundation.actionAtItemEnd
 import platform.AVFoundation.AVQueuePlayer
 import platform.AVFoundation.AVURLAsset
 import platform.AVFoundation.addPeriodicTimeObserverForInterval
@@ -220,7 +222,9 @@ object IosPlayer {
     private const val TAG = "IosPlayer"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private val players = listOf(AVQueuePlayer(), AVQueuePlayer())
+    // Paused on the ended item, not dropping it: a repeat-one rewind could otherwise start the item the queue
+    // player is about to drop, and stop silently with the state saying it plays. `advance` unloads it at the end.
+    private val players = listOf(AVQueuePlayer(), AVQueuePlayer()).onEach { it.actionAtItemEnd = AVPlayerActionAtItemEndPause }
 
     /** The player of the current track. The other one is idle, holds the prepared next track, or plays out a crossfade. */
     private var player = players[0]
@@ -474,7 +478,7 @@ object IosPlayer {
         // The system stops the player without asking: a call, an alarm, headphones pulled out.
         players.forEach { observed ->
             notifications.addObserverForName(AVPlayerRateDidChangeNotification, observed, NSOperationQueue.mainQueue) { _ ->
-                // Not the player's own stops: unloading a track, or the queue player dropping one that ended.
+                // Not the player's own stops: unloading a track. A track's end also stops it, harmlessly: `advance` follows.
                 if (observed === player && player.rate == 0f && !unloading && player.currentItem != null) halted()
             }
         }
@@ -673,7 +677,7 @@ object IosPlayer {
 
     fun resume() {
         playWhenLoaded = true
-        // The queue player drops its item when it ends, and a failed load leaves none.
+        // The end of the queue unloads the item, and a failed load leaves none.
         if (player.currentItem == null) {
             // A pause made while the track loads may still be fading: it must not stop the track once it opens.
             fadeJob?.cancel()
@@ -922,8 +926,8 @@ object IosPlayer {
                 val queueWantsPlay = playWhenLoaded && queueJob?.isActive == true
                 pause()
                 if (queueWantsPlay) playWhenLoaded = true
-                // As at a natural end, where the queue player has dropped the item: an item read as twice its length
-                // that stopped at its cut would otherwise resume into its silent tail. The next resume loads it again.
+                // The ended item (or one read as twice its length, stopped at its cut, which would resume into its
+                // silent tail) goes: the next resume loads it again.
                 unloading = true
                 player.replaceCurrentItemWithPlayerItem(null)
                 unloading = false
