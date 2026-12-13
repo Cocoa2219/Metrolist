@@ -356,6 +356,9 @@ final class NavigationProbeController: UIViewController {
 
     private func report() {
         if let navigation: UINavigationController = navigationController {
+            // Swiping right anywhere on a pushed page would go back, taking the swipe from list rows (Play next,
+            // Add to queue); the swipe from the leading edge still goes back.
+            navigation.interactiveContentPopGestureRecognizer?.isEnabled = false
             found?(navigation)
         }
     }
