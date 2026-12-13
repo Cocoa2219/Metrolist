@@ -997,8 +997,6 @@ struct SearchRowList: View {
                     .buttonStyle(.plain)
                     .accessibilityValue(SongRowState.value(item, isCurrent: item.kind == ItemKind.song && player.currentID == item.id, player: player))
                     .songAccessibilityActions(item)
-                    // The lifted preview is the row itself, not the list cell.
-                    .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
                     .itemContextMenu(item)
                 }
                 Divider()

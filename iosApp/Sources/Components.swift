@@ -904,10 +904,27 @@ extension View {
         listStyle(.plain)
             .scrollContentBackground(.hidden)
             .environment(\.defaultMinListRowHeight, 1)
+            .clearsSidebar()
+    }
+
+    /// Keeps a List's cells out from under the open iPad sidebar: a cell spans its list, so swipe buttons
+    /// and drag previews would otherwise start hidden under the sidebar glass.
+    func clearsSidebar() -> some View {
+        modifier(SidebarClearance())
     }
 
     func songAccessibilityActions(_ item: Item, onRemove: (() -> Void)? = nil) -> some View {
         modifier(SongAccessibilityActions(item: item, onRemove: onRemove))
+    }
+}
+
+private struct SidebarClearance: ViewModifier {
+    @Environment(AppModel.self) private var app: AppModel
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.leading, app.sidebarShown ? app.sidebarTrailing : 0)
+            .animation(.snappy(duration: 0.3), value: app.sidebarShown)
     }
 }
 
@@ -1405,8 +1422,11 @@ private struct ItemContextMenuModifier: ViewModifier {
     /// A held song shrinks to its preview card; songs, albums and playlists can then be dragged
     /// onto a sidebar playlist or the mini player.
     func body(content: Content) -> some View {
+        // The lifted and dragged preview is the row itself, not the list cell, which reaches under the iPad sidebar.
+        let shaped = content
+            .contentShape([.contextMenuPreview, .dragPreview], RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
         if item.kind == ItemKind.song {
-            content
+            shaped
                 .draggable(ItemDrag(item)) {
                     // The card the hold shrank the row to is what moves, not the row.
                     SongPreviewCard(item: item, showsAlbumArrow: false)
@@ -1418,13 +1438,13 @@ private struct ItemContextMenuModifier: ViewModifier {
                     SongPreviewCard(item: item, showsAlbumArrow: !onAlbumPage && item.albumId != nil)
                 }
         } else if item.kind == ItemKind.album || item.kind == ItemKind.playlist {
-            content
+            shaped
                 .draggable(ItemDrag(item))
                 .contextMenu {
                     ItemMenu(item: item, app: app, player: player, removal: removal)
                 }
         } else {
-            content.contextMenu {
+            shaped.contextMenu {
                 ItemMenu(item: item, app: app, player: player, removal: removal)
             }
         }

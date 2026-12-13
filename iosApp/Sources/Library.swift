@@ -756,6 +756,7 @@ struct LibraryListView: View {
             }
         }
         .listStyle(.plain)
+        .clearsSidebar()
         .listSectionIndexVisibility(isSectioned ? Visibility.visible : Visibility.hidden)
     }
 
@@ -1394,8 +1395,6 @@ struct LibraryRowButton: View {
                 ItemRow(item: item, artworkSize: artworkSize)
             }
             .buttonStyle(.plain)
-            // The lifted preview is the row itself, not the list cell, which reaches under the iPad sidebar.
-            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
             .itemContextMenu(item, removal: removal)
         }
     }
