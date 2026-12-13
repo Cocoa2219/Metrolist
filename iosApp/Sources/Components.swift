@@ -954,6 +954,7 @@ struct ItemSwipeActions: ViewModifier {
                         onRemove()
                     } label: {
                         Label("remove_from_playlist", systemImage: "trash")
+                            .labelStyle(.iconOnly)
                     }
                     .tint(Color.red)
                     .buttonStyle(.automatic)
@@ -980,6 +981,7 @@ struct ItemSwipeActions: ViewModifier {
             player.toggleFavourite(item)
         } label: {
             Label(title, systemImage: symbol)
+                .labelStyle(.iconOnly)
         }
         .tint(added ? Color.red : Theme.accent)
         .buttonStyle(.automatic)

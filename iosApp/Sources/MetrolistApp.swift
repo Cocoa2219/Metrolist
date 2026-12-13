@@ -504,8 +504,8 @@ struct SidebarAccountRow: View {
             }
             .font(Theme.Fonts.miniPlayerTitle)
             .padding(.horizontal, 24)
-            .padding(.top, 10)
-            .padding(.bottom, 18)
+            .padding(.top, 16)
+            .padding(.bottom, 12)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
