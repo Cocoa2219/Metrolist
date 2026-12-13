@@ -37,6 +37,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import okio.FileSystem
+import okio.Path.Companion.toPath
+import platform.Foundation.NSURL
 
 // Everything that changes the library: the database first, then YouTube Music when an account is
 // logged in, as the Android menus and screens do.
@@ -306,6 +309,7 @@ suspend fun createPlaylist(name: String, cover: String?, syncWithYouTube: Boolea
         Logger.e(e, "LibraryActions") { "Could not store the new playlist" }
         return null
     }
+    if (browseId != null && cover != null) pushCover(browseId, cover)
     return Item(created.id, ItemKind.PLAYLIST, name, null, cover, false, isEditable = true, browseId = browseId)
 }
 
@@ -348,17 +352,30 @@ private suspend fun editablePlaylist(playlistId: String): PlaylistEntity? =
 
 /**
  * Saves Edit details. [cover] is the file URL of a cover chosen on this device, null for the first
- * song's artwork; it is only stored when [coverChanged] and stays on this device. Throws when
- * nothing was saved; false when YouTube Music did not take the new name, which the database has all the same.
+ * song's artwork; it is only stored when [coverChanged], and a synced playlist's goes to YouTube Music too.
+ * Throws when nothing was saved; else the key of the message for a change YouTube Music did not take, or null.
  */
 @Throws(Throwable::class)
-suspend fun editPlaylist(playlistId: String, name: String, cover: String?, coverChanged: Boolean): Boolean {
+suspend fun editPlaylist(playlistId: String, name: String, cover: String?, coverChanged: Boolean): String? {
     if (name.isBlank()) error("Playlist $playlistId can't be edited")
     val playlist = editablePlaylist(playlistId) ?: error("Playlist $playlistId can't be edited")
     val thumbnailUrl = if (coverChanged) cover else playlist.thumbnailUrl
     database.update(playlist.copy(name = name, thumbnailUrl = thumbnailUrl, lastUpdateTime = nowLocalDateTime()))
-    val browseId = playlist.browseId ?: return true
-    return name == playlist.name || YouTube.renamePlaylist(browseId, name).isSuccess
+    val browseId = playlist.browseId ?: return null
+    if (name != playlist.name && YouTube.renamePlaylist(browseId, name).isFailure) return "playlist_rename_failed"
+    if (coverChanged && !pushCover(browseId, cover)) return "playlist_cover_upload_failed"
+    return null
+}
+
+/** Puts the device's cover file at [cover] on the YouTube Music playlist, or its own cover back when null. */
+private suspend fun pushCover(browseId: String, cover: String?): Boolean {
+    if (cover == null) return YouTube.removeThumbnailPlaylist(browseId).isSuccess
+    val image = NSURL.URLWithString(cover)?.path?.let { path ->
+        runCatching { FileSystem.SYSTEM.read(path.toPath()) { readByteArray() } }.getOrNull()
+    } ?: return false
+    return YouTube.uploadCustomThumbnailLink(browseId, image)
+        .onFailure { Logger.e(it, "LibraryActions") { "Could not upload the playlist cover" } }
+        .isSuccess
 }
 
 /** Also deletes the playlist on YouTube Music when it is one of the account's. */

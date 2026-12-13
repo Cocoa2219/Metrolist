@@ -1763,16 +1763,19 @@ struct PlaylistDetailsSheet: View {
         failure = nil
         Task {
             if let playlist {
-                guard let renamed: KotlinBoolean = try? await LibraryActionsKt.editPlaylist(
-                    playlistId: playlist.id, name: title, cover: file, coverChanged: coverChanged
-                ) else {
+                let problem: String?
+                do {
+                    problem = try await LibraryActionsKt.editPlaylist(
+                        playlistId: playlist.id, name: title, cover: file, coverChanged: coverChanged
+                    )
+                } catch {
                     PlaylistDetailsSheet.removeCover(file)
                     saving = false
                     failure = "playlist_save_failed"
                     return
                 }
-                if !renamed.boolValue {
-                    NoticeCenter.shared.show(String(localized: "playlist_rename_failed"), symbol: "exclamationmark.triangle")
+                if let problem {
+                    NoticeCenter.shared.show(String(localized: String.LocalizationValue(problem)), symbol: "exclamationmark.triangle")
                 }
                 if coverChanged {
                     PlaylistDetailsSheet.removeCover(playlist.thumbnail)
