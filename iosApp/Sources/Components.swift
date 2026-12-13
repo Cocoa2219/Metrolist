@@ -920,8 +920,8 @@ struct ItemSwipeActions: ViewModifier {
 
     @Environment(PlayerModel.self) private var player: PlayerModel
 
-    // Each swipe button sets its style back: the album, playlist and Search lists give their rows borderless
-    // buttons, and in those lists the swipe actions never came up.
+    // Each swipe button sets its style and colour back: the album, playlist and Search lists give their rows
+    // borderless buttons (in those lists the swipe actions never came up) and album pages their tint's colours.
     func body(content: Content) -> some View {
         content
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
@@ -934,6 +934,7 @@ struct ItemSwipeActions: ViewModifier {
                     }
                     .tint(Theme.accent)
                     .buttonStyle(.automatic)
+                    .foregroundStyle(Color.white)
                     Button {
                         ItemActions.addToQueue(item)
                     } label: {
@@ -942,6 +943,7 @@ struct ItemSwipeActions: ViewModifier {
                     }
                     .tint(Color.orange)
                     .buttonStyle(.automatic)
+                    .foregroundStyle(Color.white)
                 }
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
@@ -954,6 +956,7 @@ struct ItemSwipeActions: ViewModifier {
                     }
                     .tint(Color.red)
                     .buttonStyle(.automatic)
+                    .foregroundStyle(Color.white)
                 } else if item.kind != ItemKind.song && item.kind != ItemKind.other && LibraryActionsKt.canLike(item: item) {
                     libraryButton
                 }
@@ -979,6 +982,7 @@ struct ItemSwipeActions: ViewModifier {
         }
         .tint(added ? Color.red : Theme.accent)
         .buttonStyle(.automatic)
+        .foregroundStyle(Color.white)
     }
 }
 
@@ -1501,10 +1505,12 @@ private struct ItemContextMenuModifier: ViewModifier {
     /// onto a sidebar playlist or the mini player.
     func body(content: Content) -> some View {
         // The lifted and dragged preview is the row itself, not the list cell, which reaches under the iPad sidebar.
-        let shaped = content
-            .contentShape([.contextMenuPreview, .dragPreview], RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+        let shape: RoundedRectangle = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+        let shaped = content.contentShape([.contextMenuPreview, .dragPreview], shape)
         if item.kind == ItemKind.song {
-            shaped
+            // Not shaped for the drag: the row's shape would cut the dragged card down to a strip of the row.
+            content
+                .contentShape(.contextMenuPreview, shape)
                 .draggable(ItemDrag(item)) {
                     // The card the hold shrank the row to is what moves, not the row.
                     SongPreviewCard(item: item, showsAlbumArrow: false)
