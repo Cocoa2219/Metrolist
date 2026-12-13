@@ -1631,7 +1631,7 @@ private struct ListenTogetherSettingsPage: View {
                             Button(role: .destructive) {
                                 ListenTogetherKt.kick(userId: user.id)
                             } label: {
-                                Label("kick_user", systemImage: "person.badge.minus")
+                                DestructiveLabel("kick_user", systemImage: "person.badge.minus")
                             }
                         } label: {
                             Image(systemName: "ellipsis")

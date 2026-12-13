@@ -1,8 +1,9 @@
 import SwiftUI
 import UIKit
 
-// The Now Playing morph: the artwork flies between the mini player and the Now Playing cover, as one
-// copy drawn above everything. Both real ones are hidden while it flies. Pages use the system zoom.
+// Artwork morphs: the artwork flies between the mini player and the Now Playing cover, and between a
+// tile and the cover of the page it opens, as one copy drawn above everything. Both real ones are hidden
+// while it flies. The page itself is revealed around the flight by `PageReveal`.
 
 enum MorphID: Hashable {
     case item(String)
@@ -22,6 +23,10 @@ enum MorphID: Hashable {
 enum MorphRole {
     case mini
     case cover
+    /// A tile's artwork, inside an opener.
+    case link
+    /// The cover (or artist picture) at the top of an item's page.
+    case header
 }
 
 struct MorphShadow: Equatable {
@@ -32,6 +37,7 @@ struct MorphShadow: Equatable {
 
 enum MorphFade: Equatable {
     case bottom(from: CGFloat)
+    case trailing(from: CGFloat)
 }
 
 struct MorphStyle: Equatable {
@@ -70,8 +76,6 @@ final class MorphAnchor {
     /// Global.
     @ObservationIgnored var frame: CGRect = CGRect.zero
     @ObservationIgnored weak var morph: MorphCoordinator?
-    /// The opener whose zoom source this is (set by ZoomSource).
-    @ObservationIgnored weak var slot: MorphSlot?
     @ObservationIgnored private var url: String?
     @ObservationIgnored private var image: Image?
     @ObservationIgnored private var imageURL: String?
@@ -91,13 +95,14 @@ final class MorphAnchor {
     }
 
     var placeholder: Image? {
-        guard let id: MorphID = id else { return nil }
+        // A tile always shows its own image.
+        guard role != MorphRole.link, let id: MorphID = id else { return nil }
         return morph?.heldImage(for: id)
     }
 
     /// Called by the `RemoteImage` inside the anchor.
     func show(url: String?) {
-        if let old: String = self.url, old != url, let id: MorphID = id {
+        if let old: String = self.url, old != url, role != MorphRole.link, let id: MorphID = id {
             morph?.dropHeld(id)
         }
         self.url = url
@@ -114,8 +119,21 @@ final class MorphAnchor {
 @MainActor
 final class MorphSlot {
     weak var anchor: MorphAnchor?
-    /// The zoom source of this opener: unique per tile, so an item on two shelves zooms from the one tapped.
-    let zoomID: UUID = UUID()
+}
+
+/// One pushed album, playlist or artist page.
+@MainActor
+final class MorphPage {
+    let route: Route
+    let tab: AppTab
+    weak var header: MorphAnchor?
+    /// The tile the page was opened from; it closes back into it.
+    weak var source: MorphAnchor?
+
+    init(route: Route, tab: AppTab) {
+        self.route = route
+        self.tab = tab
+    }
 }
 
 @MainActor
@@ -143,6 +161,8 @@ final class MorphCoordinator {
     @ObservationIgnored private var held: (id: MorphID, image: Image)?
     @ObservationIgnored private var serial: Int = 0
     @ObservationIgnored private var timer: Task<Void, Never>?
+    /// Runs once, when a forward flight's landing element first has a frame: the page reveal starts on the same frame.
+    @ObservationIgnored var onLanding: (() -> Void)?
 
     // MARK: Anchors
 
@@ -156,6 +176,8 @@ final class MorphCoordinator {
             }
         case .cover:
             cover = anchor
+        case .link, .header:
+            break
         }
         moved(anchor)
     }
@@ -167,6 +189,10 @@ final class MorphCoordinator {
         let target: MorphGeometry = anchor.geometry
         if landing === anchor, let to: MorphGeometry = next.to, MorphCoordinator.same(to, target) {
             return
+        }
+        if next.to == nil, let start: () -> Void = onLanding {
+            onLanding = nil
+            start()
         }
         landing = anchor
         next.to = target
@@ -191,7 +217,7 @@ final class MorphCoordinator {
     }
 
     func imageLoaded(_ anchor: MorphAnchor) {
-        if anchor.role == MorphRole.cover, let id: MorphID = anchor.id {
+        if anchor.role == MorphRole.cover || anchor.role == MorphRole.header, let id: MorphID = anchor.id {
             dropHeld(id)
         }
         guard var next: MorphFlight = flight, let image: Image = anchor.picture else { return }
@@ -222,6 +248,21 @@ final class MorphCoordinator {
         begin(MorphID.nowPlaying, from: from, to: to, landingRole: MorphRole.mini)
     }
 
+    /// A tile's artwork flies to the cover of the page it opened. False when nothing flies.
+    @discardableResult
+    func beginPage(_ id: MorphID, from tile: MorphAnchor) -> Bool {
+        begin(id, from: tile, to: nil, landingRole: MorphRole.header)
+    }
+
+    /// The page's cover flies back into the tile it was opened from.
+    @discardableResult
+    func beginPageClose(from header: MorphAnchor, to tile: MorphAnchor) -> Bool {
+        guard let id: MorphID = header.id, begin(id, from: header, to: tile, landingRole: MorphRole.link) else { return false }
+        // Tiles do not read `hiddenID`.
+        setHidden(tile, true)
+        return true
+    }
+
     func landed(_ serial: Int) {
         if flight?.serial == serial {
             finishNow()
@@ -232,6 +273,7 @@ final class MorphCoordinator {
     func finishNow() {
         timer?.cancel()
         timer = nil
+        onLanding = nil
         let flew: Bool = flight != nil
         let leaving: MorphAnchor? = flew && reverse ? start : nil
         var transaction: Transaction = Transaction()
@@ -260,11 +302,12 @@ final class MorphCoordinator {
         }
     }
 
-    private func begin(_ id: MorphID, from origin: MorphAnchor, to fixed: MorphAnchor?, landingRole role: MorphRole) {
+    @discardableResult
+    private func begin(_ id: MorphID, from origin: MorphAnchor, to fixed: MorphAnchor?, landingRole role: MorphRole) -> Bool {
         finishNow()
-        guard !UIAccessibility.isReduceMotionEnabled, usable(origin) else { return }
+        guard !UIAccessibility.isReduceMotionEnabled, usable(origin) else { return false }
         if let fixed, !usable(fixed) {
-            return
+            return false
         }
         let image: Image? = origin.picture
         serial += 1
@@ -304,6 +347,7 @@ final class MorphCoordinator {
             guard !Task.isCancelled, self.flight?.serial == number else { return }
             self.finishNow()
         }
+        return true
     }
 
     private func setHidden(_ anchor: MorphAnchor?, _ hidden: Bool) {
@@ -312,8 +356,8 @@ final class MorphCoordinator {
         }
     }
 
-    /// Laid out and at least half on screen.
-    private func usable(_ anchor: MorphAnchor) -> Bool {
+    /// Laid out and at least half on screen: what a flight starts from or lands on.
+    func usable(_ anchor: MorphAnchor) -> Bool {
         let frame: CGRect = anchor.frame
         guard frame.width > 1, frame.height > 1 else { return false }
         guard !bounds.isEmpty else { return true }
@@ -338,10 +382,10 @@ extension EnvironmentValues {
     @Entry var morphSlot: MorphSlot? = nil
     /// Set by `RouteView` on album, playlist and artist pages.
     @Entry var morphHeaderID: MorphID? = nil
+    /// Set by `RouteView` on album, playlist and artist pages; their header anchor registers with it.
+    @Entry var morphPage: MorphPage? = nil
     /// Set on the mini player's neighbour rows: they are never the element that flies.
     @Entry var morphDisabled: Bool = false
-    /// Set by `TabRoot`: the namespace of the page zoom transitions.
-    @Entry var zoomNamespace: Namespace.ID? = nil
 }
 
 extension View {
@@ -350,9 +394,9 @@ extension View {
         modifier(MorphAnchorModifier(id: id, role: role, style: style, active: active))
     }
 
-    /// Marks an opener's artwork as where its page zooms from. Does nothing outside an opener (`MorphSource`).
-    func morphLink(_ enabled: Bool = true, radius: CGFloat, circular: Bool = false) -> some View {
-        modifier(MorphLinkModifier(enabled: enabled, radius: radius, circular: circular))
+    /// Marks an opener's artwork as where its page grows from. Does nothing outside an opener (`MorphSource`) or with a nil id.
+    func morphLink(_ id: MorphID?, radius: CGFloat, circular: Bool = false) -> some View {
+        modifier(MorphLinkModifier(id: id, radius: radius, circular: circular))
     }
 }
 
@@ -375,49 +419,62 @@ private struct MorphAnchorModifier: ViewModifier {
 }
 
 private struct MorphLinkModifier: ViewModifier {
-    let enabled: Bool
+    let id: MorphID?
     let radius: CGFloat
     let circular: Bool
 
+    @Environment(AppModel.self) private var app: AppModel?
     @Environment(\.morphSlot) private var slot: MorphSlot?
     @Environment(\.morphDisabled) private var disabled: Bool
-    @Environment(\.zoomNamespace) private var zoomNamespace: Namespace.ID?
 
     func body(content: Content) -> some View {
-        if enabled, !disabled, let slot {
-            content.modifier(ZoomSource(slot: slot, namespace: zoomNamespace, radius: radius, circular: circular))
+        if let id, !disabled, let slot, let app {
+            // A radius past half the size clamps to a circle.
+            content.modifier(TileSource(slot: slot, id: id, style: MorphStyle(radius: circular ? 10_000 : radius), app: app))
         } else {
             content
         }
     }
 }
 
-/// A tile's artwork is where its page grows from.
-private struct ZoomSource: ViewModifier {
+/// A tile's artwork: where its page grows from and its cover flies from, and where both return on close.
+private struct TileSource: ViewModifier {
     let slot: MorphSlot
-    let namespace: Namespace.ID?
-    let radius: CGFloat
-    let circular: Bool
+    let id: MorphID
+    let style: MorphStyle
+    let app: AppModel
 
-    /// Gives the opener a handle on this artwork, which `AppModel.open` reads the zoom source from.
     @State private var anchor: MorphAnchor = MorphAnchor()
 
     func body(content: Content) -> some View {
-        Group {
-            if let namespace {
-                content.matchedTransitionSource(id: slot.zoomID, in: namespace) { (source: EmptyMatchedTransitionSourceConfiguration) in
-                    // The zoom scales this shape up with the growing page, so a circle (an artist's round tile)
-                    // stays a giant circle or capsule all the way; artists take the card's rounded square instead.
-                    source.clipShape(RoundedRectangle(cornerRadius: circular ? Theme.Radius.card : radius, style: RoundedCornerStyle.continuous))
+        let anchor: MorphAnchor = configured()
+        return content
+            // `RemoteImage` reports its image to it: the picture that flies.
+            .environment(\.morphAnchor, anchor)
+            .opacity(anchor.isHidden ? 0 : 1)
+            .animation(nil, value: anchor.isHidden)
+            .onGeometryChange(
+                for: CGRect.self,
+                of: { (proxy: GeometryProxy) -> CGRect in proxy.frame(in: .global) },
+                action: { (frame: CGRect) in
+                    // Unobserved; the two calls cost a nil check unless a close is landing on this tile.
+                    anchor.frame = frame
+                    app.morph.moved(anchor)
+                    app.reveal.tileMoved(anchor)
                 }
-            } else {
-                content
+            )
+            .onAppear {
+                slot.anchor = anchor
             }
-        }
-        .onAppear {
-            anchor.slot = slot
-            slot.anchor = anchor
-        }
+    }
+
+    private func configured() -> MorphAnchor {
+        anchor.id = id
+        anchor.role = MorphRole.link
+        anchor.style = style
+        anchor.isActive = true
+        anchor.morph = app.morph
+        return anchor
     }
 }
 
@@ -434,6 +491,7 @@ private struct MorphAnchored: ViewModifier {
     let active: Bool
     let morph: MorphCoordinator
 
+    @Environment(\.morphPage) private var page: MorphPage?
     @State private var anchor: MorphAnchor = MorphAnchor()
 
     func body(content: Content) -> some View {
@@ -466,11 +524,14 @@ private struct MorphAnchored: ViewModifier {
         anchor.style = style
         anchor.isActive = active
         anchor.morph = morph
+        if role == MorphRole.header {
+            page?.header = anchor
+        }
         return anchor
     }
 }
 
-/// An opener built by hand (a Button that calls `AppModel.open`): its page zooms from the artwork in it.
+/// An opener built by hand (a Button that calls `AppModel.open`): its page grows from the artwork in it.
 struct MorphSource<Content: View>: View {
     @ViewBuilder let content: (MorphSlot) -> Content
 
@@ -529,7 +590,7 @@ private struct MorphCopy: View {
             .overlay {
                 picture
             }
-            .clipShape(RoundedRectangle(cornerRadius: shown.radius, style: .continuous))
+            .clipShape(MorphClip(radius: shown.radius))
             .mask {
                 fadeMask
             }
@@ -566,9 +627,14 @@ private struct MorphCopy: View {
 
     private static func gradient(_ fade: MorphFade) -> LinearGradient {
         let from: CGFloat
+        let horizontal: Bool
         switch fade {
         case .bottom(let start):
             from = start
+            horizontal = false
+        case .trailing(let start):
+            from = start
+            horizontal = true
         }
         return LinearGradient(
             stops: [
@@ -576,8 +642,8 @@ private struct MorphCopy: View {
                 Gradient.Stop(color: Color.black, location: from),
                 Gradient.Stop(color: Color.black.opacity(0), location: 1)
             ],
-            startPoint: UnitPoint.top,
-            endPoint: UnitPoint.bottom
+            startPoint: horizontal ? UnitPoint.leading : UnitPoint.top,
+            endPoint: horizontal ? UnitPoint.trailing : UnitPoint.bottom
         )
     }
 
@@ -593,5 +659,27 @@ private struct MorphCopy: View {
                 morph.landed(flight.serial)
             }
         }
+    }
+}
+
+/// Rounded corners, and an exact circle once the radius reaches half the side (an artist's round tile).
+struct MorphClip: Shape {
+    var radius: CGFloat
+
+    var animatableData: CGFloat {
+        get { radius }
+        set { radius = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        MorphClip.path(rect, radius: radius)
+    }
+
+    static func path(_ rect: CGRect, radius: CGFloat) -> Path {
+        let half: CGFloat = min(rect.width, rect.height) / 2
+        if radius >= half - 0.5 {
+            return RoundedRectangle(cornerRadius: half, style: .circular).path(in: rect)
+        }
+        return RoundedRectangle(cornerRadius: max(radius, 0), style: .continuous).path(in: rect)
     }
 }

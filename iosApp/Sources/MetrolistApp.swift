@@ -140,7 +140,7 @@ struct MainTabs: View {
                 app.setPadLayout(pad)
             }
             .onChange(of: app.selectedTab) {
-                app.morph.finishNow()
+                app.endTransitions()
             }
             .task(id: app.reloadKey) {
                 await app.observePlaylists()
@@ -297,9 +297,8 @@ struct MainTabs: View {
     // The sections exist on iPad only: on Phone their tabs would spill into the tab bar and "More".
 
     private var librarySection: some TabContent<AppTab> {
-        // Not "Library": iPadOS puts a selected sidebar tab's section on the tab bar by its title, which
-        // would read as a second Library tab.
-        TabSection("sidebar_collection") {
+        // Not "Library", which would read as a second Library tab wherever the header shows the section's name.
+        TabSection {
             sidebarTab(AppTab.playlists, shown: true)
             sidebarTab(AppTab.artists, shown: true)
             sidebarTab(AppTab.albums, shown: true)
@@ -309,6 +308,11 @@ struct MainTabs: View {
             sidebarTab(AppTab.history, shown: true)
             sidebarTab(AppTab.podcasts, shown: false)
             sidebarTab(AppTab.stats, shown: false)
+        } header: {
+            sectionHeader("sidebar_collection", holds: [
+                AppTab.playlists, AppTab.artists, AppTab.albums, AppTab.songs, AppTab.liked,
+                AppTab.downloaded, AppTab.history, AppTab.podcasts, AppTab.stats,
+            ].contains(app.selectedTab))
         }
         .customizationID("section.library")
         .defaultVisibility(.hidden, for: .tabBar)
@@ -316,11 +320,13 @@ struct MainTabs: View {
     }
 
     private var exploreSection: some TabContent<AppTab> {
-        TabSection("explore") {
+        TabSection {
             sidebarTab(AppTab.charts, shown: false)
             sidebarTab(AppTab.newReleases, shown: false)
             // Shown, so that the section is not an empty header until something is ticked on.
             sidebarTab(AppTab.moods, shown: true)
+        } header: {
+            sectionHeader("explore", holds: [AppTab.charts, AppTab.newReleases, AppTab.moods].contains(app.selectedTab))
         }
         .customizationID("section.explore")
         .defaultVisibility(.hidden, for: .tabBar)
@@ -328,7 +334,7 @@ struct MainTabs: View {
     }
 
     private var playlistsSection: some TabContent<AppTab> {
-        TabSection("playlists") {
+        TabSection {
             Tab(AppTab.allPlaylists.titleKey, systemImage: AppTab.allPlaylists.symbol, value: AppTab.allPlaylists) {
                 root(AppTab.allPlaylists)
             }
@@ -340,6 +346,8 @@ struct MainTabs: View {
                         app.drop(ItemDrag.items(drags), on: playlist)
                     }
             }
+        } header: {
+            sectionHeader("playlists", holds: isPlaylistsSectionTab(app.selectedTab))
         }
         .sectionActions {
             Button {
@@ -352,6 +360,26 @@ struct MainTabs: View {
         .customizationBehavior(.disabled, for: .tabBar)
         .defaultVisibility(.hidden, for: .tabBar)
         .hidden(!usesPadLayout)
+    }
+
+    /// iPadOS puts a section on the top tab bar, labelled by its header, while one of its tabs is selected:
+    /// there it is named after that tab. The sidebar, where the tab bar is hidden, keeps the section's name.
+    private func sectionHeader(_ titleKey: LocalizedStringKey, holds selected: Bool) -> Text {
+        if app.sidebarShown || !selected {
+            return Text(titleKey)
+        }
+        if case .playlist(let id) = app.selectedTab,
+           let playlist: SidebarPlaylist = app.sidebarPlaylists.first(where: { (candidate: SidebarPlaylist) -> Bool in candidate.id == id }) {
+            return Text(verbatim: playlist.title)
+        }
+        return Text(app.selectedTab.titleKey)
+    }
+
+    private func isPlaylistsSectionTab(_ tab: AppTab) -> Bool {
+        if case .playlist = tab {
+            return true
+        }
+        return tab == AppTab.allPlaylists
     }
 
     /// A sidebar destination; the user can tick it on or off and drag it to the top tab bar.
@@ -423,13 +451,22 @@ struct TabRoot: View {
     let showsPadMiniPlayer: Bool
 
     @Environment(AppModel.self) private var app: AppModel
-    @Namespace private var zoomNamespace: Namespace.ID
 
     var body: some View {
         NavigationStack(path: path) {
-            screen.offlineBanner().browseDestinations()
+            screen.offlineBanner().browseDestinations(tab: tab)
+                .background {
+                    NavigationProbe { (navigation: UINavigationController) in
+                        app.reveal.register(navigation, for: tab)
+                    }
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
+                }
         }
-        .environment(\.zoomNamespace, zoomNamespace)
+        // Pages opened from a tile grow out of it over the stack's own (un-animated) push.
+        .overlay {
+            PageRevealLayer(tab: tab)
+        }
         // A different account or data source invalidates everything that was loaded.
         .id(app.reloadKey)
 

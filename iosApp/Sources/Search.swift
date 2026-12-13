@@ -869,7 +869,7 @@ extension SearchSuggestionList {
                 Button(role: .destructive) {
                     onForget(suggestion)
                 } label: {
-                    Label("remove_from_history", systemImage: "trash")
+                    DestructiveLabel("remove_from_history", systemImage: "trash")
                 }
             }
         }

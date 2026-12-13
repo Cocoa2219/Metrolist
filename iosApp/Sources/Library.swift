@@ -945,7 +945,7 @@ struct LibraryListView: View {
             Button(role: .destructive) {
                 confirmClear = true
             } label: {
-                Label(clearTitle, systemImage: "trash")
+                DestructiveLabel(clearTitle, systemImage: "trash")
             }
             .disabled(libraryEmpty)
         } label: {

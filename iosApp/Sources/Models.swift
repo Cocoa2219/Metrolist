@@ -336,8 +336,7 @@ final class AppModel {
     /// One navigation path per tab.
     var paths: [AppTab: [Route]] = [:]
     let morph: MorphCoordinator = MorphCoordinator()
-    /// The tile each open page grew from.
-    @ObservationIgnored var zoomSources: [Route: UUID] = [:]
+    let reveal: PageReveal = PageReveal()
     /// Whether the iPad shell (sidebar or top tab bar) is up rather than the Phone tab bar.
     private(set) var padLayout: Bool = UIDevice.current.userInterfaceIdiom == .pad
     /// The library playlists listed in the sidebar.
@@ -501,7 +500,7 @@ final class AppModel {
 
     func setSampleMode(_ enabled: Bool) {
         guard enabled != sampleMode else { return }
-        morph.finishNow()
+        endTransitions()
         // Ids from one source mean nothing in the other.
         paths = [:]
         showNowPlaying = false
@@ -512,6 +511,7 @@ final class AppModel {
     /// Phone has only the fixed tabs, so a sidebar destination moves onto the Library tab's stack.
     func setPadLayout(_ pad: Bool) {
         if pad != padLayout {
+            endTransitions()
             padLayout = pad
         }
         let tab: AppTab = selectedTab
@@ -600,17 +600,120 @@ final class AppModel {
         sidebarCovers[thumbnail] = cover.withRenderingMode(.alwaysOriginal)
     }
 
+    /// Ends page reveals and artwork flights within one frame.
+    func endTransitions() {
+        morph.finishNow()
+        reveal.finishNow()
+    }
+
     /// Pushes a page on the current tab, closing Now Playing if it is up.
-    /// `anchor` is the artwork that was tapped; the page zooms out of it.
+    /// `anchor` is the artwork that was tapped: an album, playlist or artist page grows out of it as a card.
     func open(_ route: Route, from anchor: MorphAnchor? = nil) {
+        // A tile in Now Playing or a sheet is not on the tab's stack.
+        let covered: Bool = showNowPlaying || showAccount
         showNowPlaying = false
         showAccount = false
-        var path: [Route] = paths[selectedTab] ?? []
+        let tab: AppTab = selectedTab
+        var path: [Route] = paths[tab] ?? []
         guard path.last != route else { return }
-        // The page grows from the tile with the system zoom; `RouteView` reads the source back.
-        zoomSources[route] = anchor?.slot?.zoomID
         path.append(route)
-        paths[selectedTab] = path
+        reveal.finishNow()
+        guard !covered, let tile: MorphAnchor = anchor, let id: MorphID = MorphID(route), tile.id == id,
+              let stack: CGRect = reveal.stackFrame(tab), tile.frame.width > 1, stack.intersects(tile.frame),
+              let snapshot: UIView = reveal.snapshot(tab, afterUpdates: false) else {
+            paths[tab] = path
+            return
+        }
+        let reduce: Bool = UIAccessibility.isReduceMotionEnabled
+        // The hole starts exactly on the tile, under its flying copy.
+        let serial: Int = reveal.show(
+            tab: tab,
+            kind: reduce ? PageReveal.Kind.fade : PageReveal.Kind.open,
+            snapshot: snapshot,
+            stack: stack,
+            card: reduce ? stack : tile.frame,
+            radius: reduce ? 0 : tile.geometry.radius
+        )
+        reveal.expect(route, tab: tab, tile: tile)
+        var transaction: Transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            paths[tab] = path
+        }
+        if reduce {
+            reveal.onShown = { [weak self] in
+                self?.reveal.fade()
+            }
+        } else if tile.picture != nil, morph.beginPage(id, from: tile) {
+            // One clock: the hole grows from the frame the cover starts flying on.
+            morph.onLanding = { [weak self] in
+                self?.reveal.grow(serial)
+            }
+            reveal.growSoon(serial)
+        } else {
+            reveal.growSoon(serial)
+        }
+    }
+
+    /// The back button of a page opened from a tile: the page shrinks back into the tile while its cover
+    /// flies home, then it is gone. Always pops once (or plainly) unless a close is already under way.
+    func closePage(_ page: MorphPage) {
+        let tab: AppTab = page.tab
+        guard !reveal.closing, var path: [Route] = paths[tab], !path.isEmpty else { return }
+        path.removeLast()
+        endTransitions()
+        let reduce: Bool = UIAccessibility.isReduceMotionEnabled
+        let tile: MorphAnchor? = page.source
+        guard page.route == paths[tab]?.last, let stack: CGRect = reveal.stackFrame(tab),
+              reduce || tile.map({ (t: MorphAnchor) -> Bool in t.frame.width > 1 && stack.intersects(t.frame) }) == true else {
+            paths[tab] = path
+            return
+        }
+        // Only a cover that will fly is hidden from the snapshot: `beginPageClose` needs both ends usable.
+        let flies: Bool = !reduce && tile.map({ (t: MorphAnchor) -> Bool in morph.usable(t) }) == true
+        // Strong: the page and its header leave with the pop, the flight starts after it.
+        let header: MorphAnchor? = !flies ? nil : page.header.flatMap { (h: MorphAnchor) -> MorphAnchor? in
+            h.picture != nil && h.id != nil && morph.usable(h) && stack.intersects(h.frame) ? h : nil
+        }
+        reveal.closing = true
+        // Hidden in the snapshot, or a second cover would shrink away inside the card.
+        header?.isHidden = true
+        Task { @MainActor [weak self] in
+            // One frame, for the hidden cover to reach the screen.
+            try? await Task.sleep(for: .milliseconds(17))
+            guard let self else { return }
+            let stillClosing: Bool = self.reveal.closing && self.paths[tab]?.last == page.route
+            guard stillClosing, let snapshot: UIView = self.reveal.snapshot(tab, afterUpdates: true) else {
+                header?.isHidden = false
+                self.reveal.closing = false
+                if self.paths[tab]?.last == page.route {
+                    self.paths[tab] = path
+                }
+                return
+            }
+            self.reveal.show(tab: tab, kind: reduce ? PageReveal.Kind.fade : PageReveal.Kind.close, snapshot: snapshot, stack: stack, card: stack, radius: 0)
+            var transaction: Transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                self.paths[tab] = path
+            }
+            if reduce {
+                self.reveal.onShown = { [weak self] in
+                    self?.reveal.fade()
+                }
+                return
+            }
+            guard let tile else {
+                self.reveal.finishNow()
+                return
+            }
+            if let header {
+                self.morph.beginPageClose(from: header, to: tile)
+            }
+            self.reveal.onShown = { [weak self] in
+                self?.reveal.shrink(into: tile)
+            }
+        }
     }
 
     /// `panel` nil reopens on the panel left showing.

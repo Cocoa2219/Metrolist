@@ -52,7 +52,8 @@ struct RemoteImage: View {
     private var placeholder: some View {
         // The image a flight arrived with stands in until this size of it has loaded; with no image at
         // all (nothing playing) it would show the last track's.
-        if url != nil, let held: Image = anchor?.placeholder {
+        // A page's skeleton cover (no URL yet) keeps the picture its tile's flight left.
+        if url != nil || anchor?.role == MorphRole.header, let held: Image = anchor?.placeholder {
             held.resizable().aspectRatio(contentMode: .fill)
         } else if url == nil {
             Rectangle().fill(.quaternary)
@@ -186,7 +187,7 @@ struct ItemArtwork: View {
 
     var body: some View {
         if Route(item) != nil {
-            artwork.morphLink(radius: radius, circular: item.kind == ItemKind.artist)
+            artwork.morphLink(MorphID.item(item.id), radius: radius, circular: item.kind == ItemKind.artist)
         } else {
             artwork
         }
@@ -466,13 +467,14 @@ struct GlassChipLabel: View {
 struct SquareCard: View {
     let item: Item
     var size: CGFloat? = Theme.Size.card
-    /// Pads a 16:9 card to a square card's height, for a carousel that mixes both (`[Item].mixesVideoFrames`).
+    /// Centres a 16:9 frame in a square-tall slot, for a carousel that mixes both (`[Item].mixesVideoFrames`).
     var reservesSquare: Bool = false
 
     var body: some View {
         VStack(alignment: isArtist ? .center : .leading, spacing: Theme.Spacing.cardTextGap) {
             // Nil fills the card's width, so a video frame keeps the card width at 16:9.
             ItemArtwork(item: item, size: item.hasVideoFrame ? nil : size)
+                .frame(height: reservesSquare && item.hasVideoFrame ? size : nil)
             VStack(alignment: isArtist ? .center : .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     DownloadMark(item: item)
@@ -495,7 +497,6 @@ struct SquareCard: View {
             .frame(maxWidth: .infinity, alignment: isArtist ? .center : .leading)
         }
         .frame(width: size)
-        .padding(.bottom, reservesSquare && item.hasVideoFrame ? (size ?? 0) * 7 / 16 : 0)
         .contentShape(.rect)
     }
 
@@ -537,7 +538,7 @@ struct TopPickCard: View {
             RemoteImage(url: item.thumbnail, pixels: Int(Theme.Size.topPickWidth * displayScale))
                 .frame(width: Theme.Size.topPickWidth, height: Theme.Size.topPickWidth * (item.hasVideoFrame ? 9.0 / 16.0 : 1))
                 .clipped()
-                .morphLink(Route(item) != nil, radius: Theme.Radius.topPick)
+                .morphLink(Route(item) == nil ? nil : MorphID.item(item.id), radius: Theme.Radius.topPick)
             footer
         }
         .frame(width: Theme.Size.topPickWidth, height: Theme.Size.topPickHeight)
@@ -939,6 +940,33 @@ struct ItemRemoval {
     let action: () -> Void
 }
 
+/// A destructive action's label. Menus colour only the text of a destructive button and template
+/// the symbol in the primary colour, so the symbol is drawn red as an original-rendered image.
+struct DestructiveLabel: View {
+    let title: LocalizedStringKey
+    let systemImage: String
+
+    /// A disabled entry keeps the menu's dimmed template symbol rather than a red one.
+    @Environment(\.isEnabled) private var isEnabled: Bool
+
+    init(_ title: LocalizedStringKey, systemImage: String) {
+        self.title = title
+        self.systemImage = systemImage
+    }
+
+    var body: some View {
+        Label {
+            Text(title)
+        } icon: {
+            if isEnabled, let image: UIImage = UIImage(systemName: systemImage)?.withTintColor(UIColor.systemRed, renderingMode: .alwaysOriginal) {
+                Image(uiImage: image)
+            } else {
+                Image(systemName: systemImage)
+            }
+        }
+    }
+}
+
 /// The standard actions for an item, as menu content. Takes the models as arguments because menu
 /// content is built outside the view that declares it.
 struct ItemMenu: View {
@@ -985,7 +1013,7 @@ struct ItemMenu: View {
                 Button(role: .destructive) {
                     removal.action()
                 } label: {
-                    Label(removal.title, systemImage: "trash")
+                    DestructiveLabel(removal.title, systemImage: "trash")
                 }
             }
         }
@@ -1727,67 +1755,10 @@ struct ItemGrid: View {
 
 extension View {
     /// Registers the pages behind `Route`; applied by the shell to every tab's root.
-    func browseDestinations() -> some View {
+    func browseDestinations(tab: AppTab) -> some View {
         navigationDestination(for: Route.self) { route in
-            RouteView(route: route)
+            RouteView(route: route, tab: tab)
         }
-    }
-}
-
-/// A page opened from a tile zooms out of it, and back into it when it closes.
-private struct ZoomDestination: ViewModifier {
-    let source: UUID?
-    let namespace: Namespace.ID?
-    /// Grown from a round tile (an artist): the page starts as that circle and squares off as it opens.
-    var circular: Bool = false
-
-    @State private var squared: Bool = false
-
-    func body(content: Content) -> some View {
-        if let source, let namespace {
-            if circular {
-                content
-                    .mask {
-                        CircleToPage(progress: squared ? 1 : 0).ignoresSafeArea()
-                    }
-                    .navigationTransition(.zoom(sourceID: source, in: namespace))
-                    .onAppear {
-                        guard !squared else { return }
-                        withAnimation(.smooth(duration: 0.5)) {
-                            squared = true
-                        }
-                    }
-            } else {
-                content.navigationTransition(.zoom(sourceID: source, in: namespace))
-            }
-        } else {
-            content
-        }
-    }
-}
-
-/// The zoom fits the tile to the top of the page across its width: at 0 a circle that wide at the top,
-/// at 1 the whole page.
-private struct CircleToPage: Shape {
-    var progress: CGFloat
-
-    var animatableData: CGFloat {
-        get { progress }
-        set { progress = newValue }
-    }
-
-    func path(in rect: CGRect) -> Path {
-        let side: CGFloat = min(rect.width, rect.height)
-        let height: CGFloat = side + (rect.height - side) * progress
-        let frame: CGRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: height)
-        let start: CGRect = CGRect(x: rect.midX - side / 2, y: rect.minY, width: side, height: side)
-        let box: CGRect = CGRect(
-            x: start.minX + (frame.minX - start.minX) * progress,
-            y: rect.minY,
-            width: start.width + (frame.width - start.width) * progress,
-            height: height
-        )
-        return RoundedRectangle(cornerRadius: side / 2 * (1 - progress), style: .continuous).path(in: box)
     }
 }
 
@@ -1795,18 +1766,32 @@ struct RouteView: View {
     let route: Route
 
     @Environment(AppModel.self) private var app: AppModel
-    @Environment(\.zoomNamespace) private var zoomNamespace: Namespace.ID?
+    /// Album, playlist and artist pages: their header and the tile they grew from (`PageReveal`).
+    @State private var morphPage: MorphPage
 
-    var body: some View {
-        page
-            .offlineBanner()
-            .modifier(ZoomDestination(source: app.zoomSources[route], namespace: zoomNamespace, circular: isArtist))
-            .environment(\.morphHeaderID, MorphID(route))
+    init(route: Route, tab: AppTab) {
+        self.route = route
+        _morphPage = State(initialValue: MorphPage(route: route, tab: tab))
     }
 
-    private var isArtist: Bool {
-        if case .artist = route { return true }
-        return false
+    var body: some View {
+        let id: MorphID? = MorphID(route)
+        page
+            .offlineBanner()
+            .environment(\.morphHeaderID, id)
+            .environment(\.morphPage, morphPage)
+            .background {
+                if id != nil {
+                    BackAction {
+                        app.closePage(morphPage)
+                    }
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
+                }
+            }
+            .onAppear {
+                app.reveal.adopt(morphPage)
+            }
     }
 
     @ViewBuilder
