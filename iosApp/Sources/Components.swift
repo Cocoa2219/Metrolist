@@ -959,27 +959,10 @@ extension View {
         listStyle(.plain)
             .scrollContentBackground(.hidden)
             .environment(\.defaultMinListRowHeight, 1)
-            .clearsSidebar()
-    }
-
-    /// Keeps a List's cells out from under the open iPad sidebar: a cell spans its list, so swipe buttons
-    /// and drag previews would otherwise start hidden under the sidebar glass.
-    func clearsSidebar() -> some View {
-        modifier(SidebarClearance())
     }
 
     func songAccessibilityActions(_ item: Item, onRemove: (() -> Void)? = nil) -> some View {
         modifier(SongAccessibilityActions(item: item, onRemove: onRemove))
-    }
-}
-
-private struct SidebarClearance: ViewModifier {
-    @Environment(AppModel.self) private var app: AppModel
-
-    func body(content: Content) -> some View {
-        content
-            .padding(.leading, app.sidebarShown ? app.sidebarTrailing : 0)
-            .animation(.snappy(duration: 0.3), value: app.sidebarShown)
     }
 }
 

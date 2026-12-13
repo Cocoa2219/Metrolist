@@ -756,7 +756,6 @@ struct LibraryListView: View {
             }
         }
         .listStyle(.plain)
-        .clearsSidebar()
         .listSectionIndexVisibility(isSectioned ? Visibility.visible : Visibility.hidden)
     }
 
