@@ -299,10 +299,7 @@ struct MainTabs: View {
 
     private var librarySection: some TabContent<AppTab> {
         // Not "Library", which would read as a second Library tab wherever the header shows the section's name.
-        TabSection(sectionTitle("sidebar_collection", holds: [
-            AppTab.playlists, AppTab.artists, AppTab.albums, AppTab.songs, AppTab.liked,
-            AppTab.downloaded, AppTab.history, AppTab.podcasts, AppTab.stats,
-        ].contains(app.selectedTab))) {
+        TabSection("sidebar_collection") {
             sidebarTab(AppTab.playlists, shown: true)
             sidebarTab(AppTab.artists, shown: true)
             sidebarTab(AppTab.albums, shown: true)
@@ -319,7 +316,7 @@ struct MainTabs: View {
     }
 
     private var exploreSection: some TabContent<AppTab> {
-        TabSection(sectionTitle("explore", holds: [AppTab.charts, AppTab.newReleases, AppTab.moods].contains(app.selectedTab))) {
+        TabSection("explore") {
             sidebarTab(AppTab.charts, shown: false)
             sidebarTab(AppTab.newReleases, shown: false)
             // Shown, so that the section is not an empty header until something is ticked on.
@@ -331,7 +328,7 @@ struct MainTabs: View {
     }
 
     private var playlistsSection: some TabContent<AppTab> {
-        TabSection(sectionTitle("playlists", holds: isPlaylistsSectionTab(app.selectedTab))) {
+        TabSection("playlists") {
             Tab(AppTab.allPlaylists.titleKey, systemImage: AppTab.allPlaylists.symbol, value: AppTab.allPlaylists) {
                 root(AppTab.allPlaylists)
             }
@@ -355,27 +352,6 @@ struct MainTabs: View {
         .customizationBehavior(.disabled, for: .tabBar)
         .defaultVisibility(.hidden, for: .tabBar)
         .hidden(!usesPadLayout)
-    }
-
-    /// iPadOS puts a section on the top tab bar, labelled by its title, while one of its tabs is selected:
-    /// there it is named after that tab. The sidebar, where the tab bar is hidden, keeps the section's name.
-    /// A plain String title, because the tab bar ignores a header view.
-    private func sectionTitle(_ key: String, holds selected: Bool) -> String {
-        if app.sidebarShown || !selected {
-            return String(localized: String.LocalizationValue(key))
-        }
-        if case .playlist(let id) = app.selectedTab,
-           let playlist: SidebarPlaylist = app.sidebarPlaylists.first(where: { (candidate: SidebarPlaylist) -> Bool in candidate.id == id }) {
-            return playlist.title
-        }
-        return String(localized: String.LocalizationValue(app.selectedTab.titleName))
-    }
-
-    private func isPlaylistsSectionTab(_ tab: AppTab) -> Bool {
-        if case .playlist = tab {
-            return true
-        }
-        return tab == AppTab.allPlaylists
     }
 
     /// A sidebar destination; the user can tick it on or off and drag it to the top tab bar.
