@@ -1250,24 +1250,36 @@ struct CategoryView: View {
 /// a song is added with its plus button, an album or playlist opens on its songs.
 struct AddSongsSheet: View {
     let playlistId: String
-    /// The songs the playlist has; they show a checkmark from the start.
-    let present: Set<String>
 
     @Environment(AppModel.self) private var app: AppModel
     @Environment(\.dismiss) private var dismiss: DismissAction
     @State private var query: String = ""
     @State private var committed: String = ""
-    @State private var added: Set<String> = []
+    /// The songs in the playlist, checked; changed at once by the rows' buttons.
+    @State private var added: Set<String>
+    /// Shown before anything is typed: the listening history, latest first.
+    @State private var recent: [Item] = []
     @State private var box: ScreenBox<SearchModel> = ScreenBox<SearchModel> { SearchModel() }
     @State private var results: SearchState? = nil
     /// The summary has only a few songs; this model pages the rest.
     @State private var songsBox: ScreenBox<SearchModel> = ScreenBox<SearchModel> { SearchModel() }
     @State private var songResults: SearchState? = nil
 
+    init(playlistId: String, present: Set<String>) {
+        self.playlistId = playlistId
+        _added = State(initialValue: present)
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                if isTyping {
+                if typed.isEmpty && committed.isEmpty {
+                    Section("recently_played") {
+                        ForEach(recent, id: \.id) { (item: Item) in
+                            AddSongRow(item: item, playlistId: playlistId, added: $added)
+                        }
+                    }
+                } else if isTyping {
                     SearchSuggestionList(
                         suggestions: results?.suggestions ?? [],
                         typed: typed,
@@ -1327,6 +1339,11 @@ struct AddSongsSheet: View {
                 songResults = state
             }
         }
+        .task {
+            for await songs in LibraryKt.libraryItems(kind: LibraryKind.history) {
+                recent = Array(songs.prefix(50))
+            }
+        }
     }
 
     private var typed: String { query.trimmingCharacters(in: .whitespaces) }
@@ -1374,10 +1391,10 @@ struct AddSongsSheet: View {
     @ViewBuilder
     private func row(_ item: Item) -> some View {
         if item.kind == ItemKind.song {
-            AddSongRow(item: item, playlistId: playlistId, present: present, added: $added)
+            AddSongRow(item: item, playlistId: playlistId, added: $added)
         } else {
             NavigationLink {
-                AddSongsSource(item: item, playlistId: playlistId, present: present, added: $added)
+                AddSongsSource(item: item, playlistId: playlistId, added: $added)
             } label: {
                 AddSongLabel(item: item)
             }
@@ -1390,7 +1407,6 @@ struct AddSongsSheet: View {
 private struct AddSongsSource: View {
     let item: Item
     let playlistId: String
-    let present: Set<String>
     @Binding var added: Set<String>
 
     var body: some View {
@@ -1402,7 +1418,7 @@ private struct AddSongsSource: View {
         ) { (detail: Detail, _: DetailState, _: DetailModel) in
             List {
                 ForEach(Array(detail.tracks.enumerated()), id: \.offset) { _, track in
-                    AddSongRow(item: track, playlistId: playlistId, present: present, added: $added)
+                    AddSongRow(item: track, playlistId: playlistId, added: $added)
                 }
             }
             .listStyle(.plain)
@@ -1439,22 +1455,14 @@ private struct AddSongRow: View {
 
     let item: Item
     let playlistId: String
-    let present: Set<String>
     @Binding var added: Set<String>
 
     var body: some View {
-        let isAdded: Bool = added.contains(item.id) || present.contains(item.id)
+        let isAdded: Bool = added.contains(item.id)
         HStack {
             AddSongLabel(item: item)
             Button {
-                added.insert(item.id)
-                Task {
-                    do {
-                        try await LibraryActionsKt.addToPlaylist(playlistId: playlistId, songs: [item], skipDuplicates: false)
-                    } catch {
-                        added.remove(item.id)
-                    }
-                }
+                toggle(isAdded)
             } label: {
                 Image(systemName: isAdded ? "checkmark.circle.fill" : "plus.circle")
                     .font(Font.title2)
@@ -1462,9 +1470,32 @@ private struct AddSongRow: View {
                     .contentTransition(.symbolEffect(.replace))
             }
             .buttonStyle(.borderless)
-            .disabled(isAdded)
             .accessibilityLabel(Text(isAdded ? LocalizedStringKey("in_this_playlist") : LocalizedStringKey("add")))
         }
         .listRowInsets(Self.insets)
+    }
+
+    /// Adds the song, or takes it out again (its first entry, should it be in twice); undone when that fails.
+    private func toggle(_ isAdded: Bool) {
+        if isAdded {
+            added.remove(item.id)
+        } else {
+            added.insert(item.id)
+        }
+        Task {
+            let done: Bool
+            if isAdded {
+                done = (try? await DetailKt.removeSongFromPlaylist(playlistId: playlistId, songId: item.id)) != nil
+            } else {
+                done = (try? await LibraryActionsKt.addToPlaylist(playlistId: playlistId, songs: [item], skipDuplicates: false)) != nil
+            }
+            if !done {
+                if isAdded {
+                    added.insert(item.id)
+                } else {
+                    added.remove(item.id)
+                }
+            }
+        }
     }
 }
