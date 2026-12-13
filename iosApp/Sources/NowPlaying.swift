@@ -296,7 +296,7 @@ struct NowPlayingView: View {
         }
         // Dark in light mode too; the sheets below are outside it and follow the system.
         .environment(\.colorScheme, ColorScheme.dark)
-        .environment(\.systemColorScheme, colorScheme)
+        .environment(\.systemColorScheme, NowPlayingStatusBar.sheetScheme(app) ?? colorScheme)
         .task(id: player.current?.artworkUrl) {
             let palette: ArtworkPalette? = await ArtworkPalette.load(player.current?.artworkUrl)
             // A cancelled load returns nil after the next track's palette may already be set.
@@ -318,22 +318,27 @@ struct NowPlayingView: View {
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
         }
+        // These are outside the dark environment, but under the dark window while it covers (NowPlayingStatusBar).
         .sheet(isPresented: NowPlayingMetrics.isPad ? .constant(false) : $session.showSleepTimer) {
             NowPlayingSleepSheet()
+                .preferredColorScheme(NowPlayingStatusBar.sheetScheme(app))
         }
         .sheet(isPresented: $session.showDetails) {
             NowPlayingDetailsSheet()
                 .environment(app)
                 .environment(player)
+                .preferredColorScheme(NowPlayingStatusBar.sheetScheme(app))
         }
         .sheet(isPresented: $session.showSpeed) {
             NowPlayingSpeedSheet()
                 .environment(player)
+                .preferredColorScheme(NowPlayingStatusBar.sheetScheme(app))
         }
         .sheet(isPresented: $session.showComments) {
             if let track: PlayerTrack = player.current {
                 CommentsSheet(videoId: track.id)
                     .id(track.id)
+                    .preferredColorScheme(NowPlayingStatusBar.sheetScheme(app))
             }
         }
         .playlistPickerSheet(inNowPlaying: true)
@@ -439,6 +444,28 @@ struct NowPlayingDragOffset: ViewModifier {
 extension EnvironmentValues {
     /// The scheme outside Now Playing's dark override, for sheets opened from inside it.
     @Entry var systemColorScheme: ColorScheme = ColorScheme.dark
+}
+
+/// Now Playing is dark in light mode too, but a SwiftUI scheme does not reach the status bar. Once it has opened
+/// and until it starts closing, the window is made dark so that the status bar draws light; the page below only
+/// changes scheme while it is hidden.
+@MainActor
+enum NowPlayingStatusBar {
+    static func update(_ app: AppModel, covers: Bool) {
+        app.nowPlayingCovers = covers
+        SettingsAppearance.apply(covers ? "ON" : AppSettings.shared.text(TextSetting.darkMode))
+    }
+
+    /// For a sheet that the dark window would reach: the app's own scheme while it covers, otherwise none
+    /// (the window's). The scene's traits are not overridden, so they still give the system's scheme.
+    static func sheetScheme(_ app: AppModel) -> ColorScheme? {
+        guard app.nowPlayingCovers else { return nil }
+        if let chosen: ColorScheme = AppSettings.shared.colorScheme {
+            return chosen
+        }
+        let scene: UIWindowScene? = UIApplication.shared.connectedScenes.compactMap { (scene: UIScene) -> UIWindowScene? in scene as? UIWindowScene }.first
+        return scene?.traitCollection.userInterfaceStyle == UIUserInterfaceStyle.dark ? ColorScheme.dark : ColorScheme.light
+    }
 }
 
 // MARK: - Background

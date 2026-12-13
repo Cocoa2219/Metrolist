@@ -359,6 +359,12 @@ final class AppModel {
     private(set) var isEditingText: Bool = false
 
     var showNowPlaying: Bool = false
+    /// Now Playing's open animation has finished; cleared when it opens again.
+    var nowPlayingOpened: Bool = false
+    /// Bumped by each open and close, so that a stale open animation's completion is ignored.
+    @ObservationIgnored private var nowPlayingOpenRun: Int = 0
+    /// Now Playing covers the window at rest, which is made dark meanwhile (`NowPlayingStatusBar`).
+    var nowPlayingCovers: Bool = false
     /// Set by `observeNetwork`, which starts once the shared dependencies are up.
     private(set) var isOnline: Bool = true
     /// True while the mini player's pager is off its resting place: the bar clips its artwork then,
@@ -572,8 +578,15 @@ final class AppModel {
         if !miniPlayerSliding && !miniPlayerLifted {
             morph.beginOpen()
         }
+        nowPlayingOpenRun += 1
+        let run: Int = nowPlayingOpenRun
+        nowPlayingOpened = false
         withAnimation(.spring(duration: 0.5, bounce: 0.15)) {
             showNowPlaying = true
+        } completion: {
+            if run == self.nowPlayingOpenRun {
+                self.nowPlayingOpened = self.showNowPlaying
+            }
         }
     }
 
@@ -582,6 +595,7 @@ final class AppModel {
         if !miniPlayerSliding {
             morph.beginClose()
         }
+        nowPlayingOpenRun += 1
         withAnimation(.spring(duration: 0.45, bounce: 0.1)) {
             showNowPlaying = false
         }

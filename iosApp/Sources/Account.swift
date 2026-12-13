@@ -184,7 +184,7 @@ private enum SettingsMetrics {
 }
 
 @MainActor
-private enum SettingsAppearance {
+enum SettingsAppearance {
     /// `value` is one of Android's DarkMode names: ON, OFF or AUTO. SwiftUI's preferredColorScheme
     /// would only reach the sheet, so the windows are overridden instead.
     static func apply(_ value: String) {

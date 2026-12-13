@@ -54,7 +54,13 @@ struct RootView: View {
         .environment(player)
         .focusedSceneValue(\.appModel, app)
         .focusedSceneValue(\.playerModel, player)
-        .preferredColorScheme(AppSettings.shared.colorScheme)
+        // In AUTO the window override that NowPlayingStatusBar sets does the work alone; a chosen theme is
+        // switched to dark meanwhile so that it does not undo that override. The preference never goes from a
+        // value back to nil, which SwiftUI may not clear.
+        .preferredColorScheme(app.nowPlayingCovers && AppSettings.shared.colorScheme != nil ? ColorScheme.dark : AppSettings.shared.colorScheme)
+        .onChange(of: app.showNowPlaying && app.nowPlayingOpened) { (_: Bool, covers: Bool) in
+            NowPlayingStatusBar.update(app, covers: covers)
+        }
         // Here rather than on the tabs, which wait for the session: a link that launched the app is kept in the model.
         .onOpenURL { (url: URL) in
             app.openURL(url)
@@ -172,15 +178,19 @@ struct MainTabs: View {
                     }
                 }
             )) {
+                // An expired session can ask while Now Playing is up.
                 LoginView()
                     .environment(app)
+                    .preferredColorScheme(NowPlayingStatusBar.sheetScheme(app))
             }
             .sheet(isPresented: $app.showNewPlaylist) {
+                // The New Playlist command works over Now Playing too.
                 PlaylistDetailsSheet(onCreated: { (created: Item) in
                     playlistCreated(created)
                 })
                 .environment(app)
                 .environment(player)
+                .preferredColorScheme(NowPlayingStatusBar.sheetScheme(app))
             }
             .sheet(isPresented: Binding<Bool>(
                 get: { app.editingPlaylist != nil },

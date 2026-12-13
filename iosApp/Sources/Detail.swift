@@ -35,7 +35,9 @@ struct ArtistView: View {
                 detail: detail,
                 state: state,
                 toggleLibrary: { model.toggleLibrary() },
-                playShuffle: { (model as? ArtistModel)?.playShuffle() ?? false }
+                playShuffle: { (model as? ArtistModel)?.playShuffle() ?? false },
+                hasRadio: (model as? ArtistModel)?.hasRadio ?? false,
+                playRadio: { (model as? ArtistModel)?.playRadio() ?? false }
             )
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -1472,6 +1474,10 @@ struct ArtistDetailPage: View {
     let toggleLibrary: () -> Void
     /// Plays YouTube Music's shuffle of the whole artist; false when there is none (offline, library only).
     let playShuffle: () -> Bool
+    /// The online page offers the artist's radio.
+    let hasRadio: Bool
+    /// Plays the artist's radio; false when there is none.
+    let playRadio: () -> Bool
 
     @State private var palette: ArtworkPalette?
     @State private var showsTitle: Bool = false
@@ -1642,6 +1648,7 @@ struct ArtistDetailPage: View {
 
     private func buttons(_ tint: DetailTint) -> some View {
         HStack(spacing: DetailMetrics.heroButtonGap) {
+            radioButton(tint)
             DetailRoundButton(systemImage: "shuffle", label: "shuffle", tint: tint) {
                 shuffle()
             }
@@ -1652,6 +1659,7 @@ struct ArtistDetailPage: View {
 
     @ViewBuilder
     private func sideButtons(_ tint: DetailTint) -> some View {
+        radioButton(tint)
         DetailRoundButton(systemImage: "shuffle", label: "shuffle", tint: tint) {
             shuffle()
         }
@@ -1663,6 +1671,16 @@ struct ArtistDetailPage: View {
     private func shuffle() {
         if ListenTogetherModel.shared.isGuest || !playShuffle() {
             ItemActions.play(detail.tracks, shuffled: true)
+        }
+    }
+
+    /// As on Android, only when the online page has the artist's radio; a guest cannot change what plays.
+    @ViewBuilder
+    private func radioButton(_ tint: DetailTint) -> some View {
+        if hasRadio && !player.isGuest {
+            DetailRoundButton(systemImage: "dot.radiowaves.left.and.right", label: "radio", tint: tint) {
+                _ = playRadio()
+            }
         }
     }
 

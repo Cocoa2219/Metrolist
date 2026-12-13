@@ -1973,6 +1973,7 @@ struct PlaylistPickerView: View {
     let items: [Item]
 
     @Environment(\.dismiss) private var dismiss: DismissAction
+    @Environment(\.colorScheme) private var colorScheme: ColorScheme
     @State private var showCreate: Bool = false
     /// nil until the library has answered.
     @State private var playlists: [Item]?
@@ -2043,6 +2044,8 @@ struct PlaylistPickerView: View {
                 PlaylistDetailsSheet(onCreated: { (created: Item) in
                     add(to: [created])
                 })
+                // This sheet's own scheme, which Now Playing may have pinned against its dark window.
+                .preferredColorScheme(colorScheme)
             }
             .alert(
                 "duplicates",
@@ -2217,11 +2220,13 @@ private struct PlaylistPickerSheet: ViewModifier {
                 PlaylistPickerView(items: [item])
                     .environment(app)
                     .environment(player)
+                    .preferredColorScheme(NowPlayingStatusBar.sheetScheme(app))
             }
         }
         .sheet(isPresented: sharesLyrics) {
             if let request: LyricsShareRequest = app.lyricsShare {
                 LyricsShareSheet(lines: request.lines, start: 0, track: request.track)
+                    .preferredColorScheme(NowPlayingStatusBar.sheetScheme(app))
             }
         }
     }
