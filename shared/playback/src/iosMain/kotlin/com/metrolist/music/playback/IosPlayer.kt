@@ -199,6 +199,9 @@ import platform.darwin.dispatch_get_main_queue
  * than that whatever the catalogue duration says; full-length audio needs live mode.
  */
 private const val FADE_STEPS = 10
+
+/** The waits between further asks for the audio session before playback gives up on it. */
+private val SESSION_RETRY_MILLIS = listOf(250L, 500L, 1_000L, 2_000L)
 private const val FADE_STEP_MILLIS = 25L
 private const val POSITION_SAVE_INTERVAL_MILLIS = 10_000L
 private const val CROSSFADE_STEP_MILLIS = 50L
@@ -709,19 +712,39 @@ object IosPlayer {
         }
     }
 
-    /** Whether the player started: not when the audio session can't be had. */
+    private var sessionRetryJob: Job? = null
+
+    /**
+     * Whether the player started now. When the audio session can't be had (a call or another app is just letting
+     * go of it), it is asked for again a few times while playback is still wanted, and only then given up on.
+     */
     private fun startPlayer(): Boolean {
+        sessionRetryJob?.cancel()
         // Every time, not only on load: after a call or another app's playback the session can be inactive,
         // and play() would then start and stop at once, flipping the button to pause and back.
-        if (!activateSession()) {
-            player.volume = outputVolume
+        if (activateSession()) {
+            runPlayer()
+            return true
+        }
+        player.volume = outputVolume
+        mutate { it.copy(isPlaying = false) }
+        publishNowPlaying()
+        sessionRetryJob = scope.launch {
+            for (wait in SESSION_RETRY_MILLIS) {
+                delay(wait)
+                if (!playWhenLoaded || player.currentItem == null) return@launch
+                if (activateSession()) {
+                    runPlayer()
+                    mutate { it.copy(isPlaying = true, error = null) }
+                    publishNowPlaying()
+                    return@launch
+                }
+            }
             // The session error's own text is an OSStatus code, not something to show.
             mutate { it.copy(isPlaying = false, error = "Another app is using audio") }
             publishNowPlaying()
-            return false
         }
-        runPlayer()
-        return true
+        return false
     }
 
     private fun runPlayer() {
@@ -730,7 +753,14 @@ object IosPlayer {
         if (speed != 1f) player.rate = speed
     }
 
-    private fun activateSession(): Boolean =
+    private fun activateSession(): Boolean {
+        if (setSessionActive()) return true
+        // The category can be lost (the media services were reset): set it again and ask once more.
+        AVAudioSession.sharedInstance().setCategory(AVAudioSessionCategoryPlayback, error = null)
+        return setSessionActive()
+    }
+
+    private fun setSessionActive(): Boolean =
         memScoped {
             val error = alloc<ObjCObjectVar<NSError?>>()
             AVAudioSession.sharedInstance().setActive(true, error.ptr)
@@ -1236,6 +1266,8 @@ object IosPlayer {
         // A stream that cannot be opened only shows in the item's status, never as a notification.
         while (item.status == AVPlayerItemStatusUnknown) delay(100)
         if (item.status == AVPlayerItemStatusFailed) throw ItemFailedException(item.error?.localizedDescription ?: "Playback failed")
+        // A play() sent before the item opened can be dropped: ask again now that it is ready.
+        if (playWhenLoaded && player.rate == 0f && sessionRetryJob?.isActive != true) startPlayer()
         return item
     }
 
