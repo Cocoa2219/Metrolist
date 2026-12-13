@@ -297,9 +297,8 @@ struct MainTabs: View {
 
     private var exploreSection: some TabContent<AppTab> {
         TabSection("explore") {
-            sidebarTab(AppTab.charts, shown: false)
-            sidebarTab(AppTab.newReleases, shown: false)
-            // Shown, so that the section is not an empty header until something is ticked on.
+            sidebarTab(AppTab.charts, shown: true)
+            sidebarTab(AppTab.newReleases, shown: true)
             sidebarTab(AppTab.moods, shown: true)
         }
         .customizationID("section.explore")
