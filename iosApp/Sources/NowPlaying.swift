@@ -1441,7 +1441,14 @@ struct NowPlayingTitleRow: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            NowPlayingTitleMenu(dimsArtist: dimsArtist, large: large)
+            if large {
+                // Under the artwork the title and artist skip tracks too, like the cover.
+                NowPlayingTitleMenu(dimsArtist: dimsArtist, large: large)
+                    .contentShape(.rect)
+                    .nowPlayingTrackSwipe()
+            } else {
+                NowPlayingTitleMenu(dimsArtist: dimsArtist, large: large)
+            }
             Spacer(minLength: 8)
             ListenTogetherBadge()
                 .foregroundStyle(NowPlayingSession.shared.tint)
