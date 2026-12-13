@@ -101,6 +101,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.roundToInt
@@ -116,6 +117,7 @@ import platform.AVFAudio.AVAudioSessionInterruptionTypeBegan
 import platform.AVFAudio.AVAudioSessionInterruptionTypeEnded
 import platform.AVFAudio.AVAudioSessionInterruptionTypeKey
 import platform.AVFAudio.setActive
+import platform.AVFoundation.AVAsset
 import platform.AVFoundation.AVPlayerItem
 import platform.AVFoundation.AVPlayerItemDidPlayToEndTimeNotification
 import platform.AVFoundation.AVPlayerItemFailedToPlayToEndTimeErrorKey
@@ -127,6 +129,7 @@ import platform.AVFoundation.AVPlayerRateDidChangeNotification
 import platform.AVFoundation.AVQueuePlayer
 import platform.AVFoundation.AVURLAsset
 import platform.AVFoundation.addPeriodicTimeObserverForInterval
+import platform.AVFoundation.asset
 import platform.AVFoundation.currentItem
 import platform.AVFoundation.currentTime
 import platform.AVFoundation.duration
@@ -180,8 +183,8 @@ import platform.darwin.dispatch_get_main_queue
 /**
  * The iOS player: an AVQueuePlayer fed with stream URLs resolved on demand.
  *
- * ponytail: plays the AAC stream (AudioQuality.MP4) because AVPlayer cannot open WebM; Opus rewrapping
- * replaces this. One item is loaded at a time (no gapless preload), except with crossfade on: then a
+ * Streams Opus rewrapped into CAF by [IosOpusStream] where it can, else AAC (AudioQuality.MP4), as AVPlayer
+ * cannot open WebM. One item is loaded at a time (no gapless preload), except with crossfade on: then a
  * second player opens the next track shortly before the end and the two swap roles as they overlap.
  *
  * The queue is saved to [IosQueueStore] and comes back paused on the next launch, unless the persistent
@@ -206,6 +209,9 @@ private const val CROSSFADE_PREPARE_SECONDS = 10.0
 
 /** With less than this left of a track, a next track that only now became ready starts the plain way. */
 private const val CROSSFADE_MIN_SECONDS = 1.0
+
+/** How long a track waits for its Opus download before it plays AAC. */
+private const val OPUS_WAIT_MILLIS = 15_000L
 
 /** The edge of the cover asked for the lock screen, sharp on the largest Control Centre tile. */
 private const val LOCK_SCREEN_ARTWORK_PIXELS = 1200
@@ -451,7 +457,7 @@ object IosPlayer {
                     retriedFailureOf = track.id
                     streamResolver.cache.invalidate(track.id)
                     IosSongCache.discard(track.id)
-                    IosOpusStream.reject(track.id)
+                    if (activeItem?.asset.isOpusFile) IosOpusStream.reject(track.id)
                     load(failed.index, startSeconds = position, keepListen = true)
                     return@addObserverForName
                 }
@@ -916,6 +922,11 @@ object IosPlayer {
                 val queueWantsPlay = playWhenLoaded && queueJob?.isActive == true
                 pause()
                 if (queueWantsPlay) playWhenLoaded = true
+                // As at a natural end, where the queue player has dropped the item: an item read as twice its length
+                // that stopped at its cut would otherwise resume into its silent tail. The next resume loads it again.
+                unloading = true
+                player.replaceCurrentItemWithPlayerItem(null)
+                unloading = false
             }
             // Repeat-one: the item is already loaded.
             target == before.index && player.currentItem != null -> {
@@ -983,14 +994,15 @@ object IosPlayer {
                     if (SampleMode.isEnabled) {
                         open(previewAsset(track))
                     } else {
+                        val asset = announcedStreamAsset(track)
                         try {
-                            open(announcedStreamAsset(track))
+                            open(asset).also { if (asset.isOpusFile) IosOpusStream.opened(track.id, ok = true) }
                         } catch (e: ItemFailedException) {
                             // The URL may be a cached one that has stopped working: resolve a fresh one, once.
                             Logger.w("Stream of ${track.id} did not open, resolving it again", e, TAG)
                             streamResolver.cache.invalidate(track.id)
                             IosSongCache.discard(track.id)
-                            IosOpusStream.reject(track.id)
+                            if (asset.isOpusFile) IosOpusStream.opened(track.id, ok = false)
                             // Without an item a seek made meanwhile moves the start again.
                             player.replaceCurrentItemWithPlayerItem(null)
                             open(announcedStreamAsset(track))
@@ -1155,6 +1167,7 @@ object IosPlayer {
         streamClient.value = next.streamClient
         failedInARow = 0
         retriedFailureOf = null
+        if (next.item.asset.isOpusFile) IosOpusStream.opened(next.track.id, ok = true)
         discontinuities++
         mutate(TransitionReason.AUTO) {
             it.copy(
@@ -1218,6 +1231,13 @@ object IosPlayer {
     }
 
     private class ItemFailedException(message: String) : Exception(message)
+
+    /** A CAF on disk, rewrapped by [IosOpusStream]: unlike a stream URL, it does not expire. */
+    private val AVAsset?.isOpusFile: Boolean
+        get() = (this as? AVURLAsset)?.URL?.let { it.scheme == "file" && it.path?.endsWith(".caf") == true } == true
+
+    /** The files the players hold: the current track, the one fading out or the one prepared. */
+    private fun filesInUse(): Set<String> = players.mapNotNullTo(mutableSetOf<String>()) { (it.currentItem?.asset as? AVURLAsset)?.URL?.path }
 
     /** Near the end of the queue: appends the source's next page, or without one looks up similar songs for autoplay. */
     private fun loadMoreIfNeeded() {
@@ -1436,6 +1456,8 @@ object IosPlayer {
         downloadedFile(track.id)?.let { return AVURLAsset.URLAssetWithURL(it, options = null) to null }
         val caches = setting(EnableSongCacheKey, true)
         if (caches) IosSongCache.file(track.id)?.let { return AVURLAsset.URLAssetWithURL(it, options = null) to null }
+        // Ahead of the stream cache, which holds the AAC played while this download took too long.
+        IosOpusStream.temporaryFile(track.id)?.let { return AVURLAsset.URLAssetWithURL(NSURL.fileURLWithPath(it), options = null) to null }
         val stream =
             streamResolver.cache[track.id] ?: run {
                 val generation = streamResolver.cache.generation(track.id)
@@ -1450,16 +1472,17 @@ object IosPlayer {
                     if (auto != null && auto.isWebmOpus()) {
                         record(track, auto)
                         resolvedIsVideo(auto.videoDetails?.musicVideoType)?.let { knowVideo(track, it) }
-                        val path = (if (caches) IosSongCache.cafPath(track.id) else null) ?: IosOpusStream.temporaryPath(track.id)
                         try {
-                            IosOpusStream.fetch(auto, path)
-                            if (caches) IosSongCache.added(track.id, maxBytes)
-                            return AVURLAsset.URLAssetWithURL(NSURL.fileURLWithPath(path), options = null) to auto.streamClient
+                            // Not withTimeout: its exception is a cancellation, which would be rethrown. The download goes on for the next play.
+                            val path = withTimeoutOrNull(OPUS_WAIT_MILLIS) { IosOpusStream.fetch(track.id, auto, caches, maxBytes, ::filesInUse) }
+                            if (path != null) return AVURLAsset.URLAssetWithURL(NSURL.fileURLWithPath(path), options = null) to auto.streamClient
+                            Logger.w("Opus of ${track.id} is taking long, playing AAC", tag = TAG)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Throwable) {
                             Logger.w("Opus rewrap of ${track.id} failed, playing AAC", e, TAG)
-                            IosOpusStream.reject(track.id)
+                            // Only a stream it cannot rewrap; the network may do better next time.
+                            if (e is IllegalArgumentException) IosOpusStream.reject(track.id)
                         }
                     } else {
                         // Never a WebM stream: cache[id] URLs go straight to AVPlayer and store() writes .m4a.
@@ -1470,7 +1493,8 @@ object IosPlayer {
                 record(track, playback)
                 resolvedIsVideo(playback.videoDetails?.musicVideoType)?.let { knowVideo(track, it) }
                 // Storing a song fetches it a second time, which is kept off mobile data.
-                if (caches && !metered) IosSongCache.store(track.id, playback, maxBytes)
+                // Not while the Opus that took too long still downloads: it is cached when it is done.
+                if (caches && !metered && !IosOpusStream.downloading(track.id)) IosSongCache.store(track.id, playback, maxBytes)
                 streamResolver.remember(track.id, playback, generation)
             }
         val url = requireNotNull(NSURL.URLWithString(stream.url)) { "Invalid stream URL" }

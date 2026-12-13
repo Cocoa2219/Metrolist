@@ -70,6 +70,11 @@ class WebmOpusTest {
     }
 
     @Test
+    fun rejectsOutputGain() {
+        assertFailsWith<IllegalArgumentException> { webmOpusToCaf(webm(outputGain = 0x0100)) }
+    }
+
+    @Test
     fun rejectsTruncatedInput() {
         val bytes = webm()
         assertFailsWith<IllegalArgumentException> { webmOpusToCaf(bytes.copyOf(bytes.size - 2)) }
@@ -81,13 +86,14 @@ class WebmOpusTest {
         firstToc: Int = 0xFC,
         channels: Int = 2,
         mappingFamily: Int = 0,
+        outputGain: Int = 0,
         trailingBlock: Boolean = false,
     ): ByteArray {
         val opusHead =
             "OpusHead".encodeToByteArray() +
                 byteArrayOf(1, channels.toByte(), 0x38, 0x01) + // version, channels, pre-skip 312 (LE)
                 byteArrayOf(0x80.toByte(), 0xBB.toByte(), 0, 0) + // input sample rate 48000 (LE)
-                byteArrayOf(0, 0, mappingFamily.toByte())
+                byteArrayOf(outputGain.toByte(), (outputGain shr 8).toByte(), mappingFamily.toByte()) // output gain (LE), mapping family
         val first = packet1.copyOf().also { it[0] = firstToc.toByte() }
         fun simpleBlock(packet: ByteArray, blockFlags: Int = 0x80) = el(0xA3, byteArrayOf(0x81.toByte(), 0, 0, blockFlags.toByte()) + packet)
         return el(0x1A45DFA3, el(0x4282, "webm".encodeToByteArray())) +

@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import platform.Foundation.NSCachesDirectory
 import platform.Foundation.NSDate
 import platform.Foundation.NSFileManager
@@ -24,6 +25,7 @@ import platform.Foundation.NSSearchPathForDirectoriesInDomains
 import platform.Foundation.NSURL
 import platform.Foundation.NSUserDomainMask
 import platform.Foundation.timeIntervalSince1970
+import kotlin.concurrent.Volatile
 
 private const val TAG = "IosSongCache"
 private const val AAC = ".m4a"
@@ -44,10 +46,19 @@ private val SAFE_ID = Regex("[A-Za-z0-9_-]+")
  */
 internal object IosSongCache {
     // One thread, so that the jobs are only ever touched by one coroutine at a time.
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
+    private val thread = Dispatchers.Default.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + thread)
     private val transfer = Mutex()
     private val jobs = mutableMapOf<String, Job>()
     private val files = NSFileManager.defaultManager
+
+    /** Bumped when [clear] starts, so that a file fetched since then is not adopted. */
+    @Volatile
+    var clears = 0
+        private set
+
+    // Only touched on [thread]: a file adopted while [clear] waits for its jobs would be deleted under the player.
+    private var clearing = 0
 
     /** Bumped whenever songs are added to the folder or taken out of it. */
     val revision = MutableStateFlow(0)
@@ -66,8 +77,7 @@ internal object IosSongCache {
     /** Whether [id] is cached, without counting as a use. */
     fun has(id: String): Boolean = existing(id) != null
 
-    /** Where [IosOpusStream] writes the Opus of [id]; call [added] once it is there. */
-    fun cafPath(id: String): String? = path(id, ".caf")
+    fun isSafeId(id: String): Boolean = SAFE_ID.matches(id)
 
     /** The stored audio of [id], or null when it is not cached. Asking counts as a use: the file moves to the end of the eviction order. */
     fun file(id: String): NSURL? {
@@ -99,10 +109,19 @@ internal object IosSongCache {
         }
     }
 
-    /** Deletes the songs beyond [maxBytes] after a file of [id] was written at [cafPath]. */
-    fun added(id: String, maxBytes: Long?) {
-        scope.launch { transfer.withLock { evict(maxBytes, keep = "$id.caf") } }
-    }
+    /**
+     * Moves the Opus of [id] at [tmpPath] into the folder and deletes the songs beyond [maxBytes]; returns
+     * where the file is now. It stays at [tmpPath] when the cache was cleared since [clears] was [since].
+     */
+    suspend fun adopt(id: String, tmpPath: String, maxBytes: Long?, since: Int): String =
+        withContext(thread) {
+            // Without suspending, on the thread [clear] deletes from, and without [transfer], which a download holds for long.
+            val target = path(id, ".caf")?.takeIf { since == clears && clearing == 0 } ?: return@withContext tmpPath
+            files.removeItemAtPath(target, error = null)
+            if (!files.moveItemAtPath(tmpPath, toPath = target, error = null)) return@withContext tmpPath
+            evict(maxBytes, keep = "$id.caf")
+            target
+        }
 
     // [keep] is about to be opened by the player, so it stays even when it alone is over the limit.
     private fun evict(maxBytes: Long?, keep: String?) {
@@ -122,8 +141,11 @@ internal object IosSongCache {
 
     fun clear() {
         scope.launch {
+            clears++
+            clearing++
             jobs.values.toList().forEach { it.cancelAndJoin() }
             files.contentsOfDirectoryAtPath(directory, error = null)?.forEach { files.removeItemAtPath("$directory/$it", error = null) }
+            clearing--
             revision.value++
         }
     }

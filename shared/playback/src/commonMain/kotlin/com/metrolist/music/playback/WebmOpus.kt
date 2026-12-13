@@ -60,6 +60,8 @@ fun webmOpusToCaf(webm: ByteArray): ByteArray {
     val channels = opusHead[9].toInt() and 0xFF
     require(channels == 1 || channels == 2) { "Unsupported channel count $channels" }
     require(trackChannels == -1 || trackChannels == channels) { "Channel count mismatch" }
+    // CAF has no field for the output gain, so a non-zero one would play at the wrong level.
+    require(opusHead[16].toInt() == 0 && opusHead[17].toInt() == 0) { "Unsupported output gain" }
     require(opusHead[18].toInt() == 0) { "Unsupported channel mapping" }
     val preSkip = (opusHead[10].toInt() and 0xFF) or ((opusHead[11].toInt() and 0xFF) shl 8)
 

@@ -4,7 +4,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import com.metrolist.innertubex.extraction.AudioQuality as InnerTubeXAudioQuality
 import com.metrolist.music.constants.AudioQuality
 
-// AVPlayer cannot decode the Opus/WebM streams the other qualities select, so iOS always asks for AAC in MP4.
+// AVPlayer cannot open the WebM the other qualities select, so this asks for AAC in MP4: downloads and the fallback use it.
+// Streaming may still play Opus, rewrapped into CAF by IosOpusStream.
 actual fun streamAudioQuality(
     userSetting: AudioQuality,
     isMetered: Boolean,

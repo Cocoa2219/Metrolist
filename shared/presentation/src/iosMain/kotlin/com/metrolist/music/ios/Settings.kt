@@ -254,7 +254,7 @@ enum class TextSetting(internal val key: Preferences.Key<String>, internal val d
     /** A SongSortType name: the order of the liked and downloaded songs, as on Android. */
     SONG_SORT_TYPE(SongSortTypeKey, SongSortType.CREATE_DATE.name),
 
-    /** An AudioQuality name (AUTO, HIGH, LOW); iOS plays AAC whatever it says, see streamAudioQuality. */
+    /** An AudioQuality name (AUTO, HIGH, LOW); streaming may use Opus rewrapped to CAF, downloads and the fallback use MP4, see streamAudioQuality. */
     AUDIO_QUALITY(AudioQualityKey, AudioQuality.AUTO.name),
 
     /** The same for downloads; iOS only, Android downloads follow AUDIO_QUALITY. */
