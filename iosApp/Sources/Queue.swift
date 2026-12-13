@@ -53,6 +53,7 @@ struct QueueView: View {
             .scrollContentBackground(.hidden)
             .scrollIndicators(.hidden)
             .environment(\.defaultMinListRowHeight, 1)
+            .nowPlayingPanelList()
             // A short fixed fade: a share of the height hid a whole row on a tall list.
             .mask {
                 VStack(spacing: 0) {
@@ -350,7 +351,7 @@ struct QueueRow: View {
 
     var body: some View {
         HStack(spacing: Theme.Spacing.rowTextGap) {
-            Artwork(url: track.artworkUrl, size: Theme.Size.rowArtwork, radius: 6)
+            Artwork(url: track.artworkUrl, size: Theme.Size.rowArtwork, radius: 6, video: track.hasVideoFrame)
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: track.title)
                     .font(wide ? Font.subheadline : Font.subheadline.weight(.medium))

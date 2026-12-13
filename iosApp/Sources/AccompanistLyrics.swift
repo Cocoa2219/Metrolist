@@ -1006,6 +1006,7 @@ struct AccompanistLyricsLines: View {
         }
         .scrollPosition($position)
         .scrollIndicators(.hidden)
+        .nowPlayingPanelList()
         .onScrollGeometryChange(for: CGFloat.self) { (geometry: ScrollGeometry) -> CGFloat in
             geometry.contentOffset.y + geometry.contentInsets.top
         } action: { (_: CGFloat, offset: CGFloat) in

@@ -202,6 +202,12 @@ final class MorphCoordinator {
         }
     }
 
+    /// Without a flight: lends the mini player's picture to the Now Playing cover until its own size has loaded.
+    func lendMiniPicture() {
+        guard let picture: Image = mini?.picture else { return }
+        held = (id: MorphID.nowPlaying, image: picture)
+    }
+
     // MARK: Flights
 
     func beginOpen() {

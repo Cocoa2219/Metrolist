@@ -217,12 +217,14 @@ struct LibraryView: View {
             .buttonStyle(.plain)
             .draggable(ItemDrag(item))
             .contextMenu {
-                Button {
-                    unpin(item)
-                } label: {
-                    Label("unpin", systemImage: "pin.slash")
+                ItemMenu(item: item, app: app, player: player, actionsFirst: true)
+                Section {
+                    Button {
+                        unpin(item)
+                    } label: {
+                        Label("unpin", systemImage: "pin.slash")
+                    }
                 }
-                ItemMenu(item: item, app: app, player: player)
             }
         }
     }

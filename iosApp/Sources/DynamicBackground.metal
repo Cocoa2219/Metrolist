@@ -32,6 +32,10 @@
 using namespace metal;
 
 constant float DITHERING = 0.008;
+// How much a full-strength beat zooms the cover in and brightens it; BEAT_BRIGHTNESS is also
+// DynamicBackground.beatBrightnessBoost, which the Now Playing scrim allows for.
+constant float BEAT_ZOOM = 0.06;
+constant float BEAT_BRIGHTNESS = 0.12;
 
 static float3 mod289(float3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
 static float2 mod289(float2 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
@@ -74,7 +78,8 @@ static float hash(float3 p) {
     float time,
     float warp,
     float saturation,
-    float brightness
+    float brightness,
+    float pulse
 ) {
     constexpr sampler linearClamp(address::clamp_to_edge, filter::linear);
     float2 uv = (position - bounds.xy) / bounds.zw;
@@ -86,12 +91,14 @@ static float hash(float3 p) {
     float n4 = snoise(uv * 0.9 + float2(-t, t * 1.1) + float2(0.0, 100.0));
     float2 offset = float2(n1 * 0.65 + n3 * 0.35, n2 * 0.65 + n4 * 0.35) * centerWeight;
 
-    float3 rgb = float3(cover.sample(linearClamp, clamp(uv + offset * warp, 0.0, 1.0)).rgb);
+    float2 sampleUV = clamp(uv + offset * warp, 0.0, 1.0);
+    sampleUV = (sampleUV - 0.5) * (1.0 - BEAT_ZOOM * pulse) + 0.5;
+    float3 rgb = float3(cover.sample(linearClamp, sampleUV).rgb);
     float2 center = uv - 0.5;
     rgb *= 1.0 - dot(center, center) * 0.3;
     float gray = dot(rgb, float3(0.299, 0.587, 0.114));
     rgb = mix(float3(gray), rgb, saturation);
     rgb += (hash(float3(floor(position), floor(time * 60.0))) - 0.5) * DITHERING;
-    rgb *= brightness;
+    rgb *= brightness * (1.0 + BEAT_BRIGHTNESS * pulse);
     return half4(half3(clamp(rgb, 0.0, 1.0)), 1.0h);
 }

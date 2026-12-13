@@ -436,6 +436,7 @@ struct LyricsLines: View {
                 .padding(.bottom, 280)
             }
             .scrollIndicators(.hidden)
+            .nowPlayingPanelList()
             .onScrollPhaseChange { _, phase in
                 if phase == ScrollPhase.interacting || phase == ScrollPhase.decelerating {
                     browsing = true

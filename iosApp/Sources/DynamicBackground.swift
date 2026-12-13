@@ -23,6 +23,7 @@
 // SOFTWARE.
 //
 
+import AVFAudio
 import ImageIO
 import Shared
 import SwiftUI
@@ -42,6 +43,11 @@ struct DynamicBackground: View {
     let blurPasses: Int
     /// False for a picture other than the playing song's: it then keeps its own texture and clock.
     let sharesNowPlaying: Bool
+    /// How strongly it reacts to the beat of what is playing, 0 to 1; 0 for not at all.
+    let beat: Float
+
+    /// How much brighter the picture gets at the peak of a full-strength beat; the shader's BEAT_BRIGHTNESS.
+    static let beatBrightnessBoost: Float = 0.12
 
     /// Stays under the current texture while it fades in, so that it fades in over the old one and not over nothing.
     @State private var previous: CGImage?
@@ -50,7 +56,7 @@ struct DynamicBackground: View {
     @State private var fadeStart: Date = Date.distantPast
     @State private var ownClock: DynamicBackgroundClock = DynamicBackgroundClock()
 
-    init(url: String?, paused: Bool, speed: Float, warp: Float, saturation: Float, brightness: Float, blurPasses: Int, sharesNowPlaying: Bool = true) {
+    init(url: String?, paused: Bool, speed: Float, warp: Float, saturation: Float, brightness: Float, blurPasses: Int, sharesNowPlaying: Bool = true, beat: Float = 0) {
         self.url = url
         self.paused = paused
         self.speed = speed
@@ -59,6 +65,7 @@ struct DynamicBackground: View {
         self.brightness = brightness
         self.blurPasses = blurPasses
         self.sharesNowPlaying = sharesNowPlaying
+        self.beat = sharesNowPlaying ? beat : 0
         _current = State(initialValue: sharesNowPlaying ? NowPlayingSession.shared.dynamicBackgroundTexture?.image : nil)
     }
 
@@ -66,13 +73,14 @@ struct DynamicBackground: View {
         let key: String = "\(blurPasses) \(url ?? "")"
         TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: paused)) { context in
             let clock: DynamicBackgroundClock = sharesNowPlaying ? NowPlayingSession.shared.dynamicBackgroundClock : ownClock
-            let time: Float = clock.advance(to: context.date, speed: speed)
+            let time: Float = clock.advance(to: context.date, speed: speed, beat: beat)
+            let pulse: Float = clock.pulse
             ZStack {
                 if let previous {
-                    warped(previous, time: time)
+                    warped(previous, time: time, pulse: pulse)
                 }
                 if let current {
-                    warped(current, time: time)
+                    warped(current, time: time, pulse: pulse)
                         .id(generation)
                         .transition(.opacity)
                 }
@@ -109,10 +117,20 @@ struct DynamicBackground: View {
                 previous = nil
             }
         }
+        .task(id: beat > 0) {
+            guard beat > 0 else {
+                return
+            }
+            // Bluetooth and AirPlay play late, so a beat is shown when it is heard.
+            DynamicBackgroundClock.outputLatency = AVAudioSession.sharedInstance().outputLatency
+            for await _ in NotificationCenter.default.notifications(named: AVAudioSession.routeChangeNotification) {
+                DynamicBackgroundClock.outputLatency = AVAudioSession.sharedInstance().outputLatency
+            }
+        }
     }
 
     /// The shader draws straight from the 128 x 128 texture, so no full-screen layer is rendered first.
-    private func warped(_ texture: CGImage, time: Float) -> some View {
+    private func warped(_ texture: CGImage, time: Float, pulse: Float) -> some View {
         Rectangle().colorEffect(
             ShaderLibrary.dynamicBackground(
                 .boundingRect,
@@ -120,7 +138,8 @@ struct DynamicBackground: View {
                 .float(time),
                 .float(warp),
                 .float(saturation),
-                .float(brightness)
+                .float(brightness),
+                .float(pulse)
             )
         )
     }
@@ -131,17 +150,69 @@ struct DynamicBackground: View {
 final class DynamicBackgroundClock {
     private var time: Double = 0
     private var last: Date?
+    /// The onset the pulse follows.
+    private var onset: (ticks: UInt64, strength: Float) = (0, 0)
+    /// Onsets the taps have published that are not heard yet. The taps keep only the latest, which a
+    /// slow route such as AirPlay would hear only after the next ones had replaced it.
+    private var pending: [(ticks: UInt64, strength: Float)] = []
+    /// The beat's effect on the latest frame, 0 to 1.
+    private(set) var pulse: Float = 0
 
-    func advance(to date: Date, speed: Float) -> Float {
+    /// Seconds from when the app hands audio over until it is heard.
+    static var outputLatency: Double = 0
+
+    private static let secondsPerTick: Double = {
+        var timebase: mach_timebase_info_data_t = mach_timebase_info_data_t()
+        mach_timebase_info(&timebase)
+        return timebase.denom > 0 ? Double(timebase.numer) / Double(timebase.denom) / 1e9 : 0
+    }()
+
+    /// `beat` is how strongly to react to the beat, 0 for not at all.
+    func advance(to date: Date, speed: Float, beat: Float) -> Float {
+        pulse = beat > 0 ? envelope() * beat : 0
         if let last {
             let step: Double = date.timeIntervalSince(last)
             // A longer gap is a pause, which Android does not count either.
             if step > 0 && step < 0.25 {
-                time += step * Double(speed)
+                // A beat briefly speeds the warp up.
+                time += step * Double(speed) * (1 + 5 * Double(pulse))
             }
         }
         last = date
         return Float(time)
+    }
+
+    /// The taps publish onsets, not a level, because they stop being called when playback pauses.
+    /// Rises over 20 ms, then decays with a 90 ms time constant: gone after about 250 ms.
+    private func envelope() -> Float {
+        BeatPulse.heartbeat()
+        let latest: (ticks: UInt64, strength: Float) = BeatPulse.latest()
+        let now: UInt64 = mach_absolute_time()
+        let latency: Double = DynamicBackgroundClock.outputLatency
+        // Onsets are at least 300 ms apart, so a frame sees each one.
+        if latest.ticks != 0 && latest.ticks != (pending.last?.ticks ?? onset.ticks) {
+            if pending.count >= 8 {
+                pending.removeFirst()
+            }
+            pending.append(latest)
+        }
+        while let next: (ticks: UInt64, strength: Float) = pending.first, seconds(since: next.ticks, now: now) >= latency {
+            onset = next
+            pending.removeFirst()
+        }
+        guard onset.ticks != 0 else {
+            return 0
+        }
+        let age: Double = seconds(since: onset.ticks, now: now) - latency
+        guard age >= 0 else {
+            return 0
+        }
+        let shape: Double = age < 0.02 ? age / 0.02 : exp(-(age - 0.02) / 0.09)
+        return Float(shape) * onset.strength
+    }
+
+    private func seconds(since ticks: UInt64, now: UInt64) -> Double {
+        Double(Int64(bitPattern: now &- ticks)) * DynamicBackgroundClock.secondsPerTick
     }
 }
 

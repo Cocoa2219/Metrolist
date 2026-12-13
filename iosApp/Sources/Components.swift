@@ -107,34 +107,37 @@ final class VideoArtwork {
     }
 }
 
-/// Square (or circular) artwork at a fixed size.
+/// Square (or circular) artwork at a fixed size; a video frame is `size` high and 16:9 wide.
 struct Artwork: View {
     let url: String?
     let size: CGFloat
     var radius: CGFloat = Theme.Radius.card
     var circular: Bool = false
     var shadow: Bool = false
+    var video: Bool = false
 
     @Environment(\.displayScale) private var displayScale: CGFloat
     @Environment(\.colorScheme) private var colorScheme: ColorScheme
 
     var body: some View {
-        RemoteImage(url: url, pixels: Int(size * displayScale))
-            .frame(width: size, height: size)
+        let width: CGFloat = video ? size * 16 / 9 : size
+        RemoteImage(url: url, pixels: Int(width * displayScale))
+            .frame(width: width, height: size)
             .clipShape(ArtworkShape(radius: radius, circular: circular))
             .shadow(color: shadow ? Theme.cardShadow(colorScheme) : Color.clear, radius: 15, x: 0, y: 8)
     }
 }
 
-/// Artwork that takes the width it is offered (grids); stays square.
+/// Artwork that takes the width it is offered (grids); square, or 16:9 for a video frame.
 struct FlexibleArtwork: View {
     let url: String?
     var radius: CGFloat = Theme.Radius.card
     var circular: Bool = false
+    var video: Bool = false
 
     var body: some View {
         Color.clear
-            .aspectRatio(1, contentMode: .fit)
+            .aspectRatio(video ? 16.0 / 9.0 : 1, contentMode: .fit)
             .overlay {
                 RemoteImage(url: url, pixels: 500)
             }
@@ -196,9 +199,9 @@ struct ItemArtwork: View {
         if let symbol: String = tileSymbol {
             LikedSongsArtwork(radius: radius, symbol: symbol).frame(width: size, height: size)
         } else if let size {
-            Artwork(url: item.thumbnail, size: size, radius: radius, circular: item.kind == ItemKind.artist, shadow: shadow)
+            Artwork(url: item.thumbnail, size: size, radius: radius, circular: item.kind == ItemKind.artist, shadow: shadow, video: item.hasVideoFrame)
         } else {
-            FlexibleArtwork(url: item.thumbnail, radius: radius, circular: item.kind == ItemKind.artist)
+            FlexibleArtwork(url: item.thumbnail, radius: radius, circular: item.kind == ItemKind.artist, video: item.hasVideoFrame)
         }
     }
 }
@@ -378,10 +381,15 @@ struct SectionHeader: View {
     var thumbnail: String? = nil
     var roundThumbnail: Bool = false
 
+    @Environment(AppModel.self) private var app: AppModel
+
     var body: some View {
         Group {
             if let route {
-                NavigationLink(value: route) {
+                // A plain button: a NavigationLink in a List row can take the whole row's tap.
+                Button {
+                    app.open(route)
+                } label: {
                     heading(showsChevron: true)
                 }
                 .buttonStyle(.plain)
@@ -458,10 +466,13 @@ struct GlassChipLabel: View {
 struct SquareCard: View {
     let item: Item
     var size: CGFloat? = Theme.Size.card
+    /// Pads a 16:9 card to a square card's height, for a carousel that mixes both (`[Item].mixesVideoFrames`).
+    var reservesSquare: Bool = false
 
     var body: some View {
         VStack(alignment: isArtist ? .center : .leading, spacing: Theme.Spacing.cardTextGap) {
-            ItemArtwork(item: item, size: size)
+            // Nil fills the card's width, so a video frame keeps the card width at 16:9.
+            ItemArtwork(item: item, size: item.hasVideoFrame ? nil : size)
             VStack(alignment: isArtist ? .center : .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     DownloadMark(item: item)
@@ -484,13 +495,22 @@ struct SquareCard: View {
             .frame(maxWidth: .infinity, alignment: isArtist ? .center : .leading)
         }
         .frame(width: size)
+        .padding(.bottom, reservesSquare && item.hasVideoFrame ? (size ?? 0) * 7 / 16 : 0)
         .contentShape(.rect)
     }
 
     private var isArtist: Bool { item.kind == ItemKind.artist }
 }
 
-/// The tall home card: a caption above, square artwork and a footer in the artwork's colour.
+extension [Item] {
+    /// Some but not all items are 16:9 video frames: a lazy carousel sizes from the first cards it
+    /// lays out, so its cards must all be as tall as a square one.
+    var mixesVideoFrames: Bool {
+        contains { (item: Item) -> Bool in item.hasVideoFrame } && !allSatisfy { (item: Item) -> Bool in item.hasVideoFrame }
+    }
+}
+
+/// The tall home card: a caption above, square (or 16:9 video) artwork and a footer in the artwork's colour.
 struct TopPickCard: View {
     let item: Item
 
@@ -515,7 +535,7 @@ struct TopPickCard: View {
     private var card: some View {
         VStack(spacing: 0) {
             RemoteImage(url: item.thumbnail, pixels: Int(Theme.Size.topPickWidth * displayScale))
-                .frame(width: Theme.Size.topPickWidth, height: Theme.Size.topPickWidth)
+                .frame(width: Theme.Size.topPickWidth, height: Theme.Size.topPickWidth * (item.hasVideoFrame ? 9.0 / 16.0 : 1))
                 .clipped()
                 .morphLink(Route(item) != nil, radius: Theme.Radius.topPick)
             footer
@@ -778,87 +798,13 @@ struct TrackRow: View {
     private var isCurrent: Bool { player.currentID == item.id }
 }
 
-/// The song swipe for rows outside a List, where system swipe actions do not exist: dragged to the
-/// right the song plays next; to the left it is removed where `onRemove` is given, else it joins the queue.
-struct SongSwipe: ViewModifier {
-    let item: Item
-    var onRemove: (() -> Void)? = nil
-    /// Off where the row's own button carries the actions, so that a sibling button does not repeat them.
-    var exposesAccessibilityActions: Bool = true
-
-    @GestureState(resetTransaction: Transaction(animation: .easeOut(duration: 0.3))) private var offset: CGFloat = 0
-
-    private static let threshold: CGFloat = 96
-
-    private var isSong: Bool { item.kind == ItemKind.song }
-
-    private var isArmed: Bool { abs(offset) >= SongSwipe.threshold }
-
-    func body(content: Content) -> some View {
-        if isSong {
-            content
-                // The row's button would otherwise also act when the swipe is let go over it.
-                .disabled(offset != 0)
-                .offset(x: offset)
-                .background {
-                    hint
-                }
-                .contentShape(.rect)
-                .simultaneousGesture(drag)
-                .sensoryFeedback(.impact(weight: .light), trigger: isArmed) { (_: Bool, armed: Bool) -> Bool in
-                    armed
-                }
-                .songAccessibilityActions(item, onRemove: onRemove, isEnabled: exposesAccessibilityActions)
-        } else {
-            content
-        }
-    }
-
-    private var hint: some View {
-        let right: Bool = offset > 0
-        let left: String = onRemove != nil ? "trash" : "text.line.last.and.arrowtriangle.forward"
-        return Image(systemName: right ? "text.line.first.and.arrowtriangle.forward" : left)
-            .font(Font.title3)
-            .foregroundStyle(isArmed ? Theme.accent : Color.secondary)
-            .frame(maxWidth: .infinity, alignment: right ? Alignment.leading : Alignment.trailing)
-            .padding(.horizontal, 24)
-            .opacity(offset == 0 ? 0 : 1)
-            .accessibilityHidden(true)
-    }
-
-    private var drag: some Gesture {
-        DragGesture(minimumDistance: 20)
-            .updating($offset) { (value: DragGesture.Value, state: inout CGFloat, _: inout Transaction) in
-                state = SongSwipe.offset(for: value.translation)
-            }
-            .onEnded { (value: DragGesture.Value) in
-                let moved: CGFloat = SongSwipe.offset(for: value.translation)
-                guard abs(moved) >= SongSwipe.threshold else { return }
-                if moved > 0 {
-                    ItemActions.playNext(item)
-                } else if let onRemove {
-                    onRemove()
-                } else {
-                    ItemActions.addToQueue(item)
-                }
-            }
-    }
-
-    /// A mostly vertical movement is the list scrolling.
-    private static func offset(for translation: CGSize) -> CGFloat {
-        guard abs(translation.width) > abs(translation.height) * 2 else { return 0 }
-        return max(-threshold, min(threshold, translation.width))
-    }
-}
-
-/// The swipe's two actions for VoiceOver.
+/// The song swipe actions for VoiceOver, where a row's own button carries them.
 struct SongAccessibilityActions: ViewModifier {
     let item: Item
     var onRemove: (() -> Void)? = nil
-    var isEnabled: Bool = true
 
     func body(content: Content) -> some View {
-        if isEnabled && item.kind == ItemKind.song {
+        if item.kind == ItemKind.song {
             content
                 .accessibilityAction(named: Text("play_next")) {
                     ItemActions.playNext(item)
@@ -877,12 +823,56 @@ struct SongAccessibilityActions: ViewModifier {
 }
 
 extension View {
-    func songSwipe(_ item: Item, onRemove: (() -> Void)? = nil, exposesAccessibilityActions: Bool = true) -> some View {
-        modifier(SongSwipe(item: item, onRemove: onRemove, exposesAccessibilityActions: exposesAccessibilityActions))
+    /// System swipe actions, so only inside a List: Play next and Add to queue from the leading edge,
+    /// remove from the trailing edge where `onRemove` is given.
+    func songSwipeActions(_ item: Item, onRemove: (() -> Void)? = nil) -> some View {
+        swipeActions(edge: .leading, allowsFullSwipe: true) {
+            if item.kind == ItemKind.song {
+                Button {
+                    ItemActions.playNext(item)
+                } label: {
+                    Label("play_next", systemImage: "text.line.first.and.arrowtriangle.forward")
+                        .labelStyle(.iconOnly)
+                }
+                .tint(Theme.accent)
+                Button {
+                    ItemActions.addToQueue(item)
+                } label: {
+                    Label("add_to_queue", systemImage: "text.line.last.and.arrowtriangle.forward")
+                        .labelStyle(.iconOnly)
+                }
+                .tint(Color.orange)
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            if let onRemove {
+                // Not destructive: that role takes the row away before the playlist answers.
+                Button {
+                    onRemove()
+                } label: {
+                    Label("remove_from_playlist", systemImage: "trash")
+                }
+                .tint(Color.red)
+            }
+        }
     }
 
-    func songAccessibilityActions(_ item: Item, onRemove: (() -> Void)? = nil, isEnabled: Bool = true) -> some View {
-        modifier(SongAccessibilityActions(item: item, onRemove: onRemove, isEnabled: isEnabled))
+    /// A List row that draws itself: no inset, background or separator of the List's own.
+    func plainListRow() -> some View {
+        listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+    }
+
+    /// A List of rows that draw themselves, over the page's own background.
+    func plainList() -> some View {
+        listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .environment(\.defaultMinListRowHeight, 1)
+    }
+
+    func songAccessibilityActions(_ item: Item, onRemove: (() -> Void)? = nil) -> some View {
+        modifier(SongAccessibilityActions(item: item, onRemove: onRemove))
     }
 }
 
@@ -967,9 +957,11 @@ struct ItemMenu: View {
     /// Replaces the default Play next (a queue row moves instead of being queued again).
     var onPlayNext: (() -> Void)? = nil
     var removal: ItemRemoval? = nil
+    /// Playing actions first, then Share with Copy link, then Edit details (a pinned library tile).
+    var actionsFirst: Bool = false
 
     var body: some View {
-        if hasTopRow {
+        if hasTopRow && !actionsFirst {
             ControlGroup {
                 topRow
             }
@@ -979,7 +971,13 @@ struct ItemMenu: View {
         } else {
             collectionSections
         }
-        if !inNowPlaying {
+        if actionsFirst {
+            Section {
+                topRow
+                copyLinkButton
+            }
+            editSection
+        } else if !inNowPlaying {
             shareSection
         }
         if let removal {
@@ -1036,13 +1034,8 @@ struct ItemMenu: View {
         let url: URL? = isSong ? nil : ItemActions.shareURL(for: item)
         if url != nil || isSong {
             Section {
-                if let url {
-                    Button {
-                        UIPasteboard.general.string = url.absoluteString
-                        NoticeCenter.shared.show(String(localized: "link_copied"), symbol: "link")
-                    } label: {
-                        Label("copy_link", systemImage: "link")
-                    }
+                if url != nil {
+                    copyLinkButton
                 }
                 if isSong {
                     Button {
@@ -1050,6 +1043,31 @@ struct ItemMenu: View {
                     } label: {
                         Label("share_lyrics", systemImage: "quote.bubble")
                     }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var copyLinkButton: some View {
+        if let url: URL = ItemActions.shareURL(for: item) {
+            Button {
+                UIPasteboard.general.string = url.absoluteString
+                NoticeCenter.shared.show(String(localized: "link_copied"), symbol: "link")
+            } label: {
+                Label("copy_link", systemImage: "link")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var editSection: some View {
+        if item.kind == ItemKind.playlist, item.isEditable, !app.sampleMode {
+            Section {
+                Button {
+                    app.editingPlaylist = item
+                } label: {
+                    Label("edit_details", systemImage: "pencil")
                 }
             }
         }
@@ -1132,14 +1150,8 @@ struct ItemMenu: View {
                 downloadButton
             }
         }
-        if item.kind == ItemKind.playlist, item.isEditable, !app.sampleMode {
-            Section {
-                Button {
-                    app.editingPlaylist = item
-                } label: {
-                    Label("edit_details", systemImage: "pencil")
-                }
-            }
+        if !actionsFirst {
+            editSection
         }
     }
 
@@ -1372,7 +1384,7 @@ private struct SongPreviewCard: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Artwork(url: item.thumbnail, size: 92, radius: 8)
+            Artwork(url: item.thumbnail, size: item.hasVideoFrame ? 72 : 92, radius: 8, video: item.hasVideoFrame)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: item.title)
                     .font(Font.headline)
@@ -1498,10 +1510,11 @@ struct ShelfView: View {
                 }
             }
         } else {
+            let reservesSquare: Bool = shelf.items.mixesVideoFrames
             Carousel(spacing: Theme.Spacing.cardGap) {
                 ForEach(Array(shelf.items.enumerated()), id: \.offset) { _, item in
                     ItemLink(item: item, siblings: shelf.items) {
-                        SquareCard(item: item)
+                        SquareCard(item: item, reservesSquare: reservesSquare)
                     }
                 }
             }
@@ -1584,40 +1597,53 @@ struct ItemListView: View {
         Group {
             if items.isEmpty && !hasMore {
                 ContentUnavailableView("no_results_found", systemImage: "music.note.list")
+            } else if !items.isEmpty && items.allSatisfy({ (item: Item) -> Bool in item.kind == ItemKind.song }) {
+                // A List for the system swipe actions; it builds the spinner (which asks for a page) only once it is scrolled to.
+                List {
+                    LibraryPlayButtons(items: items)
+                        .padding(.vertical, 8)
+                        .padding(.horizontal, Theme.Spacing.listMargin)
+                        .plainListRow()
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                        VStack(spacing: 0) {
+                            ItemLink(item: item, siblings: items) {
+                                ItemRow(item: item)
+                            }
+                            .songAccessibilityActions(item)
+                            Divider().padding(.leading, Theme.Size.rowArtwork + Theme.Spacing.rowTextGap)
+                        }
+                        .padding(.horizontal, Theme.Spacing.listMargin)
+                        .plainListRow()
+                        .songSwipeActions(item)
+                    }
+                    spinner
+                        .plainListRow()
+                }
+                .plainList()
             } else {
                 ScrollView {
                     // Lazy, so that the spinner is only built (and asks for a page) once it is scrolled to.
                     LazyVStack(spacing: 0) {
-                        if !items.isEmpty && items.allSatisfy({ (item: Item) -> Bool in item.kind == ItemKind.song }) {
-                            LazyVStack(spacing: 0) {
-                                LibraryPlayButtons(items: items)
-                                    .padding(.vertical, 8)
-                                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                                    ItemLink(item: item, siblings: items) {
-                                        ItemRow(item: item)
-                                    }
-                                    .songSwipe(item)
-                                    Divider().padding(.leading, Theme.Size.rowArtwork + Theme.Spacing.rowTextGap)
-                                }
-                            }
-                            .padding(.horizontal, Theme.Spacing.listMargin)
-                        } else {
-                            ItemGrid(items: items)
-                        }
-                        if hasMore, let onEnd {
-                            ProgressView()
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 16)
-                                .task(id: pageKey ?? String(items.count)) {
-                                    onEnd()
-                                }
-                        }
+                        ItemGrid(items: items)
+                        spinner
                     }
                 }
             }
         }
         .navigationTitle(Text(verbatim: title))
         .navigationBarTitleDisplayMode(.large)
+    }
+
+    @ViewBuilder
+    private var spinner: some View {
+        if hasMore, let onEnd {
+            ProgressView()
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
+                .task(id: pageKey ?? String(items.count)) {
+                    onEnd()
+                }
+        }
     }
 }
 

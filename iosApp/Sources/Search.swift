@@ -18,8 +18,6 @@ private enum SearchMetrics {
     static let emptyStateTop: CGFloat = 48
     /// Rows shown per result type under "All" before the header offers the rest.
     static let previewCount: Int = 4
-    /// How far a past search is dragged to the left to be forgotten.
-    static let forgetThreshold: CGFloat = 96
 }
 
 /// Where a query is looked up.
@@ -146,15 +144,19 @@ struct SearchView: View {
             .toolbarVisibility(isRegular ? Visibility.hidden : Visibility.automatic, for: .navigationBar)
     }
 
+    /// A List for the system swipe actions on the result rows; every piece of the page is a row of it.
     private var scroller: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                controls
-                LazyVStack(spacing: 0) {
-                    page
-                }
+        List {
+            controls
+                .plainListRow()
+            Group {
+                page
             }
+            .plainListRow()
         }
+        .plainList()
+        // As in a ScrollView: a button of the default style must not turn its whole row into the button.
+        .buttonStyle(.borderless)
         .scrollDismissesKeyboard(.interactively)
     }
 
@@ -812,13 +814,26 @@ struct SearchSuggestionList: View {
     /// Earlier queries: swiped to the left, or from the context menu, the query is forgotten.
     var onForget: ((String) -> Void)? = nil
 
+    /// One List row per suggestion.
     var body: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(suggestions.enumerated()), id: \.offset) { _, suggestion in
+        ForEach(Array(suggestions.enumerated()), id: \.offset) { _, suggestion in
+            VStack(spacing: 0) {
                 row(suggestion)
                 Divider()
                     .padding(.leading, Theme.Spacing.margin + SearchMetrics.suggestionIconWidth + SearchMetrics.suggestionTextGap)
                     .padding(.trailing, Theme.Spacing.listMargin)
+            }
+            .plainListRow()
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                if let onForget {
+                    // Not destructive: the row goes when the history answers.
+                    Button {
+                        onForget(suggestion)
+                    } label: {
+                        Label("remove_from_history", systemImage: "trash")
+                    }
+                    .tint(Color.red)
+                }
             }
         }
     }
@@ -849,80 +864,22 @@ extension SearchSuggestionList {
                 .accessibilityLabel(Text("search_fill_in"))
             }
         }
-        .modifier(ForgetSwipe(text: suggestion, onForget: onForget))
-    }
-}
-
-/// Rows outside a List have no system swipe: dragged to the left past the threshold, a past search is
-/// forgotten. The context menu and a VoiceOver action do the same.
-private struct ForgetSwipe: ViewModifier {
-    let text: String
-    /// Nil leaves the row as it is.
-    let onForget: ((String) -> Void)?
-
-    @GestureState(resetTransaction: Transaction(animation: .easeOut(duration: 0.3))) private var offset: CGFloat = 0
-
-    private var isArmed: Bool { -offset >= SearchMetrics.forgetThreshold }
-
-    func body(content: Content) -> some View {
-        if onForget != nil {
-            swipeable(content)
-        } else {
-            content
-        }
-    }
-
-    private func forget() {
-        onForget?(text)
-    }
-
-    private func swipeable(_ content: Content) -> some View {
-        content
-            // The row's button would otherwise also act when the swipe is let go over it.
-            .disabled(offset != 0)
-            .offset(x: offset)
-            .background {
-                Image(systemName: "trash")
-                    .font(Font.title3)
-                    .foregroundStyle(isArmed ? Color.red : Color.secondary)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.horizontal, 24)
-                    .opacity(offset == 0 ? 0 : 1)
-                    .accessibilityHidden(true)
-            }
-            .contentShape(.rect)
-            .simultaneousGesture(drag)
-            .sensoryFeedback(.impact(weight: .light), trigger: isArmed) { (_: Bool, armed: Bool) -> Bool in
-                armed
-            }
-            .contextMenu {
+        .contextMenu {
+            if let onForget {
                 Button(role: .destructive) {
-                    forget()
+                    onForget(suggestion)
                 } label: {
                     Label("remove_from_history", systemImage: "trash")
                 }
             }
-            .accessibilityAction(named: Text("remove_from_history")) {
-                forget()
-            }
-    }
-
-    private var drag: some Gesture {
-        DragGesture(minimumDistance: 20)
-            .updating($offset) { (value: DragGesture.Value, state: inout CGFloat, _: inout Transaction) in
-                state = ForgetSwipe.offset(for: value.translation)
-            }
-            .onEnded { (value: DragGesture.Value) in
-                if -ForgetSwipe.offset(for: value.translation) >= SearchMetrics.forgetThreshold {
-                    forget()
+        }
+        .accessibilityActions {
+            if let onForget {
+                Button("remove_from_history") {
+                    onForget(suggestion)
                 }
             }
-    }
-
-    /// Only to the left; a mostly vertical movement is the list scrolling.
-    private static func offset(for translation: CGSize) -> CGFloat {
-        guard abs(translation.width) > abs(translation.height) * 2 else { return 0 }
-        return max(-SearchMetrics.forgetThreshold, min(0, translation.width))
+        }
     }
 }
 
@@ -970,19 +927,19 @@ struct SearchShelfSection: View {
     let onShowAll: (() -> Void)?
     let onOpen: (Item, [Item], MorphAnchor?) -> Void
 
+    /// The header and each result are List rows of their own.
     var body: some View {
-        VStack(spacing: 0) {
-            header
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Theme.Spacing.margin)
-                .padding(.top, 20)
-                .padding(.bottom, 6)
-            SearchRowList(
-                items: Array(shelf.items.prefix(SearchMetrics.previewCount)),
-                siblings: shelf.items,
-                onOpen: onOpen
-            )
-        }
+        header
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Theme.Spacing.margin)
+            .padding(.top, 20)
+            .padding(.bottom, 6)
+            .plainListRow()
+        SearchRowList(
+            items: Array(shelf.items.prefix(SearchMetrics.previewCount)),
+            siblings: shelf.items,
+            onOpen: onOpen
+        )
     }
 
     @ViewBuilder
@@ -1022,9 +979,10 @@ struct SearchRowList: View {
 
     @Environment(PlayerModel.self) private var player: PlayerModel
 
+    /// One List row per result.
     var body: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+            VStack(spacing: 0) {
                 MorphSource { (slot: MorphSlot) in
                     Button {
                         onOpen(item, siblings, slot.anchor)
@@ -1033,12 +991,16 @@ struct SearchRowList: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityValue(SongRowState.value(item, isCurrent: item.kind == ItemKind.song && player.currentID == item.id, player: player))
-                    .songSwipe(item)
+                    .songAccessibilityActions(item)
+                    // The lifted preview is the row itself, not the list cell.
+                    .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
                     .itemContextMenu(item)
                 }
                 Divider()
                     .padding(.leading, Theme.Spacing.margin + Theme.Size.mediumRowArtwork + SearchMetrics.resultTextGap)
             }
+            .plainListRow()
+            .songSwipeActions(item)
         }
     }
 }
@@ -1110,6 +1072,7 @@ struct SearchCategoriesView: View {
     let categories: [BrowseCategory]
     let margin: CGFloat
 
+    @Environment(AppModel.self) private var app: AppModel
     @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
     @State private var width: CGFloat = 0
 
@@ -1139,7 +1102,10 @@ struct SearchCategoriesView: View {
             spacing: gap
         ) {
             ForEach(items, id: \.id) { (category: BrowseCategory) in
-                NavigationLink(value: Route.category(id: category.id, title: category.title)) {
+                // A plain button: a NavigationLink in a List row can take the whole row's tap.
+                Button {
+                    app.open(Route.category(id: category.id, title: category.title))
+                } label: {
                     SearchCategoryTile(category: category)
                 }
                 .buttonStyle(.plain)

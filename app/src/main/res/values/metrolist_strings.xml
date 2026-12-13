@@ -112,6 +112,8 @@
     <string name="dynamic_background_saturation">Saturation</string>
     <string name="dynamic_background_brightness">Brightness</string>
     <string name="dynamic_background_blur">Blur</string>
+    <string name="dynamic_background_beat">React to beat</string>
+    <string name="dynamic_background_beat_strength">Beat strength</string>
     <string name="player_buttons_style">Player button colors</string>
     <string name="default_style">Default</string>
     <string name="primary_color_style">Primary color</string>

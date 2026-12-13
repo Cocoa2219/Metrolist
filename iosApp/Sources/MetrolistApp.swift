@@ -26,9 +26,6 @@ struct RootView: View {
     @State private var app: AppModel = AppModel()
     @State private var player: PlayerModel = PlayerModel()
     @State private var restored: Bool = false
-    @State private var reopenedNowPlaying: Bool = false
-
-    private static let nowPlayingOpenKey: String = "now_playing_open"
 
     var body: some View {
         Group {
@@ -61,19 +58,9 @@ struct RootView: View {
         // switched to dark meanwhile so that it does not undo that override. The preference never goes from a
         // value back to nil, which SwiftUI may not clear.
         .preferredColorScheme(app.nowPlayingCovers && AppSettings.shared.colorScheme != nil ? ColorScheme.dark : AppSettings.shared.colorScheme)
-        .onChange(of: app.showNowPlaying && app.nowPlayingOpened) { (_: Bool, covers: Bool) in
+        // Not while the card is dragged: the app behind shows.
+        .onChange(of: app.showNowPlaying && app.nowPlayingOpened && !NowPlayingSession.shared.lifted) { (_: Bool, covers: Bool) in
             NowPlayingStatusBar.update(app, covers: covers)
-        }
-        // Now Playing comes back open if it was open when the app last ran, once the queue is back.
-        .onChange(of: app.showNowPlaying) { (_: Bool, open: Bool) in
-            UserDefaults.standard.set(open, forKey: RootView.nowPlayingOpenKey)
-        }
-        .onChange(of: restored && player.hasTrack, initial: true) { (_: Bool, ready: Bool) in
-            guard ready, !reopenedNowPlaying else { return }
-            reopenedNowPlaying = true
-            if UserDefaults.standard.bool(forKey: RootView.nowPlayingOpenKey) {
-                app.openNowPlaying(.artwork)
-            }
         }
         // Here rather than on the tabs, which wait for the session: a link that launched the app is kept in the model.
         .onOpenURL { (url: URL) in
@@ -144,6 +131,7 @@ struct MainTabs: View {
     @Environment(AppModel.self) private var app: AppModel
     @Environment(PlayerModel.self) private var player: PlayerModel
     @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion: Bool
     @AppStorage("tabs.customization") private var customization: TabViewCustomization
 
     var body: some View {
@@ -165,14 +153,32 @@ struct MainTabs: View {
     private var sheets: some View {
         @Bindable var app: AppModel = app
         return layout
-            // Now Playing is an overlay, not a cover: its layout is at its final place while it fades
-            // in, which is where the cover flies to.
+            // Now Playing is an overlay, not a cover: a card that grows out of the mini player and shrinks back into it.
             .overlay {
-                if app.showNowPlaying {
-                    NowPlayingView()
-                        .contentShape(.rect)
-                        .accessibilityAddTraits(.isModal)
-                        .transition(AnyTransition.opacity)
+                ZStack {
+                    if app.showNowPlaying {
+                        NowPlayingView()
+                            .contentShape(.rect)
+                            .accessibilityAddTraits(.isModal)
+                            .transition(AnyTransition.nowPlayingCard(reduceMotion: reduceMotion))
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Outside the card's transforms, and measured before the first open.
+                .onGeometryChange(
+                    for: CGRect.self,
+                    of: { (proxy: GeometryProxy) -> CGRect in proxy.frame(in: .global) },
+                    action: { (frame: CGRect) in app.nowPlayingStage.bounds = frame }
+                )
+                .background {
+                    Color.clear
+                        .ignoresSafeArea()
+                        .onGeometryChange(
+                            for: CGRect.self,
+                            of: { (proxy: GeometryProxy) -> CGRect in proxy.frame(in: .global) },
+                            action: { (frame: CGRect) in app.nowPlayingStage.window = frame }
+                        )
+                        .allowsHitTesting(false)
                 }
             }
             .overlay {

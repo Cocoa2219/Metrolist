@@ -89,7 +89,9 @@ struct AccountView: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 4)
+            // Room above the picture for the rim light's bloom, which the list row would clip.
+            .padding(.top, 20)
+            .padding(.bottom, 4)
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets())
         }
@@ -148,7 +150,8 @@ private struct AccountRim: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion: Bool
     @State private var visible: Bool = false
 
-    private static let margin: CGFloat = 12
+    /// Wide enough that the blurred bloom fades out before the drawing's square edge.
+    private static let margin: CGFloat = 22
 
     var body: some View {
         DynamicBackground(
@@ -506,6 +509,14 @@ private struct DynamicBackgroundSettingsPage: View {
                 }
             } header: {
                 Text("dynamic_background_motion")
+            }
+            Section {
+                SettingsToggle("dynamic_background_beat", isOn: AppSettings.shared.binding(BoolSetting.dynamicBackgroundBeat))
+                if AppSettings.shared.isOn(BoolSetting.dynamicBackgroundBeat) {
+                    DynamicBackgroundSlider(title: "dynamic_background_beat_strength", setting: FloatSetting.dynamicBackgroundBeatStrength, range: 0.1...1, step: 0.05) { (value: Float) in
+                        "\(Int((value * 100).rounded()))%"
+                    }
+                }
             }
             Section {
                 DynamicBackgroundSlider(title: "dynamic_background_blur", setting: FloatSetting.dynamicBackgroundBlur, range: 0...16, step: 1) { (value: Float) in

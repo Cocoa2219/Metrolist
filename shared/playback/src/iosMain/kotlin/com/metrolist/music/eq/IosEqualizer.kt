@@ -30,8 +30,9 @@ import platform.darwin.dispatch_get_main_queue
 
 /**
  * The iOS audio stage of [EqualizerService]. The filtering runs in the app, in the callbacks of an
- * audio processing tap; this holds the profile for them and puts the tap on player items. While no
- * profile is applied no item gets a tap, so playback is exactly what it is without an equalizer.
+ * audio processing tap; this holds the profile for them and puts the tap on player items. The same
+ * tap also feeds the Now Playing background's beat analysis. While neither is wanted no item gets a
+ * tap, so playback is exactly what it is without an equalizer.
  */
 object IosEqualizer : EqualizerSink {
     private val mutableProfile = MutableStateFlow<List<Double>?>(null)
@@ -47,6 +48,9 @@ object IosEqualizer : EqualizerSink {
      * the app has set it, and until then nothing is processed.
      */
     var tapCallbacks: Long = 0
+
+    /** Whether items get the tap without a profile too, for the Now Playing background's beat analysis. */
+    val analysis = MutableStateFlow(false)
 
     override fun applyProfile(parametricEQ: ParametricEQ) {
         mutableProfile.value =
@@ -75,13 +79,14 @@ object IosEqualizer : EqualizerSink {
     override fun isEnabled(): Boolean = profile.value != null
 
     /**
-     * Routes [item]'s audio through the tap when a profile is applied. An item that already has one
-     * keeps it: its tap follows the profile by itself and passes the audio on untouched once there is none.
+     * Routes [item]'s audio through the tap when a profile is applied or the beat analysis is wanted.
+     * An item that already has one keeps it: its tap follows the profile by itself and passes the
+     * audio on untouched once there is none.
      */
     @OptIn(ExperimentalForeignApi::class)
     fun process(item: AVPlayerItem) {
         val callbacks = tapCallbacks.toCPointer<MTAudioProcessingTapCallbacks>() ?: return
-        if (!isEnabled() || item.audioMix != null) return
+        if (!(isEnabled() || analysis.value) || item.audioMix != null) return
         // A stream's tracks are only known once its header has arrived.
         item.asset.loadTracksWithMediaType(AVMediaTypeAudio) { tracks, _ ->
             val track = tracks?.firstOrNull() as? AVAssetTrack ?: return@loadTracksWithMediaType

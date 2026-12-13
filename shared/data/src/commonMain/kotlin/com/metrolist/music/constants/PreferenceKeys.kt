@@ -502,12 +502,15 @@ val DynamicBackgroundSaturationKey = floatPreferencesKey("dynamicBackgroundSatur
 val DynamicBackgroundBrightnessKey = floatPreferencesKey("dynamicBackgroundBrightness")
 /** Kawase blur passes applied to the Dynamic background's cover texture. */
 val DynamicBackgroundBlurKey = floatPreferencesKey("dynamicBackgroundBlur")
+val DynamicBackgroundBeatKey = booleanPreferencesKey("dynamicBackgroundBeat")
+val DynamicBackgroundBeatStrengthKey = floatPreferencesKey("dynamicBackgroundBeatStrength")
 
 const val DynamicBackgroundSpeedDefault = 1f
 const val DynamicBackgroundWarpDefault = 1f
 const val DynamicBackgroundSaturationDefault = 1.5f
 const val DynamicBackgroundBrightnessDefault = 0.7f
 const val DynamicBackgroundBlurDefault = 8f
+const val DynamicBackgroundBeatStrengthDefault = 0.5f
 
 const val AccompanistFontSizeDefault = 34f
 const val AccompanistLineHeightDefault = 1.5f

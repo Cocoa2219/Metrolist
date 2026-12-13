@@ -519,20 +519,12 @@ struct DetailPage: View {
 
     var body: some View {
         let tint: DetailTint = DetailTint(palette: palette, scheme: colorScheme)
-        return Group {
-            if editMode.isEditing {
-                editList
-            } else {
-                ScrollView {
-                    content(tint)
-                }
-                .onScrollGeometryChange(for: Bool.self) { (geometry: ScrollGeometry) -> Bool in
-                    geometry.contentOffset.y + geometry.contentInsets.top > titleThreshold
-                } action: { (_: Bool, shown: Bool) in
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        showsTitle = shown
-                    }
-                }
+        return list(tint)
+        .onScrollGeometryChange(for: Bool.self) { (geometry: ScrollGeometry) -> Bool in
+            geometry.contentOffset.y + geometry.contentInsets.top > titleThreshold
+        } action: { (_: Bool, shown: Bool) in
+            withAnimation(.easeInOut(duration: 0.2)) {
+                showsTitle = shown
             }
         }
         .background(tint.background.ignoresSafeArea())
@@ -661,21 +653,45 @@ struct DetailPage: View {
         return zip(positions, positions.dropFirst()).allSatisfy { (pair: (Int, Int)) -> Bool in pair.0 < pair.1 }
     }
 
-    private var editList: some View {
-        List(selection: $selection) {
-            ForEach(editRows) { (row: DetailEditRow) in
-                ItemRow(item: row.item, showsAccessory: false)
-                    .listRowInsets(EdgeInsets(top: 4, leading: margin, bottom: 4, trailing: margin))
-                    .listRowBackground(Color.clear)
-            }
-            .onMove(perform: canReorder ? { (source: IndexSet, destination: Int) in move(source, destination) } : nil)
-            .onDelete { (offsets: IndexSet) in
-                remove(at: Array(offsets))
+    /// One List for the page and for song edit mode, which shows only the rows; a List for the system swipe actions.
+    private func list(_ tint: DetailTint) -> some View {
+        let shown: [(offset: Int, element: Item)] = shownTracks
+        let tracks: [Item] = shown.map { (row: (offset: Int, element: Item)) -> Item in row.element }
+        // Rows are checked only in edit mode; without a selection the List cannot start editing by itself.
+        let picked: Binding<Set<String>>? = editMode.isEditing ? $selection : nil
+        return List(selection: picked) {
+            if editMode.isEditing {
+                editRowsList
+            } else {
+                Group {
+                    DetailHeader(detail: detail, tracks: tracks, tint: tint, wide: isWide, showsAbout: $showsAbout)
+                    trackList(tint, shown: shown, tracks: tracks)
+                    footer
+                    shelves(tint)
+                }
+                .foregroundStyle(Color.primary, tint.secondary, tint.secondary.opacity(0.6))
+                .plainListRow()
             }
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
+        .plainList()
+        // As in a ScrollView: a button of the default style must not turn its whole row into the button.
+        .buttonStyle(.borderless)
+        .contentMargins(.bottom, detail.shelves.isEmpty && !editMode.isEditing ? 40 : 0, for: .scrollContent)
         .environment(\.editMode, $editMode)
+        // A new List for edit mode, as before: no diff of a long playlist's rows under the animation.
+        .id(editMode.isEditing)
+    }
+
+    private var editRowsList: some View {
+        ForEach(editRows) { (row: DetailEditRow) in
+            ItemRow(item: row.item, showsAccessory: false)
+                .listRowInsets(EdgeInsets(top: 4, leading: margin, bottom: 4, trailing: margin))
+                .listRowBackground(Color.clear)
+        }
+        .onMove(perform: canReorder ? { (source: IndexSet, destination: Int) in move(source, destination) } : nil)
+        .onDelete { (offsets: IndexSet) in
+            remove(at: Array(offsets))
+        }
     }
 
     /// Takes the checked rows out, behind one notice.
@@ -782,19 +798,6 @@ struct DetailPage: View {
         return numbered ? Theme.Spacing.margin : Theme.Spacing.listMargin
     }
 
-    private func content(_ tint: DetailTint) -> some View {
-        let shown: [(offset: Int, element: Item)] = shownTracks
-        let tracks: [Item] = shown.map { (row: (offset: Int, element: Item)) -> Item in row.element }
-        return VStack(spacing: 0) {
-            DetailHeader(detail: detail, tracks: tracks, tint: tint, wide: isWide, showsAbout: $showsAbout)
-            trackList(tint, shown: shown, tracks: tracks)
-            footer
-            shelves(tint)
-        }
-        .padding(.bottom, detail.shelves.isEmpty ? 40 : 0)
-        .foregroundStyle(Color.primary, tint.secondary, tint.secondary.opacity(0.6))
-    }
-
     /// The built-in playlists: always in the library; Liked and Downloaded are ordered by the shared song sort.
     private var isBuiltIn: Bool { isBuiltInPlaylist(detail.id) }
 
@@ -851,48 +854,48 @@ struct DetailPage: View {
         .accessibilityLabel(Text(label))
     }
 
+    /// List rows: each track, then what stands at the end of the list.
+    @ViewBuilder
     private func trackList(_ tint: DetailTint, shown: [(offset: Int, element: Item)], tracks: [Item]) -> some View {
         let inset: CGFloat = isWide ? DetailMetrics.padRowInset : 0
-        return LazyVStack(spacing: 0) {
-            if numbered && !isWide {
-                Rectangle()
-                    .fill(tint.separator)
-                    .frame(height: 1)
-                    .padding(.horizontal, margin)
-            }
-            ForEach(Array(shown.enumerated()), id: \.element.offset) { index, row in
-                let track: Item = row.element
-                DetailTrackRow(
-                    item: track,
-                    number: numbered ? row.offset + 1 : nil,
-                    subtitle: rowSubtitle(track),
-                    tint: tint,
-                    leadingInset: inset,
-                    fullSeparator: index == tracks.count - 1,
-                    showsDuration: isWide,
-                    onRemove: removal(of: track)
-                ) {
-                    ItemActions.play(tracks, at: index)
-                }
-            }
-            if tracks.isEmpty && !needle.isEmpty {
-                ContentUnavailableView.search(text: needle)
-            }
-            if state.isLoadingMore {
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-            }
-            if let failure: String = state.error {
-                DetailErrorRow(message: failure)
-            }
-            Color.clear
+        if numbered && !isWide {
+            Rectangle()
+                .fill(tint.separator)
                 .frame(height: 1)
-                // On the whole page's count: a page that adds no match must still ask for the next.
-                .task(id: detail.tracks.count) {
-                    loadMore()
-                }
+                .padding(.horizontal, margin)
         }
+        ForEach(Array(shown.enumerated()), id: \.element.offset) { index, row in
+            let track: Item = row.element
+            DetailTrackRow(
+                item: track,
+                number: numbered ? row.offset + 1 : nil,
+                subtitle: rowSubtitle(track),
+                tint: tint,
+                leadingInset: inset,
+                fullSeparator: index == tracks.count - 1,
+                showsDuration: isWide,
+                onRemove: removal(of: track)
+            ) {
+                ItemActions.play(tracks, at: index)
+            }
+        }
+        if tracks.isEmpty && !needle.isEmpty {
+            ContentUnavailableView.search(text: needle)
+        }
+        if state.isLoadingMore {
+            ProgressView()
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+        }
+        if let failure: String = state.error {
+            DetailErrorRow(message: failure)
+        }
+        Color.clear
+            .frame(height: 1)
+            // On the whole page's count: a page that adds no match must still ask for the next.
+            .task(id: detail.tracks.count) {
+                loadMore()
+            }
     }
 
     /// Album rows name the artist only when it is not the album's own.
@@ -945,6 +948,8 @@ struct DetailHeader: View {
     let tint: DetailTint
     let wide: Bool
     @Binding var showsAbout: Bool
+
+    @Environment(AppModel.self) private var app: AppModel
 
     // Shared with `DetailSkeleton`, which must put the artwork exactly where this header does.
 
@@ -1053,7 +1058,10 @@ struct DetailHeader: View {
     private var byline: some View {
         if let name: String = detail.artist ?? detail.subtitle {
             if let artistId: String = detail.artistId, detail.kind == ItemKind.album {
-                NavigationLink(value: Route.artist(artistId)) {
+                // A plain button: a NavigationLink in a List row can take the whole row's tap.
+                Button {
+                    app.open(Route.artist(artistId))
+                } label: {
                     bylineText(name)
                 }
                 .buttonStyle(.plain)
@@ -1397,9 +1405,10 @@ struct DetailTrackRow: View {
                 .padding(.trailing, blockMargin)
         }
         .offlineDimmed(item)
-        .songSwipe(item, onRemove: onRemove, exposesAccessibilityActions: false)
         // Only album pages number their rows.
         .itemContextMenu(item, removal: removal, onAlbumPage: isNumbered)
+        // Only in a List (playlist and album pages), not in the artist page's carousel.
+        .songSwipeActions(item, onRemove: onRemove)
     }
 
     private var removal: ItemRemoval? {
@@ -1422,7 +1431,7 @@ struct DetailTrackRow: View {
         if isNumbered {
             return DetailMetrics.numberLeading + DetailMetrics.numberColumn + DetailMetrics.numberGap
         }
-        return artworkLeading + Theme.Size.rowArtwork + DetailMetrics.artworkGap
+        return artworkLeading + Theme.Size.rowArtwork * (item.hasVideoFrame ? 16.0 / 9.0 : 1) + DetailMetrics.artworkGap
     }
 
     /// The list's margin on both sides: the separators and the ellipsis end here.

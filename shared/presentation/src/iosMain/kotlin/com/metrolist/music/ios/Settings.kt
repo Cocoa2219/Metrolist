@@ -42,6 +42,9 @@ import com.metrolist.music.constants.CrossfadeEnabledKey
 import com.metrolist.music.constants.CrossfadeGaplessKey
 import com.metrolist.music.constants.DarkModeKey
 import com.metrolist.music.constants.DefaultOpenTabKey
+import com.metrolist.music.constants.DynamicBackgroundBeatKey
+import com.metrolist.music.constants.DynamicBackgroundBeatStrengthDefault
+import com.metrolist.music.constants.DynamicBackgroundBeatStrengthKey
 import com.metrolist.music.constants.DynamicBackgroundBlurDefault
 import com.metrolist.music.constants.DynamicBackgroundBlurKey
 import com.metrolist.music.constants.DynamicBackgroundBrightnessDefault
@@ -198,6 +201,7 @@ enum class BoolSetting(internal val key: Preferences.Key<Boolean>, internal val 
     LASTFM_SCROBBLING(EnableLastFMScrobblingKey, false),
     LASTFM_NOW_PLAYING(LastFMUseNowPlaying, false),
     LASTFM_SEND_LIKES(LastFMUseSendLikes, false),
+    DYNAMIC_BACKGROUND_BEAT(DynamicBackgroundBeatKey, false),
     LISTEN_TOGETHER_AUTO_APPROVE_JOINS(ListenTogetherAutoApprovalKey, false),
     LISTEN_TOGETHER_AUTO_APPROVE_SUGGESTIONS(ListenTogetherAutoApproveSuggestionsKey, false),
     LISTEN_TOGETHER_SYNC_VOLUME(ListenTogetherSyncVolumeKey, true),
@@ -286,6 +290,9 @@ enum class FloatSetting(internal val key: Preferences.Key<Float>, internal val d
 
     /** Kawase blur passes on the cover texture, 0 to 16. */
     DYNAMIC_BACKGROUND_BLUR(DynamicBackgroundBlurKey, DynamicBackgroundBlurDefault),
+
+    /** How much the background reacts to the beat, 0 to 1. */
+    DYNAMIC_BACKGROUND_BEAT_STRENGTH(DynamicBackgroundBeatStrengthKey, DynamicBackgroundBeatStrengthDefault),
 
     /** In points, as Android's sp; larger than Android's default to match the iOS line. */
     ACCOMPANIST_FONT_SIZE(AccompanistFontSizeKey, 38f),

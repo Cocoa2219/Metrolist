@@ -8,7 +8,8 @@ import UniformTypeIdentifiers
 // MARK: - Audio processing
 
 // The filters of the shared equalizer (Android's BiquadFilter and CustomEqualizerAudioProcessor), run
-// in an audio processing tap that the shared player puts on its items while a profile is applied.
+// in an audio processing tap that the shared player puts on its items while a profile is applied or
+// the Now Playing background reacts to the beat, which the same tap detects after the filters.
 // The tap's callbacks run on the audio render thread: they must not allocate, lock, or touch Swift
 // or Kotlin objects, so everything they use is plain memory behind pointers.
 
@@ -18,6 +19,41 @@ private let equalizerMaxBands: Int = 20
 /// The address of the applied profile, 0 for none: the band count, the preamp as a linear gain, then
 /// each band's kind, frequency, gain in dB and Q. Written on the main thread, read by the taps.
 private let equalizerProfile: Atomic<Int> = Atomic<Int>(0)
+
+/// Samples per step of the beat analysis, about 12 ms at 44.1 kHz.
+private let beatHop: Int = 512
+/// How far a step's energy must rise over the running average to count as an onset.
+private let beatThreshold: Float = 1.45
+/// Below this energy nothing counts, so that silence never triggers.
+private let beatFloor: Float = 1e-6
+/// Host time of the last background frame that wants the pulse; the taps analyse only while it is recent.
+private let beatHeartbeat: Atomic<UInt64> = Atomic<UInt64>(0)
+/// Host time at which the last onset sounds, and its strength as Float bits. Written by the taps, read per frame.
+private let beatOnsetTime: Atomic<UInt64> = Atomic<UInt64>(0)
+private let beatOnsetStrength: Atomic<UInt32> = Atomic<UInt32>(0)
+
+/// Low-frequency onset detection on the tap's output; plain values only, as the rest of the tap state.
+private struct BeatTapState {
+    /// False for audio that is not 32-bit float; it is then not analysed.
+    var isSupported: Bool = false
+    var isInterleaved: Bool = false
+    var channels: Int = 0
+    var lowPassCoefficient: Float = 0
+    var averageCoefficient: Float = 0
+    var refractoryFrames: Int = 0
+    /// How long after the last background frame the analysis goes on, in host ticks.
+    var heartbeatTicks: UInt64 = 0
+    var ticksPerFrame: Double = 0
+    /// Steps skipped after a start, so that the running average settles before anything counts.
+    var warmUpReset: Int = 0
+    var warmUp: Int = 0
+    var lowPass: Float = 0
+    var hopSum: Float = 0
+    var hopCount: Int = 0
+    var average: Float = 0
+    var previous: Float = 0
+    var sinceOnset: Int = 0
+}
 
 private struct EqualizerTapState {
     var sampleRate: Double = 0
@@ -31,6 +67,7 @@ private struct EqualizerTapState {
     let coefficients: UnsafeMutablePointer<Double>
     /// Two delay values for each band and channel.
     let delays: UnsafeMutablePointer<Double>
+    var beat: BeatTapState = BeatTapState()
 }
 
 private func equalizerTapState(_ tap: MTAudioProcessingTap) -> UnsafeMutablePointer<EqualizerTapState>? {
@@ -72,6 +109,33 @@ private let equalizerTapPrepare: MTAudioProcessingTapPrepareCallback = { tap, _,
     // The coefficients depend on the sample rate, so they are made again on the next buffer.
     state.pointee.applied = 0
     state.pointee.bandCount = 0
+
+    // Not on the render thread, so the timebase and exp are fine here and nowhere in process.
+    var timebase: mach_timebase_info_data_t = mach_timebase_info_data_t()
+    mach_timebase_info(&timebase)
+    let ticksPerSecond: Double = timebase.numer > 0 ? 1e9 * Double(timebase.denom) / Double(timebase.numer) : 0
+    let rate: Double = description.mSampleRate
+    var beat: BeatTapState = BeatTapState()
+    beat.isSupported = description.mFormatID == kAudioFormatLinearPCM
+        && description.mFormatFlags & kAudioFormatFlagIsFloat != 0
+        && description.mBitsPerChannel == 32
+        && description.mChannelsPerFrame >= 1
+        && rate > 0
+        && ticksPerSecond > 0
+    if beat.isSupported {
+        beat.isInterleaved = description.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0
+        beat.channels = Int(description.mChannelsPerFrame)
+        // A one-pole low-pass at about 150 Hz, and a running average over about a second.
+        beat.lowPassCoefficient = Float(1 - exp(-2 * Double.pi * 150 / rate))
+        beat.averageCoefficient = Float(1 - exp(-Double(beatHop) / rate))
+        // At most one onset per 300 ms: 200 BPM, and a flash rate safe for photosensitivity.
+        beat.refractoryFrames = Int(rate * 0.3)
+        beat.heartbeatTicks = UInt64(0.5 * ticksPerSecond)
+        beat.ticksPerFrame = ticksPerSecond / rate
+        beat.warmUpReset = Int(rate * 0.5) / beatHop
+        beat.warmUp = beat.warmUpReset
+    }
+    state.pointee.beat = beat
 }
 
 private let equalizerTapUnprepare: MTAudioProcessingTapUnprepareCallback = { _ in }
@@ -82,9 +146,18 @@ private let equalizerTapProcess: MTAudioProcessingTapProcessCallback = { tap, fr
         framesOut.pointee = 0
         return
     }
-    guard let state: UnsafeMutablePointer<EqualizerTapState> = equalizerTapState(tap), state.pointee.isSupported else {
+    guard let state: UnsafeMutablePointer<EqualizerTapState> = equalizerTapState(tap) else {
         return
     }
+    let frameCount: Int = Int(framesOut.pointee)
+    if state.pointee.isSupported {
+        equalizerApply(state, buffers, frameCount)
+    }
+    beatAnalyse(state, buffers, frameCount)
+}
+
+/// Filters the buffers with the applied profile, making its coefficients first if it has changed.
+private func equalizerApply(_ state: UnsafeMutablePointer<EqualizerTapState>, _ buffers: UnsafeMutablePointer<AudioBufferList>, _ frameCount: Int) {
     let address: Int = equalizerProfile.load(ordering: .acquiring)
     if address != state.pointee.applied {
         equalizerConfigure(state, address)
@@ -95,7 +168,6 @@ private let equalizerTapProcess: MTAudioProcessingTapProcessCallback = { tap, fr
         return
     }
     let gain: Float = state.pointee.gain
-    let frameCount: Int = Int(framesOut.pointee)
     let channels: UnsafeMutableAudioBufferListPointer = UnsafeMutableAudioBufferListPointer(buffers)
     for channel in 0..<min(channels.count, 2) {
         guard let data: UnsafeMutableRawPointer = channels[channel].mData else {
@@ -128,6 +200,82 @@ private let equalizerTapProcess: MTAudioProcessingTapProcessCallback = { tap, fr
             samples[index] *= gain
         }
     }
+}
+
+/// Finds bass onsets in what the tap passes on, without changing it, and publishes them for the
+/// background. Runs on the render thread: arithmetic and atomics only.
+private func beatAnalyse(_ state: UnsafeMutablePointer<EqualizerTapState>, _ buffers: UnsafeMutablePointer<AudioBufferList>, _ frameCount: Int) {
+    var beat: BeatTapState = state.pointee.beat
+    guard beat.isSupported else {
+        return
+    }
+    // The heartbeat is read first so that it is never later than now.
+    let heartbeat: UInt64 = beatHeartbeat.load(ordering: .relaxed)
+    let now: UInt64 = mach_absolute_time()
+    guard now &- heartbeat < beat.heartbeatTicks else {
+        // Unseen: start again from silence, so that a stale average cannot fire when the background comes back.
+        if beat.average != 0 || beat.hopCount != 0 || beat.warmUp != beat.warmUpReset {
+            beat.lowPass = 0
+            beat.hopSum = 0
+            beat.hopCount = 0
+            beat.average = 0
+            beat.previous = 0
+            beat.warmUp = beat.warmUpReset
+            state.pointee.beat = beat
+        }
+        return
+    }
+    let list: UnsafeMutableAudioBufferListPointer = UnsafeMutableAudioBufferListPointer(buffers)
+    guard list.count > 0, let first: UnsafeMutableRawPointer = list[0].mData else {
+        return
+    }
+    let stride: Int = beat.isInterleaved ? beat.channels : 1
+    let left: UnsafeMutablePointer<Float> = first.assumingMemoryBound(to: Float.self)
+    // Mono is mixed with itself, so that the two channels need no branch per sample.
+    var right: UnsafeMutablePointer<Float> = left
+    if beat.isInterleaved {
+        if beat.channels > 1 {
+            right = left + 1
+        }
+    } else if list.count > 1, let second: UnsafeMutableRawPointer = list[1].mData, list[1].mDataByteSize >= list[0].mDataByteSize {
+        right = second.assumingMemoryBound(to: Float.self)
+    }
+    let available: Int = Int(list[0].mDataByteSize) / (MemoryLayout<Float>.size * stride)
+    let count: Int = min(frameCount, available)
+    let hop: Int = beatHop
+    for frame in 0..<count {
+        let sample: Float = (left[frame * stride] + right[frame * stride]) * 0.5
+        beat.lowPass += beat.lowPassCoefficient * (sample - beat.lowPass)
+        beat.hopSum += beat.lowPass * beat.lowPass
+        beat.hopCount += 1
+        guard beat.hopCount == hop else {
+            continue
+        }
+        let energy: Float = beat.hopSum / Float(hop)
+        beat.hopSum = 0
+        beat.hopCount = 0
+        beat.sinceOnset += hop
+        if beat.warmUp > 0 {
+            beat.warmUp -= 1
+            // A plain mean while warming up: the running average, starting from 0, would still be far
+            // below the level when detection starts and let every rise count.
+            beat.average += (energy - beat.average) / Float(beat.warmUpReset - beat.warmUp)
+        } else {
+            if energy > beatFloor && energy > beat.previous && energy > beat.average * beatThreshold
+                && beat.sinceOnset >= beat.refractoryFrames {
+                beat.sinceOnset = 0
+                let ratio: Float = energy / max(beat.average, beatFloor)
+                let strength: Float = min(max((ratio - beatThreshold) / 2 + 0.4, 0.4), 1)
+                // This frame sounds about frame / rate after the buffer's; the background adds the output latency.
+                let at: UInt64 = now &+ UInt64(Double(frame) * beat.ticksPerFrame)
+                beatOnsetStrength.store(strength.bitPattern, ordering: .relaxed)
+                beatOnsetTime.store(at, ordering: .releasing)
+            }
+            beat.average += beat.averageCoefficient * (energy - beat.average)
+        }
+        beat.previous = energy
+    }
+    state.pointee.beat = beat
 }
 
 /// Makes the tap's coefficients from the profile at `address` for the tap's sample rate. Runs on the
@@ -196,6 +344,20 @@ private func equalizerConfigure(_ state: UnsafeMutablePointer<EqualizerTapState>
     }
     state.pointee.gain = Float(profile[1])
     state.pointee.bandCount = count
+}
+
+/// The beat the taps hear, for the Now Playing background.
+enum BeatPulse {
+    /// Called on every frame of a background that wants the pulse; the taps analyse only while these keep coming.
+    static func heartbeat() {
+        beatHeartbeat.store(mach_absolute_time(), ordering: .relaxed)
+    }
+
+    /// The latest onset: the host time at which it sounds, 0 for none yet, and its strength, 0 to 1.
+    static func latest() -> (ticks: UInt64, strength: Float) {
+        let ticks: UInt64 = beatOnsetTime.load(ordering: .acquiring)
+        return (ticks, Float(bitPattern: beatOnsetStrength.load(ordering: .relaxed)))
+    }
 }
 
 /// The app's side of the shared equalizer.

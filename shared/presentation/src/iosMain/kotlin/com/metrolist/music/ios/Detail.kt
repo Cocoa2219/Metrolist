@@ -293,6 +293,20 @@ class PlaylistModel(private val playlistId: String) : DetailModel() {
         }
     }
 
+    /** YouTube leaves the album out of some playlist rows; the song's copy in the library may know it (View album). */
+    private suspend fun List<Item>.withLibraryAlbums(): List<Item> {
+        val missing = filter { it.kind == ItemKind.SONG && it.albumId == null }.map { it.id }
+        if (missing.isEmpty()) return this
+        val albums = missing.chunked(500)
+            .flatMap { SharedDependencies.database.getSongsByIds(it) }
+            .mapNotNull { song -> song.song.albumId?.let { albumId -> song.id to (albumId to song.song.albumName) } }
+            .toMap()
+        if (albums.isEmpty()) return this
+        return map { item ->
+            albums[item.id]?.let { (albumId, name) -> item.copy(albumId = albumId, album = item.album ?: name) } ?: item
+        }
+    }
+
     private fun libraryDetail(title: String, thumbnail: String?, songs: List<Song>) =
         Detail(title, null, thumbnail, songs.map(Song::toItem), emptyList(), playlistId, ItemKind.PLAYLIST)
 
@@ -311,7 +325,7 @@ class PlaylistModel(private val playlistId: String) : DetailModel() {
                             title = item.title,
                             subtitle = item.subtitle,
                             thumbnail = item.thumbnail,
-                            tracks = songs.toItems(),
+                            tracks = songs.toItems().withLibraryAlbums(),
                             shelves = emptyList(),
                             id = playlistId,
                             kind = ItemKind.PLAYLIST,

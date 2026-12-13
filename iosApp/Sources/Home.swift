@@ -200,10 +200,11 @@ struct HomeShelfSection: View {
                 }
             }
         } else {
+            let reservesSquare: Bool = shelf.items.mixesVideoFrames
             HomeCarousel(spacing: Theme.Spacing.cardGap, margin: metrics.margin) {
                 ForEach(Array(shelf.items.enumerated()), id: \.offset) { _, item in
                     ItemLink(item: item, siblings: shelf.items) {
-                        SquareCard(item: item, size: metrics.card)
+                        SquareCard(item: item, size: metrics.card, reservesSquare: reservesSquare)
                     }
                 }
             }

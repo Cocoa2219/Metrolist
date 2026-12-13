@@ -19,6 +19,7 @@ import com.metrolist.music.constants.CrossfadeDurationKey
 import com.metrolist.music.constants.CrossfadeEnabledKey
 import com.metrolist.music.constants.CrossfadeGaplessKey
 import com.metrolist.music.constants.DisableLoadMoreWhenRepeatAllKey
+import com.metrolist.music.constants.DynamicBackgroundBeatKey
 import com.metrolist.music.constants.EnableLastFMScrobblingKey
 import com.metrolist.music.constants.EnableSongCacheKey
 import com.metrolist.music.constants.HideExplicitKey
@@ -31,6 +32,8 @@ import com.metrolist.music.constants.MaxSongCacheSizeKey
 import com.metrolist.music.constants.PauseListenHistoryKey
 import com.metrolist.music.constants.PersistentQueueKey
 import com.metrolist.music.constants.PersistentShuffleAcrossQueuesKey
+import com.metrolist.music.constants.PlayerBackgroundStyle
+import com.metrolist.music.constants.PlayerBackgroundStyleKey
 import com.metrolist.music.constants.RememberShuffleAndRepeatKey
 import com.metrolist.music.constants.RepeatModeKey
 import com.metrolist.music.constants.ScrobbleDelayPercentKey
@@ -113,6 +116,7 @@ import platform.AVFAudio.AVAudioSessionInterruptionTypeKey
 import platform.AVFAudio.setActive
 import platform.AVFoundation.AVPlayerItem
 import platform.AVFoundation.AVPlayerItemDidPlayToEndTimeNotification
+import platform.AVFoundation.AVPlayerItemFailedToPlayToEndTimeErrorKey
 import platform.AVFoundation.AVPlayerItemFailedToPlayToEndTimeNotification
 import platform.AVFoundation.AVPlayerItemStatusFailed
 import platform.AVFoundation.AVPlayerItemStatusReadyToPlay
@@ -193,6 +197,9 @@ private const val FADE_STEP_MILLIS = 25L
 private const val POSITION_SAVE_INTERVAL_MILLIS = 10_000L
 private const val CROSSFADE_STEP_MILLIS = 50L
 
+/** Tracks that may die mid-play in a row before the skips stop: autoplay grows the queue with every skip. */
+private const val MAX_MID_PLAY_FAILURES = 5
+
 /** How long before the crossfade the next track is opened, so that it has buffered when it must sound. */
 private const val CROSSFADE_PREPARE_SECONDS = 10.0
 
@@ -257,6 +264,9 @@ object IosPlayer {
     private var loadJob: Job? = null
     private var artwork: MPMediaItemArtwork? = null
     private var failedInARow = 0
+
+    /** Where the loaded track started: [failedInARow] only clears once it has really played on from there. */
+    private var openedAtSeconds = 0.0
 
     /** Like ExoPlayer's playWhenReady: a pause while the stream is still resolved keeps the track paused once it opens. */
     private var playWhenLoaded = true
@@ -360,6 +370,8 @@ object IosPlayer {
                 // A stall can report the length as unknown again: keep the one already shown.
                 mutate { it.copy(positionSeconds = secondsOf(time), durationSeconds = duration.takeIf { d -> d > 0 } ?: it.durationSeconds) }
                 publishNowPlaying()
+                // An item that opens and then dies within seconds is no success that ends a run of failures.
+                if (failedInARow != 0 && state.value.isPlaying && secondsOf(time) - openedAtSeconds >= 3) failedInARow = 0
                 // So that an app killed mid-track comes back near where it was.
                 if (state.value.isPlaying && nowMs - savedAtMs >= POSITION_SAVE_INTERVAL_MILLIS) scheduleSave()
                 crossfadeTick()
@@ -367,8 +379,17 @@ object IosPlayer {
         }
         restore()
         scope.launch {
-            // A profile chosen mid-song also applies to what is already loaded.
-            IosEqualizer.profile.collect { if (it != null) players.forEach { loaded -> loaded.currentItem?.let(IosEqualizer::process) } }
+            // A profile chosen mid-song, or the beat analysis turned on, also applies to what is already loaded.
+            combine(IosEqualizer.profile, IosEqualizer.analysis) { profile, analysis -> profile != null || analysis }
+                .collect { wanted -> if (wanted) players.forEach { loaded -> loaded.currentItem?.let(IosEqualizer::process) } }
+        }
+        scope.launch {
+            settings
+                .map {
+                    it[DynamicBackgroundBeatKey] == true &&
+                        (it[PlayerBackgroundStyleKey] ?: PlayerBackgroundStyle.DYNAMIC.name) == PlayerBackgroundStyle.DYNAMIC.name
+                }.distinctUntilChanged()
+                .collect { IosEqualizer.analysis.value = it }
         }
         scope.launch {
             settings.map { it[AutoplayKey] ?: true }.distinctUntilChanged().collect { enabled -> mutate { it.copy(autoplay = enabled) } }
@@ -413,6 +434,8 @@ object IosPlayer {
                 endCrossfade()
                 val failed = state.value
                 val track = failed.current
+                val reason = ((notification?.userInfo?.get(AVPlayerItemFailedToPlayToEndTimeErrorKey) as? NSError) ?: player.currentItem?.error)?.localizedDescription
+                Logger.w("Stream of ${track?.id} failed at $position s: $reason", tag = TAG)
                 // The URL may have expired during a long pause, or the network dropped: resolve a fresh one, once.
                 // The retry stays the same listen and, as load keeps playWhenReady on, sends no pause to Connect or Listen Together.
                 if (track != null && !SampleMode.isEnabled && retriedFailureOf != track.id) {
@@ -422,11 +445,14 @@ object IosPlayer {
                     load(failed.index, startSeconds = position, keepListen = true)
                     return@addObserverForName
                 }
-                mutate { it.copy(isPlaying = false, error = player.currentItem?.error?.localizedDescription) }
+                mutate { it.copy(isPlaying = false, error = reason) }
+                publishNowPlaying()
                 if (track == null) return@addObserverForName
-                mutablePlaybackFailures.tryEmit(track.title)
+                // As for a track that does not open: one notice per run, and the skips end after a few failures
+                // (or one pass over a short queue), so that streams that keep dying mid-play cannot skip on forever.
+                if (failedInARow == 0) mutablePlaybackFailures.tryEmit(track.title)
                 // The default must match BoolSetting.AUTO_SKIP_NEXT_ON_ERROR in the presentation module's Settings.kt.
-                if (setting(AutoSkipNextOnErrorKey, true)) advance(userInitiated = true)
+                if (setting(AutoSkipNextOnErrorKey, true) && ++failedInARow < minOf(failed.queue.size, MAX_MID_PLAY_FAILURES)) advance(userInitiated = true)
             }
         }
         // The system stops the player without asking: a call, an alarm, headphones pulled out.
@@ -959,8 +985,8 @@ object IosPlayer {
                             open(announcedStreamAsset(track))
                         }
                     }
+                openedAtSeconds = pendingStartSeconds
                 pendingStartSeconds = 0.0
-                failedInARow = 0
                 // The user may have paused while the item was still opening.
                 mutate { it.copy(isLoading = false, isPlaying = playWhenLoaded && player.rate != 0f, durationSeconds = durationOf(item, track)) }
                 publishNowPlaying()

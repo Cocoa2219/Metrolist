@@ -36,6 +36,9 @@ extension Item {
             field?.localizedCaseInsensitiveContains(text) == true
         }
     }
+
+    /// A video whose artwork is its 16:9 frame (as PlayerTrack.hasVideoFrame); uploads keep a square cover.
+    var hasVideoFrame: Bool { isVideo && thumbnail?.contains("ytimg.com/vi") == true }
 }
 
 enum AppTab: Hashable {
@@ -177,7 +180,7 @@ struct SidebarPlaylist: Identifiable, Equatable {
     let isEditable: Bool
 }
 
-enum NowPlayingPanel: Hashable {
+enum NowPlayingPanel: String, Hashable {
     case artwork
     case lyrics
     case queue
@@ -365,14 +368,23 @@ final class AppModel {
     @ObservationIgnored private var nowPlayingOpenRun: Int = 0
     /// Now Playing covers the window at rest, which is made dark meanwhile (`NowPlayingStatusBar`).
     var nowPlayingCovers: Bool = false
+    /// Read only by Now Playing's card modifiers, which exist only while it shows.
+    var nowPlayingStage: NowPlayingStage = NowPlayingStage()
+    /// The mini player bar's global frame, which Now Playing grows out of and shrinks into.
+    var miniPlayerFrame: CGRect = CGRect.zero
     /// Set by `observeNetwork`, which starts once the shared dependencies are up.
     private(set) var isOnline: Bool = true
-    /// True while the mini player's pager is off its resting place: the bar clips its artwork then,
-    /// so no cover flies from or to it.
+    /// True while the mini player's pager is off its resting place.
     var miniPlayerSliding: Bool = false
     /// The mini player's long-press card is showing.
     var miniPlayerLifted: Bool = false
-    var nowPlayingPanel: NowPlayingPanel = .artwork
+    /// Kept across closes and launches: the mini player reopens Now Playing on the lyrics or queue left showing.
+    var nowPlayingPanel: NowPlayingPanel = NowPlayingPanel(rawValue: UserDefaults.standard.string(forKey: AppModel.nowPlayingPanelKey) ?? "") ?? .artwork {
+        didSet {
+            UserDefaults.standard.set(nowPlayingPanel.rawValue, forKey: AppModel.nowPlayingPanelKey)
+        }
+    }
+    private static let nowPlayingPanelKey: String = "now_playing_panel"
     var showAccount: Bool = false
     /// The login sheet: shown by the account sheet while that is up, by the root otherwise.
     var showLogin: Bool = false
@@ -601,18 +613,21 @@ final class AppModel {
         paths[selectedTab] = path
     }
 
-    func openNowPlaying(_ panel: NowPlayingPanel) {
-        nowPlayingPanel = panel
-        guard !showNowPlaying else { return }
-        // A drag-to-close leaves its offset behind; the cover must report its resting frame.
-        NowPlayingSession.shared.dragOffset = 0
-        if !miniPlayerSliding && !miniPlayerLifted {
-            morph.beginOpen()
+    /// `panel` nil reopens on the panel left showing.
+    func openNowPlaying(_ panel: NowPlayingPanel? = nil) {
+        if let panel {
+            nowPlayingPanel = panel
         }
+        guard !showNowPlaying else { return }
+        // A drag-to-close leaves its offset behind; the card grows to its resting place.
+        NowPlayingSession.shared.dragOffset = 0
+        NowPlayingSession.shared.lifted = false
+        // The cover shows the bar's picture until its own size has loaded.
+        morph.lendMiniPicture()
         nowPlayingOpenRun += 1
         let run: Int = nowPlayingOpenRun
         nowPlayingOpened = false
-        withAnimation(.spring(duration: 0.5, bounce: 0.15)) {
+        withAnimation(.spring(duration: 0.5, bounce: 0.12)) {
             showNowPlaying = true
         } completion: {
             if run == self.nowPlayingOpenRun {
@@ -623,11 +638,9 @@ final class AppModel {
 
     func closeNowPlaying() {
         guard showNowPlaying else { return }
-        if !miniPlayerSliding {
-            morph.beginClose()
-        }
         nowPlayingOpenRun += 1
-        withAnimation(.spring(duration: 0.45, bounce: 0.1)) {
+        // No bounce: an undershoot would shrink the card past the bar.
+        withAnimation(.spring(duration: 0.45, bounce: 0)) {
             showNowPlaying = false
         }
     }
@@ -747,6 +760,12 @@ final class PlayerModel {
     }
 
     var currentID: String? { current?.id }
+
+    /// Whether a track's artwork is shown 16:9; the current track follows `currentHasVideoFrame` so every spot agrees with Now Playing.
+    func hasVideoFrame(_ track: PlayerTrack?) -> Bool {
+        guard let track else { return false }
+        return track.id == currentID ? currentHasVideoFrame : track.hasVideoFrame
+    }
 
     /// 0...1
     var progress: Double {

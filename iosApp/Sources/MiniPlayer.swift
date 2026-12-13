@@ -15,7 +15,8 @@ struct MiniPlayer: View {
                     Artwork(
                         url: track?.artworkUrl,
                         size: Theme.Size.miniPlayerArtwork,
-                        radius: Theme.Radius.miniPlayerArtwork
+                        radius: Theme.Radius.miniPlayerArtwork,
+                        video: player.hasVideoFrame(track)
                     )
                     .id(track?.artworkUrl)
                     .transition(.opacity)
@@ -54,6 +55,7 @@ struct MiniPlayer: View {
         .padding(.trailing, isInline ? 8 : 10)
         .queueDrop()
         .miniPlayerBarDrag()
+        .reportsMiniPlayerFrame()
         .accessibilityElement(children: .contain)
     }
 
@@ -216,6 +218,7 @@ struct PadMiniPlayer: View {
                 .padding(.trailing, 19 + 2 * (40 + 14))
         }
         .miniPlayerBarDrag()
+        .reportsMiniPlayerFrame()
     }
 
     private var transport: some View {
@@ -253,7 +256,7 @@ struct PadMiniPlayer: View {
     private var track: some View {
         MiniPlayerPager { (track: PlayerTrack?) in
             HStack(spacing: 8) {
-                Artwork(url: track?.artworkUrl, size: Theme.Size.padMiniPlayerArtwork, radius: 5)
+                Artwork(url: track?.artworkUrl, size: Theme.Size.padMiniPlayerArtwork, radius: 5, video: player.hasVideoFrame(track))
                     .id(track?.artworkUrl)
                     .transition(.opacity)
                     .miniPlayerSharedPart()
@@ -347,6 +350,23 @@ extension View {
     func miniPlayerBarDrag() -> some View {
         modifier(MiniPlayerBarDrag())
     }
+
+    /// The whole bar's frame, which Now Playing grows out of. Outside `miniPlayerBarDrag`'s offset.
+    func reportsMiniPlayerFrame() -> some View {
+        modifier(MiniPlayerFrameReporter())
+    }
+}
+
+private struct MiniPlayerFrameReporter: ViewModifier {
+    @Environment(AppModel.self) private var app: AppModel
+
+    func body(content: Content) -> some View {
+        content.onGeometryChange(
+            for: CGRect.self,
+            of: { (proxy: GeometryProxy) -> CGRect in proxy.frame(in: .global) },
+            action: { (frame: CGRect) in app.miniPlayerFrame = frame }
+        )
+    }
 }
 
 private struct MiniPlayerBarDrag: ViewModifier {
@@ -377,7 +397,7 @@ private struct MiniPlayerBarDrag: ViewModifier {
                 let translation: CGSize = value.translation
                 guard player.hasTrack, abs(translation.height) > abs(translation.width) else { return }
                 if translation.height < -24 {
-                    app.openNowPlaying(.artwork)
+                    app.openNowPlaying()
                 } else if translation.height > 20 || value.predictedEndTranslation.height > 80 {
                     // The bar sits at the screen edge, so there is little room to drag: a short
                     // pull or a flick is enough.
@@ -437,7 +457,7 @@ struct MiniPlayerPager<Row: View>: View {
         )
         .onTapGesture {
             if player.hasTrack {
-                app.openNowPlaying(.artwork)
+                app.openNowPlaying()
             }
         }
         .simultaneousGesture(drag)
@@ -473,7 +493,7 @@ struct MiniPlayerPager<Row: View>: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction {
             if player.hasTrack {
-                app.openNowPlaying(.artwork)
+                app.openNowPlaying()
             }
         }
         // The swipes to the neighbouring tracks.
@@ -496,7 +516,7 @@ struct MiniPlayerPager<Row: View>: View {
                 MiniPlayerTrackMenu(track: track, app: app, player: player)
             }
         } preview: {
-            MiniPlayerPreview(track: player.current)
+            MiniPlayerPreview(track: player.current, video: player.currentHasVideoFrame)
                 .onAppear {
                     app.miniPlayerLifted = true
                 }
@@ -568,10 +588,11 @@ struct MiniPlayerPager<Row: View>: View {
 /// The card a long press on the mini player lifts: artwork, title, artist and album.
 private struct MiniPlayerPreview: View {
     let track: PlayerTrack?
+    let video: Bool
 
     var body: some View {
         HStack(spacing: 14) {
-            Artwork(url: track?.artworkUrl, size: 92, radius: 8)
+            Artwork(url: track?.artworkUrl, size: video ? 72 : 92, radius: 8, video: video)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: track?.title ?? "")
                     .font(Font.headline)
