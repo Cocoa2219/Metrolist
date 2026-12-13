@@ -1008,7 +1008,7 @@ extension View {
             .environment(\.defaultMinListRowHeight, 1)
     }
 
-    /// Experiment (Search only for now): the List starts where the iPad sidebar ends instead of under it. A cell
+    /// Experiment (Search and album and playlist pages): the List starts where the iPad sidebar ends instead of under it. A cell
     /// reaching under the sidebar has the sidebar as its leading safe area, and a leading swipe moves the row by
     /// that much on top of its buttons' width (FB19785883).
     func clearsSidebar() -> some View {
@@ -2626,7 +2626,8 @@ private struct SwipeHighlight: ViewModifier {
             .overlay(alignment: .trailing) {
                 if let report {
                     Text(verbatim: report)
-                        .font(Font.system(size: 10, design: .monospaced))
+                        .font(Font.system(size: 9, design: .monospaced))
+                        .fixedSize()
                         .foregroundStyle(Color.black)
                         .padding(4)
                         .background(Color.yellow)
@@ -2738,19 +2739,13 @@ extension View {
 }
 
 /// The leading safe area becomes padding: the same place on screen, but the List's frame no longer under it.
+/// The reader takes the whole frame, safe area included, so that it can report the inset it covers.
 private struct SidebarClearance: ViewModifier {
-    @State private var leading: CGFloat = 0
-
     func body(content: Content) -> some View {
-        content
-            .padding(.leading, leading)
-            .ignoresSafeArea(.container, edges: .leading)
-            // Measured on a background, which keeps the safe area the padding takes away from the List.
-            .background {
-                Color.clear
-                    .onGeometryChange(for: CGFloat.self, of: { (proxy: GeometryProxy) -> CGFloat in proxy.safeAreaInsets.leading }) { (inset: CGFloat) in
-                        leading = inset
-                    }
-            }
+        GeometryReader { (proxy: GeometryProxy) in
+            content
+                .padding(.leading, proxy.safeAreaInsets.leading)
+        }
+        .ignoresSafeArea(.container, edges: .leading)
     }
 }

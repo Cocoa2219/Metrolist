@@ -659,6 +659,7 @@ struct DetailPage: View {
             }
         }
         .plainList()
+        .clearsSidebar()
         .contentMargins(.bottom, detail.shelves.isEmpty && !editMode.isEditing ? 40 : 0, for: .scrollContent)
         .environment(\.editMode, $editMode)
         // A new List for edit mode, as before: no diff of a long playlist's rows under the animation.
