@@ -2739,13 +2739,14 @@ extension View {
 }
 
 /// The leading safe area becomes padding: the same place on screen, but the List's frame no longer under it.
-/// The reader takes the whole frame, safe area included, so that it can report the inset it covers.
+/// The reader keeps the safe area, which is what makes it report the inset (one that ignores it reads 0);
+/// only the List inside reaches back to the edge, and is padded past the inset.
 private struct SidebarClearance: ViewModifier {
     func body(content: Content) -> some View {
         GeometryReader { (proxy: GeometryProxy) in
             content
                 .padding(.leading, proxy.safeAreaInsets.leading)
+                .ignoresSafeArea(.container, edges: .leading)
         }
-        .ignoresSafeArea(.container, edges: .leading)
     }
 }
