@@ -189,18 +189,20 @@ fun setSampleMode(enabled: Boolean) {
 
 internal fun YTItem.toItem(): Item =
     when (this) {
-        is SongItem ->
+        is SongItem -> {
+            val frame = if (isVideoSong && !isEpisode && uploadEntityId == null) videoFrameUrl(id, thumbnail) else null
             Item(
-                id, ItemKind.SONG, title, artists.joinToString { it.name }.ifEmpty { null }, thumbnail, explicit,
+                id, ItemKind.SONG, title, artists.joinToString { it.name }.ifEmpty { null }, frame ?: thumbnail, explicit,
                 durationSeconds = duration ?: 0,
                 artist = artists.firstOrNull()?.name,
                 artistId = artists.firstOrNull()?.id,
                 album = album?.name,
                 albumId = album?.id,
-                metadata = toMediaMetadata(),
+                metadata = toMediaMetadata().let { if (frame != null) it.copy(thumbnailUrl = frame) else it },
                 isVideo = isVideoSong,
                 artists = artists.mapNotNull { artist -> artist.id?.let { ArtistRef(it, artist.name) } },
             )
+        }
         is AlbumItem ->
             Item(
                 id, ItemKind.ALBUM, title,

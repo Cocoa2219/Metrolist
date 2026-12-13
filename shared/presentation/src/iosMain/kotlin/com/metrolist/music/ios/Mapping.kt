@@ -9,11 +9,21 @@ import com.metrolist.music.models.toMediaMetadata
 
 // Library rows as the flat items of the SwiftUI screens.
 
+/**
+ * A video's 16:9 frame when its stored artwork is a square crop; mqdefault always exists and
+ * [videoArtworkUrls] upgrades it to a sharper frame when there is one.
+ */
+internal fun videoFrameUrl(id: String, thumbnail: String?): String =
+    thumbnail?.takeIf { "ytimg.com/vi" in it } ?: "https://i.ytimg.com/vi/$id/mqdefault.jpg"
+
 internal fun Song.toItem(): Item {
-    val metadata = toMediaMetadata()
+    // A video row can be stored with a square crop of its frame; it gets the frame itself.
+    val framed = song.isVideo && !song.isEpisode && !song.isLocal && !song.isUploaded && song.uploadEntityId == null
+    val thumbnail = if (framed) videoFrameUrl(id, thumbnailUrl) else thumbnailUrl
+    val metadata = toMediaMetadata().let { if (framed) it.copy(thumbnailUrl = thumbnail) else it }
     val artist = metadata.artists.firstOrNull()
     return Item(
-        id, ItemKind.SONG, title, metadata.artists.joinToString { it.name }.ifEmpty { null }, thumbnailUrl, song.explicit,
+        id, ItemKind.SONG, title, metadata.artists.joinToString { it.name }.ifEmpty { null }, thumbnail, song.explicit,
         // The database stores -1 for an unknown duration.
         durationSeconds = song.duration.coerceAtLeast(0),
         artist = artist?.name,
