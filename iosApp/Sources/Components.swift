@@ -924,6 +924,7 @@ struct ItemSwipeActions: ViewModifier {
     // borderless buttons (in those lists the swipe actions never came up) and album pages their tint's colours.
     func body(content: Content) -> some View {
         content
+            .swipeHighlight()
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
                 if item.kind != ItemKind.other {
                     Button {
@@ -2585,5 +2586,97 @@ extension View {
     /// `inNowPlaying: false`, the Now Playing cover with `true`, so that exactly one of them presents.
     func playlistPickerSheet(inNowPlaying: Bool) -> some View {
         modifier(PlaylistPickerSheet(inNowPlaying: inNowPlaying))
+    }
+}
+
+// MARK: - Swiped row highlight
+
+/// Apple Music's look for a row swiped open: the row lights up beside its buttons, so that the two read as one.
+/// SwiftUI does not say whether a row is swiped; its List cell does (`UICellConfigurationState.isSwiped`).
+private struct SwipeHighlight: ViewModifier {
+    @State private var swiped: Bool = false
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                    .fill(Color.primary.opacity(0.08))
+                    .opacity(swiped ? 1 : 0)
+                    .animation(.easeOut(duration: 0.2), value: swiped)
+                    .background {
+                        SwipeStateProbe { (isSwiped: Bool) in
+                            if isSwiped != swiped {
+                                swiped = isSwiped
+                            }
+                        }
+                    }
+            }
+    }
+}
+
+private struct SwipeStateProbe: UIViewRepresentable {
+    let changed: (Bool) -> Void
+
+    func makeUIView(context: Context) -> SwipeStateProbeView {
+        let view: SwipeStateProbeView = SwipeStateProbeView()
+        view.changed = changed
+        return view
+    }
+
+    func updateUIView(_ view: SwipeStateProbeView, context: Context) {
+        view.changed = changed
+    }
+}
+
+final class SwipeStateProbeView: UIView {
+    var changed: ((Bool) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    /// Hooked again whenever the row lands in a cell, which the List reuses for other rows.
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil else { return }
+        var ancestor: UIView? = superview
+        while let view: UIView = ancestor, !(view is UICollectionViewCell) {
+            ancestor = view.superview
+        }
+        guard let cell: UICollectionViewCell = ancestor as? UICollectionViewCell else { return }
+        SwipeStateProbeView.hook(cell)
+        SwipeStateProbeView.probes.setObject(self, forKey: cell)
+    }
+
+    /// The probe now in each cell; weak both ways, so that neither outlives its row.
+    private static let probes: NSMapTable<UICollectionViewCell, SwipeStateProbeView> = NSMapTable.weakToWeakObjects()
+    private static let hooked: NSHashTable<UICollectionViewCell> = NSHashTable.weakObjects()
+
+    /// Keeps whatever handler the List gave the cell, and runs it first.
+    private static func hook(_ cell: UICollectionViewCell) {
+        guard !hooked.contains(cell) else { return }
+        hooked.add(cell)
+        let original: UICollectionViewCell.ConfigurationUpdateHandler? = cell.configurationUpdateHandler
+        cell.configurationUpdateHandler = { (cell: UICollectionViewCell, state: UICellConfigurationState) in
+            original?(cell, state)
+            let swiped: Bool = state.isSwiped
+            let probe: SwipeStateProbeView? = probes.object(forKey: cell)
+            // After the cell's own update, which may run inside one of SwiftUI's.
+            Task { @MainActor in
+                probe?.changed?(swiped)
+            }
+        }
+    }
+}
+
+extension View {
+    /// Lights the row up while its swipe actions are open. Only inside a List row that has swipe actions.
+    func swipeHighlight() -> some View {
+        modifier(SwipeHighlight())
     }
 }

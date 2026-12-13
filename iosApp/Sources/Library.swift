@@ -859,6 +859,7 @@ struct LibraryListView: View {
                 LibraryRowButton(item: item, siblings: siblings, artworkSize: rowArtwork, removal: historyRemoval(item))
             }
         }
+        .swipeHighlight()
         .listRowInsets(rowInsets)
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             if !editMode.isEditing {
