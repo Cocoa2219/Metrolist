@@ -1241,7 +1241,7 @@ struct ItemMenu: View {
                     }
                 }
                 Button {
-                    PlaybackKt.playSong(item: item)
+                    PlaybackKt.startRadio(item: item)
                 } label: {
                     Label("start_radio", systemImage: "dot.radiowaves.left.and.right")
                 }
