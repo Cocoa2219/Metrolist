@@ -55,6 +55,11 @@ struct AccountView: View {
         Section {
             VStack(spacing: 6) {
                 AccountAvatar(size: SettingsMetrics.profileAvatar)
+                    .background {
+                        if app.account != nil, let photo: String = app.accountPhoto {
+                            AccountRim(url: photo, size: SettingsMetrics.profileAvatar)
+                        }
+                    }
                     .padding(.bottom, 6)
                 if let name: String = app.account {
                     Text(verbatim: name)
@@ -85,11 +90,6 @@ struct AccountView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 4)
-            .background {
-                if app.account != nil, let photo: String = app.accountPhoto {
-                    AccountGlow(url: photo)
-                }
-            }
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets())
         }
@@ -139,13 +139,16 @@ struct AccountView: View {
     }
 }
 
-/// The profile picture's colours, blurred and slowly drifting behind the profile. It moves only while
-/// it is on screen, and stands still under Reduce Motion.
-private struct AccountGlow: View {
+/// A rim light around the profile picture in its own colours, slowly drifting: a thin bright ring on
+/// the edge with a soft bloom outside it. It moves only while on screen, and stands still under Reduce Motion.
+private struct AccountRim: View {
     let url: String
+    let size: CGFloat
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion: Bool
     @State private var visible: Bool = false
+
+    private static let margin: CGFloat = 12
 
     var body: some View {
         DynamicBackground(
@@ -153,17 +156,24 @@ private struct AccountGlow: View {
             paused: reduceMotion || !visible,
             speed: 0.25,
             warp: 1,
-            saturation: 1.6,
-            brightness: 0.9,
+            saturation: 1.8,
+            brightness: 1.2,
             blurPasses: 12,
             sharesNowPlaying: false
         )
+        .frame(width: size + 2 * Self.margin, height: size + 2 * Self.margin)
         .mask {
-            Ellipse()
-                .padding(24)
-                .blur(radius: 24)
+            ZStack {
+                Circle()
+                    .strokeBorder(lineWidth: 2.5)
+                    .padding(Self.margin - 1.5)
+                Circle()
+                    .strokeBorder(lineWidth: 6)
+                    .padding(Self.margin - 5)
+                    .blur(radius: 4)
+                    .opacity(0.7)
+            }
         }
-        .opacity(0.8)
         .onAppear {
             visible = true
         }

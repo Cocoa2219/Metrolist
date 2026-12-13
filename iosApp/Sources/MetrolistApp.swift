@@ -26,6 +26,9 @@ struct RootView: View {
     @State private var app: AppModel = AppModel()
     @State private var player: PlayerModel = PlayerModel()
     @State private var restored: Bool = false
+    @State private var reopenedNowPlaying: Bool = false
+
+    private static let nowPlayingOpenKey: String = "now_playing_open"
 
     var body: some View {
         Group {
@@ -60,6 +63,17 @@ struct RootView: View {
         .preferredColorScheme(app.nowPlayingCovers && AppSettings.shared.colorScheme != nil ? ColorScheme.dark : AppSettings.shared.colorScheme)
         .onChange(of: app.showNowPlaying && app.nowPlayingOpened) { (_: Bool, covers: Bool) in
             NowPlayingStatusBar.update(app, covers: covers)
+        }
+        // Now Playing comes back open if it was open when the app last ran, once the queue is back.
+        .onChange(of: app.showNowPlaying) { (_: Bool, open: Bool) in
+            UserDefaults.standard.set(open, forKey: RootView.nowPlayingOpenKey)
+        }
+        .onChange(of: restored && player.hasTrack, initial: true) { (_: Bool, ready: Bool) in
+            guard ready, !reopenedNowPlaying else { return }
+            reopenedNowPlaying = true
+            if UserDefaults.standard.bool(forKey: RootView.nowPlayingOpenKey) {
+                app.openNowPlaying(.artwork)
+            }
         }
         // Here rather than on the tabs, which wait for the session: a link that launched the app is kept in the model.
         .onOpenURL { (url: URL) in
@@ -277,7 +291,9 @@ struct MainTabs: View {
     // The sections exist on iPad only: on Phone their tabs would spill into the tab bar and "More".
 
     private var librarySection: some TabContent<AppTab> {
-        TabSection("filter_library") {
+        // Not "Library": iPadOS puts a selected sidebar tab's section on the tab bar by its title, which
+        // would read as a second Library tab.
+        TabSection("sidebar_collection") {
             sidebarTab(AppTab.playlists, shown: true)
             sidebarTab(AppTab.artists, shown: true)
             sidebarTab(AppTab.albums, shown: true)

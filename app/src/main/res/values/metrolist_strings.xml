@@ -1260,4 +1260,5 @@
         <item quantity="one">%d hour</item>
         <item quantity="other">%d hours</item>
     </plurals>
+    <string name="sidebar_collection">Collection</string>
 </resources>

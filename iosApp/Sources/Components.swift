@@ -473,12 +473,13 @@ struct SquareCard: View {
                         ExplicitBadge()
                     }
                 }
-                if let subtitle: String = item.subtitle, !isArtist {
-                    Text(verbatim: subtitle)
-                        .font(Theme.Fonts.cardTitle)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
+                // Always two lines tall: a lazy carousel sizes its height from the first cards it lays
+                // out, so a shorter card there let the taller ones spill into the next shelf.
+                Text(verbatim: isArtist ? " " : item.subtitle ?? " ")
+                    .font(Theme.Fonts.cardTitle)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .accessibilityHidden(isArtist || item.subtitle == nil)
             }
             .frame(maxWidth: .infinity, alignment: isArtist ? .center : .leading)
         }
@@ -1332,7 +1333,11 @@ private struct ItemContextMenuModifier: ViewModifier {
     func body(content: Content) -> some View {
         if item.kind == ItemKind.song {
             content
-                .draggable(ItemDrag(item))
+                .draggable(ItemDrag(item)) {
+                    // The card the hold shrank the row to is what moves, not the row.
+                    SongPreviewCard(item: item, showsAlbumArrow: false)
+                        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                }
                 .contextMenu {
                     ItemMenu(item: item, app: app, player: player, removal: removal)
                 } preview: {
@@ -1707,13 +1712,56 @@ extension View {
 private struct ZoomDestination: ViewModifier {
     let source: UUID?
     let namespace: Namespace.ID?
+    /// Grown from a round tile (an artist): the page starts as that circle and squares off as it opens.
+    var circular: Bool = false
+
+    @State private var squared: Bool = false
 
     func body(content: Content) -> some View {
         if let source, let namespace {
-            content.navigationTransition(.zoom(sourceID: source, in: namespace))
+            if circular {
+                content
+                    .mask {
+                        CircleToPage(progress: squared ? 1 : 0).ignoresSafeArea()
+                    }
+                    .navigationTransition(.zoom(sourceID: source, in: namespace))
+                    .onAppear {
+                        guard !squared else { return }
+                        withAnimation(.smooth(duration: 0.5)) {
+                            squared = true
+                        }
+                    }
+            } else {
+                content.navigationTransition(.zoom(sourceID: source, in: namespace))
+            }
         } else {
             content
         }
+    }
+}
+
+/// The zoom fits the tile to the top of the page across its width: at 0 a circle that wide at the top,
+/// at 1 the whole page.
+private struct CircleToPage: Shape {
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let side: CGFloat = min(rect.width, rect.height)
+        let height: CGFloat = side + (rect.height - side) * progress
+        let frame: CGRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: height)
+        let start: CGRect = CGRect(x: rect.midX - side / 2, y: rect.minY, width: side, height: side)
+        let box: CGRect = CGRect(
+            x: start.minX + (frame.minX - start.minX) * progress,
+            y: rect.minY,
+            width: start.width + (frame.width - start.width) * progress,
+            height: height
+        )
+        return RoundedRectangle(cornerRadius: side / 2 * (1 - progress), style: .continuous).path(in: box)
     }
 }
 
@@ -1726,8 +1774,13 @@ struct RouteView: View {
     var body: some View {
         page
             .offlineBanner()
-            .modifier(ZoomDestination(source: app.zoomSources[route], namespace: zoomNamespace))
+            .modifier(ZoomDestination(source: app.zoomSources[route], namespace: zoomNamespace, circular: isArtist))
             .environment(\.morphHeaderID, MorphID(route))
+    }
+
+    private var isArtist: Bool {
+        if case .artist = route { return true }
+        return false
     }
 
     @ViewBuilder

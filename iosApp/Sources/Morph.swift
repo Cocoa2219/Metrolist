@@ -395,26 +395,19 @@ private struct ZoomSource: ViewModifier {
 
     /// Gives the opener a handle on this artwork, which `AppModel.open` reads the zoom source from.
     @State private var anchor: MorphAnchor = MorphAnchor()
-    /// The tile's shorter side, for a circle's radius.
-    @State private var side: CGFloat = 0
 
     func body(content: Content) -> some View {
         Group {
             if let namespace {
                 content.matchedTransitionSource(id: slot.zoomID, in: namespace) { (source: EmptyMatchedTransitionSourceConfiguration) in
-                    // Only a RoundedRectangle is accepted. A circle takes exactly half the tile's side: the zoom
-                    // carries the radius onto the growing page, and an oversized one kept it a capsule.
-                    source.clipShape(RoundedRectangle(cornerRadius: circular ? side / 2 : radius, style: circular ? RoundedCornerStyle.circular : RoundedCornerStyle.continuous))
+                    // The zoom scales this shape up with the growing page, so a circle (an artist's round tile)
+                    // stays a giant circle or capsule all the way; artists take the card's rounded square instead.
+                    source.clipShape(RoundedRectangle(cornerRadius: circular ? Theme.Radius.card : radius, style: RoundedCornerStyle.continuous))
                 }
             } else {
                 content
             }
         }
-        .onGeometryChange(
-            for: CGFloat.self,
-            of: { (proxy: GeometryProxy) -> CGFloat in circular ? min(proxy.size.width, proxy.size.height) : 0 },
-            action: { (now: CGFloat) in side = now }
-        )
         .onAppear {
             anchor.slot = slot
             slot.anchor = anchor

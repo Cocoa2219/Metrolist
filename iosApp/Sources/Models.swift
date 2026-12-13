@@ -16,7 +16,9 @@ func isBuiltInPlaylist(_ id: String) -> Bool {
 }
 
 /// The symbol of the icon tile that stands in for a built-in playlist without artwork; nil for anything else.
+/// YouTube Music's own Liked Music playlist also gets the Liked tile in place of its cover.
 func builtInTileSymbol(id: String, thumbnail: String?) -> String? {
+    if id == "LM" || id == "VLLM" { return "star.fill" }
     guard thumbnail == nil else { return nil }
     switch id {
     case likedSongsID: return "star.fill"
@@ -577,7 +579,11 @@ final class AppModel {
         let bounds: CGRect = CGRect(x: 0, y: 0, width: side, height: side)
         let cover: UIImage = UIGraphicsImageRenderer(size: bounds.size).image { (_: UIGraphicsImageRendererContext) in
             UIBezierPath(roundedRect: bounds, cornerRadius: 6).addClip()
-            image.draw(in: bounds)
+            // Video thumbnails are wide: fill the square from the centre rather than squash them.
+            let scale: CGFloat = max(side / max(image.size.width, 1), side / max(image.size.height, 1))
+            let width: CGFloat = image.size.width * scale
+            let height: CGFloat = image.size.height * scale
+            image.draw(in: CGRect(x: (side - width) / 2, y: (side - height) / 2, width: width, height: height))
         }
         sidebarCovers[thumbnail] = cover.withRenderingMode(.alwaysOriginal)
     }

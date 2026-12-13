@@ -19,6 +19,7 @@ struct MiniPlayer: View {
                     )
                     .id(track?.artworkUrl)
                     .transition(.opacity)
+                    .miniPlayerSharedPart()
                     .morphAnchor(
                         MorphID.nowPlaying,
                         role: MorphRole.mini,
@@ -65,6 +66,8 @@ struct MiniPlayerLabels: View {
     let titleFont: Font
     let subtitleFont: Font
 
+    @Environment(\.miniPlayerTitleShift) private var titleShift: CGFloat?
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let track: PlayerTrack {
@@ -73,12 +76,17 @@ struct MiniPlayerLabels: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .contentTransition(.opacity)
+                    .offset(x: titleShift ?? 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // Only sideways: accents and descenders may still reach past the line.
+                    .mask(Rectangle().padding(.vertical, -8))
                 if let artist: String = track.artist {
                     Text(verbatim: artist)
                         .font(subtitleFont)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .contentTransition(.opacity)
+                        .miniPlayerSharedPart()
                 }
             } else {
                 Text("not_playing")
@@ -248,6 +256,7 @@ struct PadMiniPlayer: View {
                 Artwork(url: track?.artworkUrl, size: Theme.Size.padMiniPlayerArtwork, radius: 5)
                     .id(track?.artworkUrl)
                     .transition(.opacity)
+                    .miniPlayerSharedPart()
                     .morphAnchor(
                         MorphID.nowPlaying,
                         role: MorphRole.mini,
@@ -396,21 +405,25 @@ struct MiniPlayerPager<Row: View>: View {
     @State private var skips: Int = 0
 
     var body: some View {
+        let neighbour: PlayerTrack? = offset > 0 ? player.previousTrack : (offset < 0 ? player.nextTrack : nil)
+        // The neighbour shares the artwork and artist (the same album): those stay put and only the title slides.
+        let titleOnly: Bool = neighbour.map { (track: PlayerTrack) -> Bool in
+            MiniPlayerPager.sharesLook(player.current, track)
+        } ?? false
+        let side: CGFloat = offset > 0 ? -width : width
         ZStack {
             // Not keyed by the track: the artwork and each label change on their own, only when they differ.
             row(player.current)
-            if offset > 0, let previous: PlayerTrack = player.previousTrack {
-                row(previous)
-                    .offset(x: -width)
-                    .environment(\.morphDisabled, true)
-            }
-            if offset < 0, let next: PlayerTrack = player.nextTrack {
-                row(next)
-                    .offset(x: width)
+                .environment(\.miniPlayerTitleShift, titleOnly ? offset : nil)
+            if let neighbour {
+                row(neighbour)
+                    .offset(x: titleOnly ? 0 : side)
+                    .environment(\.miniPlayerTitleShift, titleOnly ? offset + side : nil)
+                    .environment(\.miniPlayerSharedHidden, titleOnly)
                     .environment(\.morphDisabled, true)
             }
         }
-        .offset(x: offset)
+        .offset(x: titleOnly ? 0 : offset)
         // A change that is not a swipe (the skip button, the track ending) cross-fades; after a
         // swipe the neighbour is already in place, so nothing may animate.
         .animation(committing ? nil : Animation.snappy(duration: 0.3), value: player.currentID)
@@ -536,6 +549,11 @@ struct MiniPlayerPager<Row: View>: View {
         }
     }
 
+    static func sharesLook(_ a: PlayerTrack?, _ b: PlayerTrack) -> Bool {
+        guard let a, let artwork: String = a.artworkUrl else { return false }
+        return artwork == b.artworkUrl && a.artist == b.artist
+    }
+
     private func settle() {
         guard committing else { return }
         var transaction: Transaction = Transaction()
@@ -597,5 +615,27 @@ private struct MiniPlayerTrackMenu: View {
                 Image(systemName: NowPlayingSession.shared.isSleepTimerActive ? "moon.zzz.fill" : "moon.zzz")
             }
         }
+    }
+}
+
+extension EnvironmentValues {
+    /// Set while the mini player pages to a track with the same artwork and artist: how far its title slides.
+    @Entry var miniPlayerTitleShift: CGFloat? = nil
+    /// The paged-in neighbour's artwork and artist, drawn by the current track's row instead.
+    @Entry var miniPlayerSharedHidden: Bool = false
+}
+
+private struct MiniPlayerSharedPart: ViewModifier {
+    @Environment(\.miniPlayerSharedHidden) private var hidden: Bool
+
+    func body(content: Content) -> some View {
+        content.opacity(hidden ? 0 : 1)
+    }
+}
+
+extension View {
+    /// The artwork or artist line, which a same-album neighbour leaves to the current row.
+    func miniPlayerSharedPart() -> some View {
+        modifier(MiniPlayerSharedPart())
     }
 }

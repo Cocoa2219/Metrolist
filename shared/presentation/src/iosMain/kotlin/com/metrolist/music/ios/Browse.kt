@@ -154,6 +154,9 @@ internal const val PODCAST_ID_PREFIX = "MPSP"
 private val DEEZER_SIZE = Regex("/\\d+x\\d+-")
 private val ARTWORK_SIZES = listOf(120, 250, 500, 1200)
 
+/** YouTube's 4:3 video thumbnails, which pad the 16:9 frame with black bars that a square crop keeps. */
+private val LETTERBOXED_THUMBNAIL = Regex("https://i\\d?\\.ytimg\\.com/vi(?:_webp)?/([^/]+)/(?:default|hqdefault|sddefault)\\.(?:jpg|webp)(?:\\?.*)?")
+
 /** The documents folder PlaylistDetailsSheet.coversFolder writes the covers chosen on this device to. */
 private const val PLAYLIST_COVERS_FOLDER = "PlaylistCovers"
 
@@ -165,6 +168,8 @@ fun artworkUrl(url: String?, pixels: Int): String? {
         val documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, true).first() as String
         return "file://$documents/$PLAYLIST_COVERS_FOLDER/${url.substringAfterLast('/')}"
     }
+    // mqdefault is the frame alone (320 x 180) and exists for every video.
+    LETTERBOXED_THUMBNAIL.matchEntire(url)?.let { return "https://i.ytimg.com/vi/${it.groupValues[1]}/mqdefault.jpg" }
     val size = ARTWORK_SIZES.firstOrNull { it >= pixels } ?: ARTWORK_SIZES.last()
     return if ("dzcdn.net" in url) url.replace(DEEZER_SIZE, "/${size}x$size-") else url.resize(size, size)
 }
