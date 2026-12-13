@@ -2604,6 +2604,8 @@ extension View {
 /// SwiftUI does not say whether a row is swiped; its List cell does (`UICellConfigurationState.isSwiped`).
 private struct SwipeHighlight: ViewModifier {
     @State private var swiped: Bool = false
+    /// Temporary: the measurements of a swiped row's cell, shown over it.
+    @State private var report: String? = nil
 
     func body(content: Content) -> some View {
         content
@@ -2613,18 +2615,29 @@ private struct SwipeHighlight: ViewModifier {
                     .opacity(swiped ? 1 : 0)
                     .animation(.easeOut(duration: 0.2), value: swiped)
                     .background {
-                        SwipeStateProbe { (isSwiped: Bool) in
+                        SwipeStateProbe { (isSwiped: Bool, measured: String?) in
                             if isSwiped != swiped {
                                 swiped = isSwiped
                             }
+                            report = isSwiped ? measured ?? report : nil
                         }
                     }
+            }
+            .overlay(alignment: .trailing) {
+                if let report {
+                    Text(verbatim: report)
+                        .font(Font.system(size: 10, design: .monospaced))
+                        .foregroundStyle(Color.black)
+                        .padding(4)
+                        .background(Color.yellow)
+                        .allowsHitTesting(false)
+                }
             }
     }
 }
 
 private struct SwipeStateProbe: UIViewRepresentable {
-    let changed: (Bool) -> Void
+    let changed: (Bool, String?) -> Void
 
     func makeUIView(context: Context) -> SwipeStateProbeView {
         let view: SwipeStateProbeView = SwipeStateProbeView()
@@ -2638,7 +2651,7 @@ private struct SwipeStateProbe: UIViewRepresentable {
 }
 
 final class SwipeStateProbeView: UIView {
-    var changed: ((Bool) -> Void)?
+    var changed: ((Bool, String?) -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -2677,9 +2690,43 @@ final class SwipeStateProbeView: UIView {
             let probe: SwipeStateProbeView? = probes.object(forKey: cell)
             // After the cell's own update, which may run inside one of SwiftUI's.
             Task { @MainActor in
-                probe?.changed?(swiped)
+                probe?.changed?(swiped, nil)
+                guard swiped else { return }
+                // Once the swipe has settled.
+                try? await Task.sleep(for: .milliseconds(600))
+                probe?.changed?(true, probe?.measure(cell))
             }
         }
+    }
+
+    /// Temporary diagnostics: x positions in the window and leading insets, in points.
+    func measure(_ cell: UICollectionViewCell) -> String {
+        var ancestor: UIView? = cell.superview
+        while let view: UIView = ancestor, !(view is UICollectionView) {
+            ancestor = view.superview
+        }
+        func x(_ view: UIView?) -> String {
+            guard let view, let window else { return "-" }
+            return String(format: "%.0f", view.convert(view.bounds, to: window).minX)
+        }
+        func w(_ view: UIView?) -> String {
+            String(format: "%.0f", view?.bounds.width ?? -1)
+        }
+        var lines: [String] = []
+        if let list: UICollectionView = ancestor as? UICollectionView {
+            lines.append("list x \(x(list)) w \(w(list)) safe \(Int(list.safeAreaInsets.left)) inset \(Int(list.adjustedContentInset.left)) margin \(Int(list.layoutMargins.left))")
+            for sub in list.subviews where String(describing: type(of: sub)).contains("Swipe") {
+                lines.append("\(String(describing: type(of: sub)).prefix(28)) x \(x(sub)) w \(w(sub))")
+            }
+        }
+        lines.append("cell x \(x(cell)) w \(w(cell)) safe \(Int(cell.safeAreaInsets.left)) margin \(Int(cell.layoutMargins.left))")
+        lines.append("contentView x \(x(cell.contentView)) row x \(x(self))")
+        // The swipe buttons' container: a cell subview that is not the content view.
+        for sub in cell.subviews where sub !== cell.contentView && sub.bounds.width > 1 {
+            lines.append("\(String(describing: type(of: sub)).prefix(28)) x \(x(sub)) w \(w(sub))")
+        }
+        lines.append("window w \(w(window))")
+        return lines.joined(separator: "\n")
     }
 }
 
