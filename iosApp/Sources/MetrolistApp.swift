@@ -133,7 +133,6 @@ struct MainTabs: View {
             }
             .onChange(of: app.selectedTab) {
                 app.morph.finishNow()
-                app.rememberTab()
             }
             .task(id: app.reloadKey) {
                 await app.observePlaylists()

@@ -462,9 +462,6 @@ private struct AppearanceSettingsPage: View {
                 Text("search").tag("SEARCH")
                 Text("filter_library").tag("LIBRARY")
             }
-            .onChange(of: settings.text(TextSetting.defaultOpenTab)) {
-                AppModel.forgetLastTab()
-            }
             Picker("grid_cell_size", selection: settings.binding(TextSetting.gridItemSize)) {
                 Text("big").tag("BIG")
                 Text("small").tag("SMALL")

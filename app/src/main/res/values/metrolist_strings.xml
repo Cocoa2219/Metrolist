@@ -1232,7 +1232,6 @@
     <string name="sync_uploaded_albums">Uploaded albums</string>
     <string name="library_synced_notice">Library synced</string>
     <string name="library_sync_failed_notice">Couldn\'t sync the library</string>
-    <string name="now_playing_speed">Speed</string>
     <string name="download_audio_quality">Download quality</string>
     <string name="audio_quality_ios_footer">iOS plays AAC streams for now, so every choice plays the same stream until Opus playback is supported.</string>
     <string name="audio_quality_playing_now">Playing now: %1$s</string>

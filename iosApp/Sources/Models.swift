@@ -399,9 +399,9 @@ final class AppModel {
         return value
     }
 
-    /// The tab bar's tab of the last session, then the Default open tab setting.
+    /// The Default open tab setting.
     private static func defaultTab() -> AppTab {
-        let name: String = UserDefaults.standard.string(forKey: AppModel.lastTabKey) ?? AppSettings.shared.text(TextSetting.defaultOpenTab)
+        let name: String = AppSettings.shared.text(TextSetting.defaultOpenTab)
         if name == "SEARCH" {
             return AppTab.search
         }
@@ -409,28 +409,6 @@ final class AppModel {
             return AppTab.library
         }
         return AppTab.home
-    }
-
-    private static let lastTabKey: String = "app.lastTab"
-
-    /// Lets the Default open tab setting decide the next launch again, after the user changed it.
-    static func forgetLastTab() {
-        UserDefaults.standard.removeObject(forKey: lastTabKey)
-    }
-
-    /// Saves the selected tab for the next launch, under the setting's names. A sidebar destination is
-    /// not saved: the last tab bar tab opens instead.
-    func rememberTab() {
-        let name: String?
-        switch selectedTab {
-        case .home: name = "HOME"
-        case .search: name = "SEARCH"
-        case .library: name = "LIBRARY"
-        default: name = nil
-        }
-        if let name {
-            UserDefaults.standard.set(name, forKey: AppModel.lastTabKey)
-        }
     }
 
     /// Changes whenever loaded content is stale (other account, other data source); use it as a view id.

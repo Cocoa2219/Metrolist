@@ -1156,7 +1156,7 @@ struct NowPlayingMoreMenu: View {
                 Button {
                     NowPlayingSession.shared.showSpeed = true
                 } label: {
-                    Text("now_playing_speed")
+                    Text("speed")
                     if player.speed != 1 && !player.isGuest {
                         Text(verbatim: NowPlayingSpeedSheet.label(player.speed))
                     }
@@ -1942,7 +1942,7 @@ struct NowPlayingSpeedSheet: View {
                             .font(.title2.weight(.semibold))
                             .monospacedDigit()
                         Slider(value: speed, in: 0.5...2, step: 0.05) {
-                            Text("now_playing_speed")
+                            Text("speed")
                         } minimumValueLabel: {
                             Text(verbatim: NowPlayingSpeedSheet.label(0.5))
                         } maximumValueLabel: {
@@ -1970,7 +1970,7 @@ struct NowPlayingSpeedSheet: View {
                     }
                 }
             }
-            .navigationTitle("now_playing_speed")
+            .navigationTitle("speed")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
