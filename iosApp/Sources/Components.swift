@@ -1008,6 +1008,13 @@ extension View {
             .environment(\.defaultMinListRowHeight, 1)
     }
 
+    /// Experiment (Search only for now): the List starts where the iPad sidebar ends instead of under it. A cell
+    /// reaching under the sidebar has the sidebar as its leading safe area, and a leading swipe moves the row by
+    /// that much on top of its buttons' width (FB19785883).
+    func clearsSidebar() -> some View {
+        modifier(SidebarClearance())
+    }
+
     func songAccessibilityActions(_ item: Item, onRemove: (() -> Void)? = nil) -> some View {
         modifier(SongAccessibilityActions(item: item, onRemove: onRemove))
     }
@@ -2680,5 +2687,23 @@ extension View {
     /// Lights the row up while its swipe actions are open. Only inside a List row that has swipe actions.
     func swipeHighlight() -> some View {
         modifier(SwipeHighlight())
+    }
+}
+
+/// The leading safe area becomes padding: the same place on screen, but the List's frame no longer under it.
+private struct SidebarClearance: ViewModifier {
+    @State private var leading: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.leading, leading)
+            .ignoresSafeArea(.container, edges: .leading)
+            // Measured on a background, which keeps the safe area the padding takes away from the List.
+            .background {
+                Color.clear
+                    .onGeometryChange(for: CGFloat.self, of: { (proxy: GeometryProxy) -> CGFloat in proxy.safeAreaInsets.leading }) { (inset: CGFloat) in
+                        leading = inset
+                    }
+            }
     }
 }

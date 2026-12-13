@@ -155,6 +155,7 @@ struct SearchView: View {
             .plainListRow()
         }
         .plainList()
+        .clearsSidebar()
         // As in a ScrollView: a button of the default style must not turn its whole row into the button.
         .buttonStyle(.borderless)
         .scrollDismissesKeyboard(.interactively)
@@ -1259,6 +1260,9 @@ struct AddSongsSheet: View {
     @State private var added: Set<String> = []
     @State private var box: ScreenBox<SearchModel> = ScreenBox<SearchModel> { SearchModel() }
     @State private var results: SearchState? = nil
+    /// The summary has only a few songs; this model pages the rest.
+    @State private var songsBox: ScreenBox<SearchModel> = ScreenBox<SearchModel> { SearchModel() }
+    @State private var songResults: SearchState? = nil
 
     var body: some View {
         NavigationStack {
@@ -1277,6 +1281,13 @@ struct AddSongsSheet: View {
                 } else {
                     ForEach(items, id: \.id) { (item: Item) in
                         row(item)
+                    }
+                    if settledSongs?.hasMore == true {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .task(id: items.count) {
+                                songsBox.model.loadMore()
+                            }
                     }
                 }
             }
@@ -1302,10 +1313,18 @@ struct AddSongsSheet: View {
         }
         .onChange(of: request, initial: true) { _, request in
             box.model.search(request: request)
+            if let songsRequest {
+                songsBox.model.search(request: songsRequest)
+            }
         }
         .task {
             for await state in box.model.state {
                 results = state
+            }
+        }
+        .task {
+            for await state in songsBox.model.state {
+                songResults = state
             }
         }
     }
@@ -1321,6 +1340,17 @@ struct AddSongsSheet: View {
         return SearchRequest(text: text, isCommitted: !isTyping && !text.isEmpty, filter: nil, inLibrary: offline)
     }
 
+    /// Online and confirmed: the same text for songs only.
+    private var songsRequest: SearchRequest? {
+        guard request.isCommitted && !request.inLibrary else { return nil }
+        return SearchRequest(text: request.text, isCommitted: true, filter: SearchResultFilter.songs, inLibrary: false)
+    }
+
+    private var settledSongs: SearchState? {
+        guard let songResults, let songsRequest, songResults.request == songsRequest else { return nil }
+        return songResults
+    }
+
     private var settled: SearchState? {
         guard let results, results.request == request else { return nil }
         return results
@@ -1332,7 +1362,9 @@ struct AddSongsSheet: View {
 
     private var items: [Item] {
         guard let settled else { return [] }
-        let all: [Item] = request.inLibrary ? settled.libraryHits : settled.shelves.flatMap { (shelf: Shelf) -> [Item] in shelf.items }
+        let all: [Item] = request.inLibrary
+            ? settled.libraryHits
+            : settled.shelves.flatMap { (shelf: Shelf) -> [Item] in shelf.items } + (settledSongs?.filtered ?? [])
         var seen: Set<String> = []
         return all.filter { (item: Item) -> Bool in
             [ItemKind.song, ItemKind.album, ItemKind.playlist].contains(item.kind) && seen.insert(item.id).inserted
