@@ -1253,12 +1253,17 @@ struct LibraryListView: View {
 
     /// Follows the library for as long as the page is on screen.
     private func observe() async {
+        var caughtUp: Bool = false
         for await fresh in LibraryKt.libraryItems(kind: kind) {
             // Animated once shown, so that a row the library took out leaves in place instead of the list jumping.
-            withAnimation(loaded ? Animation.default : nil) {
+            // Not the first list after coming back, nor a sync's batch: a list that differs in many rows, animated,
+            // leaves a ghost row behind.
+            let small: Bool = abs(fresh.count - items.count) <= 3
+            withAnimation(loaded && caughtUp && small ? Animation.default : nil) {
                 items = fresh
                 generation += 1
             }
+            caughtUp = true
             if isLikedSongs && app.sampleMode {
                 // The sample's songs are its liked songs: the fresh list already leaves out what was unliked.
                 removed = []
