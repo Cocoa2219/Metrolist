@@ -1375,6 +1375,9 @@ struct DetailTrackRow: View {
                     label
                 }
                 .buttonStyle(.plain)
+                // On the button, as in the Library rows, whose swipes work; not on the whole row with its insets.
+                // Only album pages number their rows.
+                .itemContextMenu(item, removal: removal, onAlbumPage: isNumbered)
                 .accessibilityValue(SongRowState.value(item, isCurrent: isCurrent, player: player))
                 .songAccessibilityActions(item, onRemove: onRemove)
                 menu
@@ -1387,8 +1390,6 @@ struct DetailTrackRow: View {
                 .padding(.trailing, blockMargin)
         }
         .offlineDimmed(item)
-        // Only album pages number their rows.
-        .itemContextMenu(item, removal: removal, onAlbumPage: isNumbered)
         // Only in a List (playlist and album pages), not in the artist page's carousel.
         .songSwipeActions(item, onRemove: onRemove)
     }
