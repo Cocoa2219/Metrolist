@@ -47,5 +47,3 @@ targets:
         # Kept equal to the app's, which an embedded extension must match.
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
-        # The extension opens the app through UIApplication.open, which is marked unavailable to extensions.
-        APPLICATION_EXTENSION_API_ONLY: "NO"

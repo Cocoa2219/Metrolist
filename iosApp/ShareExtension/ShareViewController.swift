@@ -40,12 +40,17 @@ final class ShareViewController: UIViewController {
         return items.first?.attributedContentText?.string
     }
 
-    /// An extension may not open URLs itself; the application object up the responder chain can.
+    /// An extension may not open URLs itself; the application object up the responder chain can. Its
+    /// open(_:options:completionHandler:) is unavailable to extensions at compile time, so it is called
+    /// through the Objective-C runtime.
     private func openApp(_ url: URL) {
+        typealias OpenURL = @convention(c) (AnyObject, Selector, NSURL, NSDictionary, (@convention(block) (Bool) -> Void)?) -> Void
+        let selector: Selector = NSSelectorFromString("openURL:options:completionHandler:")
         var responder: UIResponder? = self
         while let current: UIResponder = responder {
-            if let application: UIApplication = current as? UIApplication {
-                application.open(url, options: [:], completionHandler: nil)
+            if current.responds(to: selector), let method: IMP = current.method(for: selector) {
+                let open: OpenURL = unsafeBitCast(method, to: OpenURL.self)
+                open(current, selector, url as NSURL, NSDictionary(), nil)
                 return
             }
             responder = current.next
