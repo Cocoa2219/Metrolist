@@ -1242,3 +1242,116 @@ struct CategoryView: View {
         return shelves
     }
 }
+
+// MARK: - Add songs
+
+/// Songs from YouTube Music (the library when offline), each added to the playlist with its plus button.
+struct AddSongsSheet: View {
+    let playlistId: String
+    /// The songs the playlist has; they show a checkmark from the start.
+    let present: Set<String>
+
+    @Environment(AppModel.self) private var app: AppModel
+    @Environment(\.dismiss) private var dismiss: DismissAction
+    @State private var query: String = ""
+    @State private var committed: String = ""
+    @State private var added: Set<String> = []
+    @State private var box: ScreenBox<SearchModel> = ScreenBox<SearchModel> { SearchModel() }
+    @State private var results: SearchState? = nil
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(songs, id: \.id) { (item: Item) in
+                    row(item)
+                }
+                if results?.hasMore == true && !request.inLibrary && !songs.isEmpty {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .task(id: songs.count) {
+                            box.model.loadMore()
+                        }
+                }
+            }
+            .listStyle(.plain)
+            .overlay {
+                if !committed.isEmpty && results?.isLoading == false && songs.isEmpty {
+                    ContentUnavailableView.search(text: committed)
+                }
+            }
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
+            .onSubmit(of: .search) {
+                committed = query.trimmingCharacters(in: .whitespaces)
+            }
+            .navigationTitle(Text("add_songs"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                Button(role: .confirm) {
+                    dismiss()
+                }
+            }
+        }
+        .onChange(of: request, initial: true) { _, request in
+            box.model.search(request: request)
+        }
+        .task {
+            for await state in box.model.state {
+                results = state
+            }
+        }
+    }
+
+    private var request: SearchRequest {
+        let offline: Bool = !app.isOnline
+        return SearchRequest(
+            text: committed,
+            isCommitted: !committed.isEmpty,
+            filter: offline ? nil : SearchResultFilter.songs,
+            inLibrary: offline
+        )
+    }
+
+    private var songs: [Item] {
+        guard let results, results.request == request else { return [] }
+        let items: [Item] = request.inLibrary ? results.libraryHits : results.filtered
+        return items.filter { (item: Item) -> Bool in item.kind == ItemKind.song }
+    }
+
+    private func row(_ item: Item) -> some View {
+        let isAdded: Bool = added.contains(item.id) || present.contains(item.id)
+        return HStack(spacing: SearchMetrics.resultTextGap) {
+            ItemArtwork(item: item, size: Theme.Size.mediumRowArtwork, radius: Theme.Radius.rowArtwork)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: item.title)
+                    .font(Font.subheadline)
+                    .lineLimit(1)
+                if let line: String = searchByLine(item) {
+                    Text(verbatim: line)
+                        .font(Font.caption)
+                        .foregroundStyle(Color.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            Button {
+                added.insert(item.id)
+                Task {
+                    do {
+                        try await LibraryActionsKt.addToPlaylist(playlistId: playlistId, songs: [item], skipDuplicates: false)
+                    } catch {
+                        added.remove(item.id)
+                    }
+                }
+            } label: {
+                Image(systemName: isAdded ? "checkmark.circle.fill" : "plus.circle")
+                    .font(Font.title2)
+                    .foregroundStyle(Theme.accent)
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .buttonStyle(.borderless)
+            .disabled(isAdded)
+            .accessibilityLabel(Text(isAdded ? "in_this_playlist" : "add"))
+        }
+        .frame(minHeight: Theme.Size.searchRowHeight)
+    }
+}

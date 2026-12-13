@@ -477,6 +477,7 @@ struct DetailPage: View {
     @State private var showsTitle: Bool = false
     @State private var showsAbout: Bool = false
     @State private var deleting: Bool = false
+    @State private var addingSongs: Bool = false
     @State private var editMode: EditMode = .inactive
     @State private var editRows: [DetailEditRow] = []
     /// The playlist places of the rows while editing, in the order shown: a moved row takes the place of the row it lands on.
@@ -534,6 +535,9 @@ struct DetailPage: View {
         .tint(Color.primary)
         .sheet(isPresented: $showsAbout) {
             DetailAboutSheet(detail: detail)
+        }
+        .sheet(isPresented: $addingSongs) {
+            AddSongsSheet(playlistId: detail.id, present: Set(detail.trackIds))
         }
         .task(id: detail.thumbnail) {
             let loaded: ArtworkPalette? = await ArtworkPalette.load(detail.thumbnail)
@@ -767,6 +771,38 @@ struct DetailPage: View {
         }
     }
 
+    /// Above the songs of a playlist of the user's own, as in Music.
+    private func addSongsRow(_ tint: DetailTint, inset: CGFloat) -> some View {
+        let leading: CGFloat = inset + Theme.Spacing.listMargin
+        return VStack(spacing: 0) {
+            Button {
+                addingSongs = true
+            } label: {
+                HStack(spacing: DetailMetrics.artworkGap) {
+                    RoundedRectangle(cornerRadius: Theme.Radius.rowArtwork, style: .continuous)
+                        .fill(Color.secondary.opacity(0.15))
+                        .frame(width: Theme.Size.rowArtwork, height: Theme.Size.rowArtwork)
+                        .overlay {
+                            Image(systemName: "plus")
+                                .font(Font.title3.weight(.medium))
+                        }
+                    Text("add_songs")
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(Theme.accent)
+                .padding(.leading, leading)
+                .frame(minHeight: DetailMetrics.artworkRowHeight)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            Rectangle()
+                .fill(tint.separator)
+                .frame(height: 0.5)
+                .padding(.leading, leading + Theme.Size.rowArtwork + DetailMetrics.artworkGap)
+                .padding(.trailing, leading)
+        }
+    }
+
     /// The scroll distance after which the big title is under the bar.
     private var titleThreshold: CGFloat { isWide ? 120 : 330 }
 
@@ -842,6 +878,9 @@ struct DetailPage: View {
                 .fill(tint.separator)
                 .frame(height: 1)
                 .padding(.horizontal, margin)
+        }
+        if detail.isEditable && !isBuiltIn && needle.isEmpty {
+            addSongsRow(tint, inset: inset)
         }
         ForEach(Array(shown.enumerated()), id: \.element.offset) { index, row in
             let track: Item = row.element
