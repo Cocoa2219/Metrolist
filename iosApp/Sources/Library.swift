@@ -511,6 +511,7 @@ struct LibraryListView: View {
     @Environment(AppModel.self) private var app: AppModel
     @Environment(PlayerModel.self) private var player: PlayerModel
     @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
+    @Environment(\.padMiniPlayerRoom) private var padMiniPlayerRoom: CGFloat
 
     @AppStorage private var layout: LibraryLayout
     @AppStorage private var sort: LibrarySort
@@ -1082,7 +1083,7 @@ struct LibraryListView: View {
         .glassEffect(.regular, in: .capsule)
         .disabled(chosen.isEmpty)
         .padding(.horizontal, margin)
-        .padding(.bottom, 10)
+        .padding(.bottom, 10 + padMiniPlayerRoom)
     }
 
     /// An artist is unfollowed and a playlist of the user's own deleted only once the user agrees.

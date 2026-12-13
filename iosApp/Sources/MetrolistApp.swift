@@ -440,6 +440,7 @@ struct TabRoot: View {
         .background {
             SidebarReporter(tab: tab)
         }
+        .environment(\.padMiniPlayerRoom, showsPadMiniPlayer ? Theme.Size.padMiniPlayerHeight : 0)
     }
 
     private var path: Binding<[Route]> {

@@ -158,6 +158,12 @@ struct ListenTogetherBadge: View {
     }
 }
 
+extension EnvironmentValues {
+    /// The height of the iPad mini player laid over the page. The room the tab keeps for it does not reach a
+    /// page's own bottom bars (edit mode's), which add it themselves.
+    @Entry var padMiniPlayerRoom: CGFloat = 0
+}
+
 /// The notice and the iPad mini player, laid over the whole tab view so that the sidebar laid over the
 /// page (Mid) neither covers the bar nor takes its taps; the bar moves beside the sidebar while it is shown.
 struct PadMiniPlayerOverlay: View {

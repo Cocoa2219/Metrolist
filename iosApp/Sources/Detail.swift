@@ -484,6 +484,7 @@ struct DetailPage: View {
     @State private var selection: Set<String> = []
     @State private var query: String = ""
     @Environment(\.dismiss) private var dismiss: DismissAction
+    @Environment(\.padMiniPlayerRoom) private var padMiniPlayerRoom: CGFloat
     @Environment(\.colorScheme) private var colorScheme: ColorScheme
     @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
     @Environment(AppModel.self) private var app: AppModel
@@ -686,7 +687,7 @@ struct DetailPage: View {
         .glassEffect(.regular, in: .capsule)
         .disabled(selection.isEmpty)
         .padding(.horizontal, margin)
-        .padding(.bottom, 10)
+        .padding(.bottom, 10 + padMiniPlayerRoom)
     }
 
     private func startEditing() {
