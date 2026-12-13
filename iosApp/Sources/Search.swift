@@ -360,8 +360,7 @@ struct SearchView: View {
         }
     }
 
-    /// While typing: direct matches, a few library matches, matching earlier queries, completions and,
-    /// in sample mode, the results.
+    /// While typing: direct matches, a few library matches, matching earlier queries and completions.
     @ViewBuilder
     private var typingResults: some View {
         let history: [String] = results?.history ?? []

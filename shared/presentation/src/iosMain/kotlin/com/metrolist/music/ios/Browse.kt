@@ -9,10 +9,8 @@ import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.YTItem
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.toMediaMetadata
-import com.metrolist.music.playback.SampleMode
 import com.metrolist.music.ui.utils.resize
 import com.metrolist.music.utils.higherResThumbnailCandidates
-import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import platform.Foundation.NSDocumentDirectory
@@ -21,7 +19,6 @@ import platform.Foundation.NSUserDomainMask
 
 // ponytail: flat browse models for the SwiftUI screens, loaded by plain suspend calls;
 // the calls move onto the shared:presentation state holders as those are ported (Detail.kt, Explore.kt, Library.kt).
-// With SampleMode on every call answers from SampleData.
 
 enum class ItemKind { SONG, ALBUM, ARTIST, PLAYLIST, OTHER }
 
@@ -153,7 +150,6 @@ const val LIKED_SONGS_ID = "liked"
 /** What a podcast's id starts with; the rest is the id of its playlist. */
 internal const val PODCAST_ID_PREFIX = "MPSP"
 
-private val DEEZER_SIZE = Regex("/\\d+x\\d+-")
 private val ARTWORK_SIZES = listOf(120, 250, 500, 1200)
 
 /** The documents folder PlaylistDetailsSheet.coversFolder writes the covers chosen on this device to. */
@@ -168,7 +164,7 @@ fun artworkUrl(url: String?, pixels: Int): String? {
         return "file://$documents/$PLAYLIST_COVERS_FOLDER/${url.substringAfterLast('/')}"
     }
     val size = ARTWORK_SIZES.firstOrNull { it >= pixels } ?: ARTWORK_SIZES.last()
-    return if ("dzcdn.net" in url) url.replace(DEEZER_SIZE, "/${size}x$size-") else url.resize(size, size)
+    return url.resize(size, size)
 }
 
 /**
@@ -179,14 +175,6 @@ fun videoArtworkUrls(url: String?, widthPixels: Int): List<String> {
     if (url == null) return emptyList()
     val width = ARTWORK_SIZES.firstOrNull { it >= widthPixels } ?: ARTWORK_SIZES.last()
     return higherResThumbnailCandidates(url) + url.resize(width = width)
-}
-
-fun isSampleMode(): Boolean = SampleMode.isEnabled
-
-/** Also stops playback: the queue belongs to the mode it was built in. */
-fun setSampleMode(enabled: Boolean) {
-    SampleMode.isEnabled = enabled
-    startAccountSync()
 }
 
 internal fun YTItem.toItem(): Item =
@@ -234,11 +222,3 @@ internal fun YTItem.toItem(): Item =
 internal fun List<YTItem>.toItems() = map { it.toItem() }
 
 internal fun List<Item>.shelfStyle() = if (isNotEmpty() && all { it.kind == ItemKind.SONG }) ShelfStyle.SONGS else ShelfStyle.CARDS
-
-/** Sample answers arrive after a short pause so that loading states can be seen. */
-internal suspend fun <T> sample(answer: SampleData.() -> T): T {
-    delay(200)
-    return SampleData.answer()
-}
-
-internal val sampleMode get() = SampleMode.isEnabled

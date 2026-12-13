@@ -36,7 +36,6 @@ import platform.MediaPlayer.MPRemoteCommandHandlerStatusSuccess
  * [IosPlayer] as the shared [PlayerController]. Call it on the main thread, like the player.
  *
  * ponytail: iOS has no user queue, cast, pitch or network-wait state, so those members are constant.
- * With [SampleMode] on, [toggleLike] uses the player's own favourites and [toggleLibrary] does nothing.
  */
 object IosPlayerController : PlayerController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -55,14 +54,11 @@ object IosPlayerController : PlayerController {
     override val currentLyrics: StateFlow<LyricsEntity?> = stored { lyrics(it) }
     override val currentFormat: StateFlow<FormatEntity?> = stored { format(it) }
 
-    /**
-     * The current track's row in the library. Sample tracks have none: switching [SampleMode] empties
-     * the queue, so the mode is read again with the next track.
-     */
+    /** The current track's row in the library. */
     private fun <T> stored(row: MusicDatabase.(String?) -> Flow<T?>): StateFlow<T?> =
         combine(player.database, mediaMetadata) { database, metadata -> database to metadata?.id }
             .flatMapLatest { (database, id) ->
-                if (database == null || SampleMode.isEnabled) {
+                if (database == null) {
                     flowOf(null)
                 } else {
                     // Nothing handles an exception of this scope: an unreadable library would end the app.
@@ -236,11 +232,11 @@ object IosPlayerController : PlayerController {
 
     override fun toggleLike() {
         val track = current.current ?: return
-        if (SampleMode.isEnabled) player.toggleFavourite(track.id) else toggleLike(track.toMediaMetadata())
+        toggleLike(track.toMediaMetadata())
     }
 
     override fun toggleLibrary() {
-        if (!SampleMode.isEnabled) current.current?.let { toggleLibrary(it.toMediaMetadata()) }
+        current.current?.let { toggleLibrary(it.toMediaMetadata()) }
     }
 
     /** Likes or unlikes [song] in the library, as MusicService.toggleLike does; a song the library does not have is stored first. */
@@ -292,9 +288,9 @@ object IosPlayerController : PlayerController {
             MPRemoteCommandHandlerStatusSuccess
         }
         scope.launch {
-            combine(currentSong, player.state.map { it.isCurrentFavourite }.distinctUntilChanged()) { song, favourite ->
+            currentSong.map { song ->
                 // An episode is saved for later instead, as toggleLike does.
-                if (SampleMode.isEnabled) favourite else song?.song?.let { if (it.isEpisode) it.inLibrary != null else it.liked } == true
+                song?.song?.let { if (it.isEpisode) it.inLibrary != null else it.liked } == true
             }.distinctUntilChanged().collect { like.active = it }
         }
     }

@@ -325,14 +325,13 @@ final class AppSettings {
     }
 }
 
-/// App-wide UI state: the account, the sample-data switch, navigation and the sheets owned by the root.
+/// App-wide UI state: the account, navigation and the sheets owned by the root.
 @MainActor
 @Observable
 final class AppModel {
     var account: String?
     /// The account's YouTube profile picture.
     private(set) var accountPhoto: String?
-    private(set) var sampleMode: Bool = BrowseKt.isSampleMode()
 
     /// Starts on the tab the settings name (Android's NavigationTab names).
     var selectedTab: AppTab = AppModel.defaultTab()
@@ -475,9 +474,9 @@ final class AppModel {
         return AppTab.home
     }
 
-    /// Changes whenever loaded content is stale (other account, other data source); use it as a view id.
+    /// Changes whenever loaded content is stale (other account, new session); use it as a view id.
     var reloadKey: String {
-        (sampleMode ? "sample:" : "live:") + (account ?? "") + ":" + String(sessionGeneration)
+        (account ?? "") + ":" + String(sessionGeneration)
     }
 
     /// Bumped by every sign-in: signing in again as the same account still brings a new session.
@@ -502,7 +501,7 @@ final class AppModel {
     /// Loads the profile picture; when YouTube no longer accepts the session the login sheet reopens. The
     /// stored session is kept, as the check is a guess from the shape of YouTube's reply.
     func refreshAccount() async {
-        guard account != nil, !sampleMode else {
+        guard account != nil else {
             accountPhoto = nil
             return
         }
@@ -512,16 +511,6 @@ final class AppModel {
         } else if let photo: String = profile.photo {
             accountPhoto = photo
         }
-    }
-
-    func setSampleMode(_ enabled: Bool) {
-        guard enabled != sampleMode else { return }
-        endTransitions()
-        // Ids from one source mean nothing in the other.
-        paths = [:]
-        showNowPlaying = false
-        BrowseKt.setSampleMode(enabled: enabled)
-        sampleMode = enabled
     }
 
     /// Only on a change: the tab placement and the sidebar's own row both report, on every layout of the row.
@@ -825,8 +814,7 @@ final class PlayerModel {
     private(set) var shuffle: Bool = false
     private(set) var repeatMode: RepeatMode = RepeatMode.off
     private(set) var autoplay: Bool = true
-    private(set) var favouriteIds: Set<String> = []
-    /// What the library has liked, saved or subscribed to; `favouriteIds` stands in for it in sample mode.
+    /// What the library has liked, saved or subscribed to.
     private(set) var likedIds: Set<String> = []
     /// The songs added to the library.
     private(set) var libraryIds: Set<String> = []
@@ -917,9 +905,6 @@ final class PlayerModel {
         if new.autoplay != autoplay {
             autoplay = new.autoplay
         }
-        if new.favouriteIds != favouriteIds {
-            favouriteIds = new.favouriteIds
-        }
         // The speed is not part of the state; a change made elsewhere shows with the next state.
         let playerSpeed: Float = IosPlayerController.shared.speed
         if playerSpeed != speed {
@@ -941,7 +926,7 @@ final class PlayerModel {
     }
 
     func isFavourite(_ id: String) -> Bool {
-        BrowseKt.isSampleMode() ? favouriteIds.contains(id) : likedIds.contains(id)
+        likedIds.contains(id)
     }
 
     func isInLibrary(_ id: String) -> Bool {

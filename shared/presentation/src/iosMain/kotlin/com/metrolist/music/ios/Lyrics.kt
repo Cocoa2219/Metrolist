@@ -74,48 +74,41 @@ fun lyrics(trackId: String): Flow<LyricsState> =
     ) { state, offset -> state.shifted(offset) }
 
 private fun storedLyrics(trackId: String): Flow<LyricsState> =
-    if (sampleMode) {
-        flow {
-            emit(LyricsState(isLoading = true))
-            emit(LyricsState(isLoading = false, lines = sample { lyrics(trackId) }, isSynced = true))
-        }
-    } else {
-        flow {
-            val database = SharedDependencies.database
-            database.lyrics(trackId).distinctUntilChanged().collect { stored ->
-                if (stored != null) {
-                    emit(withContext(Dispatchers.Default) { stored.toState() })
-                    return@collect
-                }
-                val metadata = IosPlayerController.mediaMetadata.value?.takeIf { it.id == trackId }
-                if (metadata == null) {
-                    emit(LyricsState(isLoading = false))
-                    return@collect
-                }
-                // Offline the helper answers "not found", which must not be stored as the song's answer.
-                val network = SharedDependencies.networkConnectivity
-                if (!network.isCurrentlyConnected()) {
-                    emit(LyricsState(isLoading = false, status = LyricsStatus.OFFLINE))
-                    network.networkStatus.first { it }
-                }
-                emit(LyricsState(isLoading = true))
-                val found =
-                    try {
-                        SharedDependencies.lyricsHelper.getLyrics(metadata)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Logger.w("Could not search the lyrics of $trackId", e, "Lyrics")
-                        emit(LyricsState(isLoading = false, status = LyricsStatus.FAILED))
-                        return@collect
-                    }
-                // The stored answer, also "not found", comes back through the database flow.
-                database.upsert(LyricsEntity(trackId, found.lyrics, found.provider))
+    flow {
+        val database = SharedDependencies.database
+        database.lyrics(trackId).distinctUntilChanged().collect { stored ->
+            if (stored != null) {
+                emit(withContext(Dispatchers.Default) { stored.toState() })
+                return@collect
             }
-        }.catch { e ->
-            Logger.w("Could not load the lyrics of $trackId", e, "Lyrics")
-            emit(LyricsState(isLoading = false, status = LyricsStatus.FAILED))
+            val metadata = IosPlayerController.mediaMetadata.value?.takeIf { it.id == trackId }
+            if (metadata == null) {
+                emit(LyricsState(isLoading = false))
+                return@collect
+            }
+            // Offline the helper answers "not found", which must not be stored as the song's answer.
+            val network = SharedDependencies.networkConnectivity
+            if (!network.isCurrentlyConnected()) {
+                emit(LyricsState(isLoading = false, status = LyricsStatus.OFFLINE))
+                network.networkStatus.first { it }
+            }
+            emit(LyricsState(isLoading = true))
+            val found =
+                try {
+                    SharedDependencies.lyricsHelper.getLyrics(metadata)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Logger.w("Could not search the lyrics of $trackId", e, "Lyrics")
+                    emit(LyricsState(isLoading = false, status = LyricsStatus.FAILED))
+                    return@collect
+                }
+            // The stored answer, also "not found", comes back through the database flow.
+            database.upsert(LyricsEntity(trackId, found.lyrics, found.provider))
         }
+    }.catch { e ->
+        Logger.w("Could not load the lyrics of $trackId", e, "Lyrics")
+        emit(LyricsState(isLoading = false, status = LyricsStatus.FAILED))
     }
 
 /** Forgets the stored lyrics of [trackId]; a [lyrics] flow that is being collected then searches again. */
@@ -151,19 +144,14 @@ private suspend fun LyricsState.romanized(options: RomanizeOptions): LyricsState
 private const val MAX_LYRICS_OFFSET_MS = 15_000
 
 private fun lyricsOffset(trackId: String): Flow<Int> =
-    if (sampleMode) {
-        flow { emit(0) }
-    } else {
-        SharedDependencies.database.song(trackId)
-            .map { it?.song?.lyricsOffset ?: 0 }
-            .distinctUntilChanged()
-            .catch { emit(0) }
-    }
+    SharedDependencies.database.song(trackId)
+        .map { it?.song?.lyricsOffset ?: 0 }
+        .distinctUntilChanged()
+        .catch { emit(0) }
 
 /** Stores the song's lyrics offset, as Android's lyrics menu does; the song is added first when it has no row yet. */
 @Throws(Throwable::class)
 suspend fun setLyricsOffset(trackId: String, offsetMs: Int) {
-    if (sampleMode) return
     val database = SharedDependencies.database
     if (database.songEntity(trackId) == null) {
         IosPlayerController.mediaMetadata.value?.takeIf { it.id == trackId }?.let { database.insert(it) }

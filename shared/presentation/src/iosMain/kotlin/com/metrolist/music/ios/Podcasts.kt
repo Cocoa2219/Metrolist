@@ -3,7 +3,6 @@ package com.metrolist.music.ios
 import co.touchlab.kermit.Logger
 import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.localizedString
-import com.metrolist.music.playback.SampleMode
 import com.metrolist.music.viewmodels.LibraryPodcastsStateHolder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,17 +13,13 @@ import kotlinx.coroutines.launch
 
 /**
  * The Podcasts page, as the first tab of Android's library podcasts: the "New episodes" and
- * "Episodes for later" playlists, then the shows the user subscribed to. Nothing with SampleMode on.
+ * "Episodes for later" playlists, then the shows the user subscribed to.
  */
 class PodcastsModel : ScreenModel() {
     private val holder: LibraryPodcastsStateHolder? =
-        if (SampleMode.isEnabled) {
-            null
-        } else {
-            runCatching {
-                LibraryPodcastsStateHolder(scope, PlatformContext.INSTANCE, SharedDependencies.database, SharedDependencies.syncUtils)
-            }.onFailure { Logger.e(it, "PodcastsModel") { "The podcasts could not be created" } }.getOrNull()
-        }
+        runCatching {
+            LibraryPodcastsStateHolder(scope, PlatformContext.INSTANCE, SharedDependencies.database, SharedDependencies.syncUtils)
+        }.onFailure { Logger.e(it, "PodcastsModel") { "The podcasts could not be created" } }.getOrNull()
 
     private val _items = MutableStateFlow<List<Item>>(emptyList())
 

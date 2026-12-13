@@ -30,7 +30,7 @@ struct LibraryView: View {
 
     @State private var pinned: [Item] = []
     @State private var recent: [Item] = []
-    /// Pins taken off in this session; the sample library itself is not changed.
+    /// Pins taken off in this session; the library itself is not changed.
     @State private var unpinned: Set<String> = []
     @State private var editing: Bool = false
     @State private var showNewPlaylist: Bool = false
@@ -522,7 +522,7 @@ struct LibraryListView: View {
     @State private var generation: Int = 0
     @State private var cache: LibraryShownCache = LibraryShownCache()
     @State private var loaded: Bool = false
-    /// Rows taken out in this session (delete, clear); the sample library itself is not changed.
+    /// Rows hidden in this session (delete, clear) that the library cannot take out for good.
     @State private var removed: Set<String> = []
     @State private var query: String = ""
     @State private var editMode: EditMode = .inactive
@@ -650,13 +650,6 @@ struct LibraryListView: View {
         switch kind {
         case .playlists: return true
         case .artists, .albums, .songs, .downloaded, .history: return false
-        }
-    }
-
-    private var isLikedSongs: Bool {
-        switch kind {
-        case .songs: return true
-        case .playlists, .artists, .albums, .downloaded, .history: return false
         }
     }
 
@@ -1264,10 +1257,6 @@ struct LibraryListView: View {
                 generation += 1
             }
             caughtUp = true
-            if isLikedSongs && app.sampleMode {
-                // The sample's songs are its liked songs: the fresh list already leaves out what was unliked.
-                removed = []
-            }
             loaded = true
         }
     }
@@ -1314,9 +1303,6 @@ struct LibraryListView: View {
     }
 
     private func removeOne(_ item: Item) {
-        if app.sampleMode && isLikedSongs && player.isFavourite(item.id) {
-            player.toggleFavourite(item)
-        }
         // What the library can take out for good leaves the list with its next answer.
         if !LibraryActionsKt.removeFromLibrary(kind: kind, item: item) {
             removed.insert(item.id)

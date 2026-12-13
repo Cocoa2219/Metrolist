@@ -3,7 +3,6 @@ package com.metrolist.music.ios
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.response.CommentsPage
 import com.metrolist.music.playback.PlayerTrack
-import com.metrolist.music.playback.SampleMode
 
 // A song's YouTube comments, read only, through the same watch-page continuation Android's Comments sheet uses.
 
@@ -22,8 +21,8 @@ data class SongComment(
 
 data class CommentPage(val comments: List<SongComment>, val continuation: String?)
 
-/** Sample tracks and uploaded songs have no public video page to hold comments. */
-fun hasComments(track: PlayerTrack): Boolean = !SampleMode.isEnabled && track.metadata?.uploadEntityId == null
+/** Uploaded songs have no public video page to hold comments. */
+fun hasComments(track: PlayerTrack): Boolean = track.metadata?.uploadEntityId == null
 
 @Throws(Throwable::class)
 suspend fun comments(videoId: String): CommentPage = YouTube.commentsPage(videoId).getOrThrow().toCommentPage()

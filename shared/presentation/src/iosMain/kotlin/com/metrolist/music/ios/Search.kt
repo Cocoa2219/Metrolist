@@ -9,7 +9,6 @@ import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.appSupportDirectory
 import com.metrolist.music.core.localizedString
 import com.metrolist.music.db.entities.SearchHistory
-import com.metrolist.music.playback.SampleMode
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
 import com.metrolist.music.viewmodels.LocalFilter
@@ -78,7 +77,7 @@ data class SearchState(
 
 /**
  * The Search tab on the shared search holders: completions while typing, the summary and the
- * filtered pages of a confirmed query, or the library. With SampleMode on it answers from SampleData.
+ * filtered pages of a confirmed query, or the library.
  */
 class SearchModel : ScreenModel() {
     private class Online(val holder: OnlineSearchStateHolder, val scope: CoroutineScope)
@@ -118,7 +117,7 @@ class SearchModel : ScreenModel() {
         val before = asked.value.first
         asked.update { request to it.second }
         val isNewQuery = request.isCommitted && (!before.isCommitted || before.text != request.text)
-        if (!isNewQuery || request.text.isEmpty() || SampleMode.isEnabled) return
+        if (!isNewQuery || request.text.isEmpty()) return
         scope.launch {
             runCatching {
                 if (context.dataStore.data.first()[PauseSearchHistoryKey] != true) {
@@ -156,43 +155,9 @@ class SearchModel : ScreenModel() {
         // What is on screen stays until the answer is in, except across the two scopes.
         _state.update { if (before.inLibrary == request.inLibrary) it.copy(isLoading = true, error = null) else SearchState(isLoading = true) }
         when {
-            SampleMode.isEnabled -> sample(request, before)
             request.inLibrary -> library(request)
             request.isCommitted -> results(request)
             else -> completions(request)
-        }
-    }
-
-    private suspend fun sample(request: SearchRequest, before: SearchRequest) {
-        // A chip only picks from the results that are already there.
-        val isFilterChange = before.copy(filter = request.filter) == request
-        if (!request.isCommitted) delay(TYPING_PAUSE)
-        if (request.inLibrary) {
-            delay(SAMPLE_PAUSE)
-            _state.value = SearchState(request, libraryHits = SampleData.searchLibrary(request.text))
-            return
-        }
-        if (!request.isCommitted) {
-            delay(SAMPLE_SUGGESTION_PAUSE)
-            _state.update {
-                it.copy(
-                    suggestions = SampleData.searchSuggestions(request.text),
-                    libraryHits = SampleData.searchLibrary(request.text).take(TYPING_LIBRARY_HITS),
-                )
-            }
-        }
-        if (!isFilterChange) delay(SAMPLE_PAUSE)
-        val shelves = SampleData.search(request.text)
-        val filtered =
-            request.filter?.let { filter -> shelves.flatMap { it.items }.filter { filter.accepts(it) }.distinctBy { it.id } }.orEmpty()
-        _state.update {
-            SearchState(
-                request,
-                suggestions = it.suggestions,
-                shelves = shelves,
-                filtered = filtered,
-                libraryHits = if (request.isCommitted) emptyList() else it.libraryHits,
-            )
         }
     }
 
@@ -283,8 +248,6 @@ class SearchModel : ScreenModel() {
 
     private companion object {
         const val TYPING_PAUSE = 250L
-        const val SAMPLE_PAUSE = 200L
-        const val SAMPLE_SUGGESTION_PAUSE = 80L
 
         /** The rows are not lazy on screen. */
         const val LIBRARY_HITS_PER_TYPE = 50
@@ -300,15 +263,6 @@ private fun SearchResultFilter?.youTubeFilters(): List<YouTube.SearchFilter> =
         SearchResultFilter.ALBUMS -> listOf(YouTube.SearchFilter.FILTER_ALBUM)
         SearchResultFilter.ARTISTS -> listOf(YouTube.SearchFilter.FILTER_ARTIST)
         SearchResultFilter.PLAYLISTS -> listOf(YouTube.SearchFilter.FILTER_FEATURED_PLAYLIST, YouTube.SearchFilter.FILTER_COMMUNITY_PLAYLIST)
-    }
-
-private fun SearchResultFilter.accepts(item: Item): Boolean =
-    when (this) {
-        SearchResultFilter.SONGS -> item.kind == ItemKind.SONG && !item.isVideo
-        SearchResultFilter.VIDEOS -> item.kind == ItemKind.SONG && item.isVideo
-        SearchResultFilter.ALBUMS -> item.kind == ItemKind.ALBUM
-        SearchResultFilter.ARTISTS -> item.kind == ItemKind.ARTIST
-        SearchResultFilter.PLAYLISTS -> item.kind == ItemKind.PLAYLIST
     }
 
 // The items opened from a search, most recent first. Android keeps the queries instead; the items
@@ -327,11 +281,10 @@ private fun storedRecents(): List<Item> =
 
 /** Most recent first. */
 @Throws(Throwable::class)
-suspend fun recentSearches(): List<Item> = if (SampleMode.isEnabled) SampleData.recentSearches.toList() else storedRecents()
+suspend fun recentSearches(): List<Item> = storedRecents()
 
 /** Nothing is kept while the search history is paused. */
 fun rememberSearch(item: Item) {
-    if (SampleMode.isEnabled) return SampleData.rememberSearch(item)
     runCatching {
         if (PlatformContext.INSTANCE.dataStore.get(PauseSearchHistoryKey, false)) return
         val items = (listOf(item) + storedRecents().filter { it.id != item.id }).take(RECENTS_LIMIT)
@@ -343,7 +296,6 @@ fun rememberSearch(item: Item) {
 
 /** Forgets one earlier query; the completions that list it update by themselves. */
 fun forgetSearch(query: String) {
-    if (SampleMode.isEnabled) return
     runCatching {
         SharedDependencies.database.query {
             searchHistory(query).first().filter { it.query == query }.forEach { delete(it) }
@@ -353,7 +305,6 @@ fun forgetSearch(query: String) {
 
 /** Also forgets the stored queries. */
 fun clearRecentSearches() {
-    if (SampleMode.isEnabled) return SampleData.recentSearches.clear()
     recents = emptyList()
     NSFileManager.defaultManager.removeItemAtPath(recentsPath, error = null)
     runCatching { SharedDependencies.database.query { clearSearchHistory() } }

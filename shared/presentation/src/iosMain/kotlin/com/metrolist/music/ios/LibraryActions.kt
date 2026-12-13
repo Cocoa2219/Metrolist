@@ -16,7 +16,6 @@ import com.metrolist.music.db.entities.PlaylistEntity
 import com.metrolist.music.db.entities.PodcastEntity
 import com.metrolist.music.extensions.toEnum
 import com.metrolist.music.models.toMediaMetadata
-import com.metrolist.music.playback.IosPlayer
 import com.metrolist.music.playback.IosPlayerController
 import com.metrolist.music.utils.ArtistNameAliases
 import com.metrolist.music.utils.SyncOperation
@@ -40,8 +39,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 // Everything that changes the library: the database first, then YouTube Music when an account is
-// logged in, as the Android menus and screens do. With SampleMode on these change the sample
-// library instead and never write to the database or the account.
+// logged in, as the Android menus and screens do.
 
 private val scope =
     CoroutineScope(
@@ -58,7 +56,7 @@ private fun act(block: suspend () -> Unit) {
 
 /**
  * Everything the star is on for: liked songs, saved albums and playlists (by their database and
- * YouTube ids), subscribed artists and podcasts, and episodes saved for later. Not for SampleMode, whose favourites are in the player state.
+ * YouTube ids), subscribed artists and podcasts, and episodes saved for later.
  */
 fun likedIds(): Flow<List<String>> =
     flow {
@@ -93,7 +91,7 @@ fun librarySongIds(): Flow<List<String>> =
 
 /** Adds a song to the library or takes it out, storing it first if the library has never seen it. */
 fun toggleSongInLibrary(item: Item) {
-    if (!sampleMode && item.kind == ItemKind.SONG) IosPlayerController.toggleLibrary(item.toMediaMetadata())
+    if (item.kind == ItemKind.SONG) IosPlayerController.toggleLibrary(item.toMediaMetadata())
 }
 
 /** As Android's PlaylistMenu: the user's own playlists and the built-in ones have no like. */
@@ -103,10 +101,6 @@ fun canLike(item: Item): Boolean =
 
 /** Likes or unlikes a song, saves or removes an album or playlist, subscribes to or unsubscribes from an artist or podcast. */
 fun toggleLike(item: Item) {
-    if (sampleMode) {
-        IosPlayer.toggleFavourite(item.id)
-        return
-    }
     when (item.kind) {
         ItemKind.SONG -> IosPlayerController.toggleLike(item.toMediaMetadata())
         ItemKind.ALBUM -> act { toggleAlbum(item.id) }
@@ -183,12 +177,11 @@ private val removedHistoryLock = Mutex()
 
 /**
  * Takes [item] out of what [kind] lists; the list follows from the database. False when the row can
- * only be hidden: SampleMode, an artist that is not followed, and among the playlists the liked and
+ * only be hidden: an artist that is not followed, and among the playlists the liked and
  * downloaded songs and the user's own, which are deleted from their page, after a question. The
  * history row is the song, so all of its listens go, as Android's Remove from history.
  */
 fun removeFromLibrary(kind: LibraryKind, item: Item): Boolean {
-    if (sampleMode) return false
     if (kind == LibraryKind.HISTORY) {
         act {
             removedHistoryLock.withLock {
@@ -229,7 +222,6 @@ fun removeFromLibrary(kind: LibraryKind, item: Item): Boolean {
 
 /** Undoes what [removeFromLibrary] took out for good; an item that is back already stays as it is. */
 fun restoreToLibrary(kind: LibraryKind, item: Item) {
-    if (sampleMode) return
     act {
         when (kind) {
             LibraryKind.SONGS ->
@@ -256,9 +248,8 @@ fun restoreToLibrary(kind: LibraryKind, item: Item) {
 private suspend fun savedPlaylist(id: String): Boolean =
     database.playlistBlocking(id)?.playlist?.let { !it.isEditable && it.bookmarkedAt != null } == true
 
-/** Clears what [kind] lists for good; false when the rows can only be hidden (everything but the history and the downloads, and SampleMode). */
+/** Clears what [kind] lists for good; false when the rows can only be hidden (everything but the history and the downloads). */
 fun clearLibrary(kind: LibraryKind): Boolean {
-    if (sampleMode) return false
     when (kind) {
         LibraryKind.HISTORY -> act { database.clearListenHistory() }
         LibraryKind.DOWNLOADED -> removeAllDownloads()
@@ -274,14 +265,13 @@ private suspend fun syncsWithAccount(): Boolean {
 
 /** Whether a new playlist can also be created on YouTube Music: an account is logged in and sync is on. */
 fun canSyncPlaylists(): Boolean =
-    !sampleMode &&
-        try {
-            // Read once as the sheet opens; it is two settings.
-            runBlocking(ioDispatcher) { syncsWithAccount() }
-        } catch (e: Throwable) {
-            Logger.w("Could not read the sync settings", e, "LibraryActions")
-            false
-        }
+    try {
+        // Read once as the sheet opens; it is two settings.
+        runBlocking(ioDispatcher) { syncsWithAccount() }
+    } catch (e: Throwable) {
+        Logger.w("Could not read the sync settings", e, "LibraryActions")
+        false
+    }
 
 /**
  * The new playlist, also created on YouTube Music when [syncWithYouTube] and [canSyncPlaylists];
@@ -290,7 +280,6 @@ fun canSyncPlaylists(): Boolean =
  */
 @Throws(Throwable::class)
 suspend fun createPlaylist(name: String, cover: String?, syncWithYouTube: Boolean): Item? {
-    if (sampleMode) return sample { createPlaylist(name) }
     val playlist = PlaylistEntity(name = name, bookmarkedAt = nowLocalDateTime(), isEditable = true, thumbnailUrl = cover)
     val sync = syncWithYouTube && syncsWithAccount()
     // SyncUtils.createPlaylist's steps, awaited here: a timeout on its callback could fire before the
@@ -323,7 +312,6 @@ suspend fun createPlaylist(name: String, cover: String?, syncWithYouTube: Boolea
 /** How many of [songIds] each of the [addablePlaylists] has already; those with none are left out. */
 @Throws(Throwable::class)
 suspend fun playlistDuplicateCounts(songIds: List<String>): Map<String, Int> {
-    if (sampleMode) return SampleData.duplicateCounts(songIds)
     val ids = songIds.distinct()
     return database.playlistsByUpdatedDateAsc().first()
         .filter { it.playlist.isEditable }
@@ -337,7 +325,6 @@ suspend fun playlistDuplicateCounts(songIds: List<String>): Map<String, Int> {
  */
 @Throws(Throwable::class)
 suspend fun addToPlaylist(playlistId: String, songs: List<Item>, skipDuplicates: Boolean) {
-    if (sampleMode) return SampleData.addToPlaylist(playlistId, songs, skipDuplicates)
     val metadata = songs.filter { it.kind == ItemKind.SONG }.map { it.toMediaMetadata() }.distinctBy { it.id }
     if (playlistId == LIKED_SONGS_ID) {
         metadata.forEach { if (database.songEntity(it.id)?.liked != true) IosPlayerController.toggleLike(it) }
@@ -366,7 +353,7 @@ private suspend fun editablePlaylist(playlistId: String): PlaylistEntity? =
  */
 @Throws(Throwable::class)
 suspend fun editPlaylist(playlistId: String, name: String, cover: String?, coverChanged: Boolean): Boolean {
-    if (sampleMode || name.isBlank()) error("Playlist $playlistId can't be edited")
+    if (name.isBlank()) error("Playlist $playlistId can't be edited")
     val playlist = editablePlaylist(playlistId) ?: error("Playlist $playlistId can't be edited")
     val thumbnailUrl = if (coverChanged) cover else playlist.thumbnailUrl
     database.update(playlist.copy(name = name, thumbnailUrl = thumbnailUrl, lastUpdateTime = nowLocalDateTime()))
@@ -376,7 +363,6 @@ suspend fun editPlaylist(playlistId: String, name: String, cover: String?, cover
 
 /** Also deletes the playlist on YouTube Music when it is one of the account's. */
 fun deletePlaylist(playlistId: String) {
-    if (sampleMode) return
     act {
         val playlist = editablePlaylist(playlistId) ?: return@act
         database.delete(playlist)
@@ -393,7 +379,6 @@ fun removeFromPlaylist(playlistId: String, position: Int, songId: String) =
  * A place no longer holding the matching one of [songIds] is left alone, so that a stale place never costs another song.
  */
 fun removePlaylistSongs(playlistId: String, positions: List<Int>, songIds: List<String>) {
-    if (sampleMode) return
     act {
         val playlist = editablePlaylist(playlistId) ?: return@act
         for ((position, songId) in positions.zip(songIds).distinctBy { it.first }.sortedByDescending { it.first }) {
@@ -413,7 +398,6 @@ fun restoreSongToPlaylist(playlistId: String, item: Item, position: Int) = resto
 
 /** Undoes [removePlaylistSongs]: [items] go back at the matching [positions]. */
 fun restorePlaylistSongs(playlistId: String, items: List<Item>, positions: List<Int>) {
-    if (sampleMode) return
     act {
         // Lowest place first, so that each song lands where it was; the playlist is read again each
         // time because the song count it carries places the next song.
@@ -430,7 +414,7 @@ fun restorePlaylistSongs(playlistId: String, items: List<Item>, positions: List<
 }
 
 fun movePlaylistSong(playlistId: String, from: Int, to: Int) {
-    if (sampleMode || from == to) return
+    if (from == to) return
     act {
         val playlist = editablePlaylist(playlistId) ?: return@act
         database.withTransaction { move(playlistId, from, to) }
@@ -442,11 +426,9 @@ fun movePlaylistSong(playlistId: String, from: Int, to: Int) {
 
 /**
  * Brings the account's library in when one is logged in, sync is on and the last full sync is old
- * enough; does nothing otherwise. Called after the session is restored, after a login and when
- * SampleMode is turned off.
+ * enough; does nothing otherwise. Called after the session is restored and after a login.
  */
 fun startAccountSync() {
-    if (sampleMode) return
     runCatching { syncUtils.tryAutoSync() }
         .onFailure { Logger.e(it, "LibraryActions") { "The account sync could not be started" } }
 }
@@ -476,7 +458,7 @@ enum class ManualSyncResult { SKIPPED, DONE, FAILED }
  */
 @Throws(Throwable::class)
 suspend fun syncNow(): ManualSyncResult {
-    if (sampleMode || !syncsWithAccount()) return ManualSyncResult.SKIPPED
+    if (!syncsWithAccount()) return ManualSyncResult.SKIPPED
     if (!SharedDependencies.networkConnectivity.isCurrentlyConnected()) return ManualSyncResult.FAILED
     return if (syncUtils.performFullSyncSuspend().succeeded) ManualSyncResult.DONE else ManualSyncResult.FAILED
 }
@@ -506,7 +488,6 @@ fun fullSyncProgress(): Flow<FullSyncStep?> =
 
 /** Asks for what [kind] lists to be synced with the account; the rows follow as the sync writes them. */
 fun syncLibrary(kind: LibraryKind) {
-    if (sampleMode) return
     // As on Android, only with sync on: the sync also applies the account's removals.
     act {
         if (!syncsWithAccount()) return@act
@@ -525,5 +506,5 @@ fun syncLibrary(kind: LibraryKind) {
 
 /** As Android's albums screen: the saved albums are asked for when the page opens, if sync with the account is on. */
 fun syncAlbumsOnOpen() {
-    if (!sampleMode) act { if (syncsWithAccount()) syncUtils.syncLikedAlbums() }
+    act { if (syncsWithAccount()) syncUtils.syncLikedAlbums() }
 }

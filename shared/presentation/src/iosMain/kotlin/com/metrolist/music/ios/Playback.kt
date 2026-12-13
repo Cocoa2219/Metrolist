@@ -4,7 +4,6 @@ import com.metrolist.innertube.models.WatchEndpoint
 import com.metrolist.music.playback.IosPlayer
 import com.metrolist.music.playback.IosPlayerController
 import com.metrolist.music.playback.PlayerTrack
-import com.metrolist.music.playback.SampleMode
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.playback.queues.YouTubeQueue
 import com.metrolist.music.playback.toMediaMetadata
@@ -18,7 +17,7 @@ private fun Item.toTrack(): PlayerTrack {
     return track.copy(metadata = track.toMediaMetadata().copy(musicVideoType = "MUSIC_VIDEO_TYPE_OMV"))
 }
 
-/** The item's own metadata when it came from the live service, else what its fields say. */
+/** The item's own metadata when it has one, else what its fields say. */
 internal fun Item.toMediaMetadata() = toTrack().toMediaMetadata()
 
 private fun List<Item>.toTracks() = filter { it.kind == ItemKind.SONG }.map { it.toTrack() }
@@ -33,20 +32,19 @@ fun playItems(items: List<Item>, startIndex: Int, shuffled: Boolean) = playSongs
 private fun playSongs(items: List<Item>, startIndex: Int, shuffled: Boolean?) {
     val songs = items.filter { it.kind == ItemKind.SONG }
     val start = songs.indexOf(items.getOrNull(startIndex)).coerceAtLeast(0)
-    if (SampleMode.isEnabled) return IosPlayer.play(songs.toTracks(), start, SampleData.autoplayAfter(songs).toTracks(), shuffled)
     IosPlayerController.playQueue(ListQueue(items = songs.map { it.toMediaMetadata() }, startIndex = start), shuffled)
 }
 
 /** Plays a song tapped on its own and continues with its radio, as a tapped song does on Android. */
 fun playSong(item: Item) {
-    if (SampleMode.isEnabled || item.kind != ItemKind.SONG) return playItems(listOf(item), 0)
+    if (item.kind != ItemKind.SONG) return playItems(listOf(item), 0)
     val metadata = item.toMediaMetadata()
     IosPlayerController.playQueue(YouTubeQueue(WatchEndpoint(videoId = metadata.id), metadata))
 }
 
 /** Start radio from a menu: the song already in the player keeps playing, and its radio replaces what follows. */
 fun startRadio(item: Item) {
-    if (!SampleMode.isEnabled && IosPlayer.state.value.current?.id == item.id) return IosPlayerController.startRadioSeamlessly()
+    if (IosPlayer.state.value.current?.id == item.id) return IosPlayerController.startRadioSeamlessly()
     playSong(item)
 }
 

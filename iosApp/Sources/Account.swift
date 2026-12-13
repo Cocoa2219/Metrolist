@@ -1112,9 +1112,7 @@ private struct StorageSettingsPage: View {
     var body: some View {
         Form {
             usageSection
-            if !BrowseKt.isSampleMode() {
-                downloadsSection
-            }
+            downloadsSection
             songCacheSection
             imageCacheSection
         }
@@ -1169,9 +1167,7 @@ private struct StorageSettingsPage: View {
 
     private var usageParts: [(title: LocalizedStringKey, bytes: Int64, color: Color)] {
         var parts: [(title: LocalizedStringKey, bytes: Int64, color: Color)] = []
-        if !BrowseKt.isSampleMode() {
-            parts.append((title: "downloaded_songs", bytes: downloadBytes, color: StorageSettingsPage.downloadsColor))
-        }
+        parts.append((title: "downloaded_songs", bytes: downloadBytes, color: StorageSettingsPage.downloadsColor))
         parts.append((title: "song_cache", bytes: songCacheBytes, color: StorageSettingsPage.songCacheColor))
         parts.append((title: "image_cache", bytes: Int64(imageCacheBytes), color: StorageSettingsPage.imageCacheColor))
         return parts
@@ -1469,7 +1465,6 @@ private struct LastFMLoginSheet: View {
 // MARK: - Listen Together
 
 private struct ListenTogetherSettingsPage: View {
-    @Environment(AppModel.self) private var app: AppModel
     private let settings: AppSettings = AppSettings.shared
     @State private var showJoin: Bool = false
     @State private var confirmsEnd: Bool = false
@@ -1545,8 +1540,7 @@ private struct ListenTogetherSettingsPage: View {
         } footer: {
             Text("listen_together_lobby_footer")
         }
-        // The sample catalogue's songs mean nothing to the other people in a room.
-        .disabled(trimmedName.isEmpty || app.sampleMode)
+        .disabled(trimmedName.isEmpty)
     }
 
     private func roomSection(_ state: ListenTogetherUiState, roomCode: String) -> some View {
@@ -1855,11 +1849,6 @@ private struct ConnectSettingsPage: View {
 // MARK: - About
 
 private struct AboutSettingsPage: View {
-    @Environment(AppModel.self) private var app: AppModel
-    /// Five taps on the version line show the Developer section for good.
-    @AppStorage("about.developerUnlocked") private var developerUnlocked: Bool = false
-    @State private var versionTaps: Int = 0
-
     var body: some View {
         Form {
             Section {
@@ -1869,36 +1858,8 @@ private struct AboutSettingsPage: View {
                     Text(verbatim: AboutSettingsPage.version)
                         .foregroundStyle(.secondary)
                 }
-                .contentShape(.rect)
-                .onTapGesture {
-                    versionTaps += 1
-                    if versionTaps >= 5 {
-                        withAnimation {
-                            developerUnlocked = true
-                        }
-                    }
-                }
             } header: {
                 Text(verbatim: "Metrolist")
-            }
-            // Also shown while sample data is on, so that it can always be turned off.
-            if developerUnlocked || app.sampleMode {
-                Section {
-                    Toggle(isOn: Binding<Bool>(
-                        get: { app.sampleMode },
-                        set: { (enabled: Bool) in app.setSampleMode(enabled) }
-                    )) {
-                        Label {
-                            Text("sample_data")
-                        } icon: {
-                            Image(systemName: "shippingbox")
-                        }
-                    }
-                } header: {
-                    Text("developer")
-                } footer: {
-                    Text("sample_data_desc")
-                }
             }
             Section {
                 link("credits_view_repo", systemImage: "chevron.left.forwardslash.chevron.right",

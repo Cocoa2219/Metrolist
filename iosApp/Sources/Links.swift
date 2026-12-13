@@ -21,11 +21,6 @@ extension AppModel {
     @discardableResult
     func openLink(_ text: String) -> Bool {
         guard let target: LinkTarget = LinksKt.parseLink(text: text) else { return false }
-        // The sample catalogue cannot show YouTube's pages, and its songs mean nothing in a room.
-        guard !sampleMode else {
-            linkFailed()
-            return true
-        }
         let id: String = target.id
         if target.kind == LinkKind.room {
             joinRoom(id)

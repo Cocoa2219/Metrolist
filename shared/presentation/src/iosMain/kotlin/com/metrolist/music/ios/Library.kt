@@ -29,8 +29,6 @@ import com.metrolist.music.extensions.filterExplicit
 import com.metrolist.music.extensions.filterExplicitAlbums
 import com.metrolist.music.extensions.filterVideoSongs
 import com.metrolist.music.extensions.filterYoutubeShorts
-import com.metrolist.music.playback.IosPlayer
-import com.metrolist.music.playback.SampleMode
 import com.metrolist.music.playback.cachedSongIds
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.viewmodels.HistoryStateHolder
@@ -43,7 +41,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -55,9 +52,9 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.withIndex
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -84,86 +81,69 @@ private const val PINNED_COUNT = 6
 
 /**
  * SONGS are the songs in the library, newest first (the liked songs are the [LIKED_SONGS_ID] playlist);
- * HISTORY is most recent first, each song once. With SampleMode on, SONGS are the sample's liked songs.
+ * HISTORY is most recent first, each song once.
  */
 fun libraryItems(kind: LibraryKind): Flow<List<Item>> =
-    if (sampleMode) {
-        sampleFlow { libraryItems(kind) }
-    } else {
-        holderFlow(emptyList()) { scope ->
-            val context = PlatformContext.INSTANCE
-            val database = SharedDependencies.database
-            val syncUtils = SharedDependencies.syncUtils
-            when (kind) {
-                LibraryKind.SONGS -> songItems(database.songs(SongSortType.CREATE_DATE, true))
-                LibraryKind.DOWNLOADED -> songItems(database.downloadedSongs(SongSortType.CREATE_DATE, true))
-                // Android's filter and sort settings have no control on iOS (they can arrive with a restored
-                // backup), so these lists are always the saved items, newest first. The holders are kept for
-                // their background refresh of missing details.
-                LibraryKind.ALBUMS -> {
-                    LibraryAlbumsStateHolder(scope, context, database, syncUtils)
-                    combine(database.albumsLiked(AlbumSortType.CREATE_DATE, true), setting(HideExplicitKey)) { albums, hideExplicit ->
-                        albums.filterExplicitAlbums(hideExplicit).map(Album::toItem)
-                    }.settled()
-                }
-                LibraryKind.ARTISTS -> {
-                    LibraryArtistsStateHolder(scope, context, database, syncUtils)
-                    database.artistsBookmarked(ArtistSortType.CREATE_DATE, true).map { it.map(Artist::toItem) }.settled()
-                }
-                LibraryKind.PLAYLISTS ->
-                    combine(
-                        combine(database.playlists(PlaylistSortType.CREATE_DATE, true), setting(HideYoutubeShortsKey)) { playlists, hideShorts ->
-                            playlists.filterYoutubeShorts(hideShorts)
-                        }.settled(),
-                        autoPlaylists(),
-                    ) { playlists, auto ->
-                        auto + playlists.filterNot { it.playlist.browseId == YOUTUBE_LIKED_ID }.map(Playlist::toItem)
-                    }
-                LibraryKind.HISTORY ->
-                    HistoryStateHolder(scope, context, database).events
-                        .map { groups -> groups.values.flatten().map { it.song.toItem() }.distinctBy { it.id } }
-                        .settled()
+    holderFlow(emptyList()) { scope ->
+        val context = PlatformContext.INSTANCE
+        val database = SharedDependencies.database
+        val syncUtils = SharedDependencies.syncUtils
+        when (kind) {
+            LibraryKind.SONGS -> songItems(database.songs(SongSortType.CREATE_DATE, true))
+            LibraryKind.DOWNLOADED -> songItems(database.downloadedSongs(SongSortType.CREATE_DATE, true))
+            // Android's filter and sort settings have no control on iOS (they can arrive with a restored
+            // backup), so these lists are always the saved items, newest first. The holders are kept for
+            // their background refresh of missing details.
+            LibraryKind.ALBUMS -> {
+                LibraryAlbumsStateHolder(scope, context, database, syncUtils)
+                combine(database.albumsLiked(AlbumSortType.CREATE_DATE, true), setting(HideExplicitKey)) { albums, hideExplicit ->
+                    albums.filterExplicitAlbums(hideExplicit).map(Album::toItem)
+                }.settled()
             }
+            LibraryKind.ARTISTS -> {
+                LibraryArtistsStateHolder(scope, context, database, syncUtils)
+                database.artistsBookmarked(ArtistSortType.CREATE_DATE, true).map { it.map(Artist::toItem) }.settled()
+            }
+            LibraryKind.PLAYLISTS ->
+                combine(
+                    combine(database.playlists(PlaylistSortType.CREATE_DATE, true), setting(HideYoutubeShortsKey)) { playlists, hideShorts ->
+                        playlists.filterYoutubeShorts(hideShorts)
+                    }.settled(),
+                    autoPlaylists(),
+                ) { playlists, auto ->
+                    auto + playlists.filterNot { it.playlist.browseId == YOUTUBE_LIKED_ID }.map(Playlist::toItem)
+                }
+            LibraryKind.HISTORY ->
+                HistoryStateHolder(scope, context, database).events
+                    .map { groups -> groups.values.flatten().map { it.song.toItem() }.distinctBy { it.id } }
+                    .settled()
         }
     }
 
 /** The playlists songs can be added to, the user's own, most recently changed first: adding songs counts as a change. */
 fun addablePlaylists(): Flow<List<Item>> =
-    if (sampleMode) {
-        sampleFlow { addablePlaylists() }
-    } else {
-        holderFlow(emptyList()) {
-            SharedDependencies.database.playlistsByUpdatedDateAsc()
-                .map { playlists -> playlists.filter { it.playlist.isEditable && it.playlist.browseId != YOUTUBE_LIKED_ID }.reversed().map(Playlist::toItem) }
-        }
+    holderFlow(emptyList()) {
+        SharedDependencies.database.playlistsByUpdatedDateAsc()
+            .map { playlists -> playlists.filter { it.playlist.isEditable && it.playlist.browseId != YOUTUBE_LIKED_ID }.reversed().map(Playlist::toItem) }
     }
 
 /** The Library tab's root: the first playlists as pins, then everything saved, newest first. */
 fun libraryOverview(): Flow<LibraryOverview> =
-    if (sampleMode) {
-        sampleFlow { libraryOverview() }
-    } else {
-        holderFlow(LibraryOverview(emptyList(), emptyList())) { scope ->
-            val holder = LibraryMixStateHolder(scope, PlatformContext.INSTANCE, SharedDependencies.database, SharedDependencies.syncUtils)
-            combine(holder.playlists, holder.albums, holder.artists, autoPlaylists()) { all, albums, artists, auto ->
-                val playlists = all.filterNot { it.playlist.browseId == YOUTUBE_LIKED_ID }
-                // The dates Android's library mix sorts by.
-                val dated =
-                    playlists.map { it.playlist.createdAt to it.toItem() } +
-                        albums.map { it.album.bookmarkedAt to it.toItem() } +
-                        artists.map { it.artist.bookmarkedAt to it.toItem() }
-                LibraryOverview(
-                    pinned = (auto + playlists.map(Playlist::toItem)).take(PINNED_COUNT),
-                    recentlyAdded = dated.sortedByDescending { it.first }.map { it.second },
-                )
-            }
+    holderFlow(LibraryOverview(emptyList(), emptyList())) { scope ->
+        val holder = LibraryMixStateHolder(scope, PlatformContext.INSTANCE, SharedDependencies.database, SharedDependencies.syncUtils)
+        combine(holder.playlists, holder.albums, holder.artists, autoPlaylists()) { all, albums, artists, auto ->
+            val playlists = all.filterNot { it.playlist.browseId == YOUTUBE_LIKED_ID }
+            // The dates Android's library mix sorts by.
+            val dated =
+                playlists.map { it.playlist.createdAt to it.toItem() } +
+                    albums.map { it.album.bookmarkedAt to it.toItem() } +
+                    artists.map { it.artist.bookmarkedAt to it.toItem() }
+            LibraryOverview(
+                pinned = (auto + playlists.map(Playlist::toItem)).take(PINNED_COUNT),
+                recentlyAdded = dated.sortedByDescending { it.first }.map { it.second },
+            )
         }
     }
-
-/** The sample answer after a short pause, and again whenever the sample library or the favourites change. */
-private fun <T> sampleFlow(answer: SampleData.() -> T): Flow<T> =
-    combine(SampleData.version, IosPlayer.state.map { it.favouriteIds }.distinctUntilChanged()) { _, _ -> SampleData.answer() }
-        .onStart { delay(200) }
 
 /** What [create] returns, with a scope for its state holders that ends when the collection does; [fallback] if the library cannot be read. */
 private fun <T> holderFlow(fallback: T, create: (CoroutineScope) -> Flow<T>): Flow<T> =
@@ -253,16 +233,12 @@ data class StatsState(
     val isLoading: Boolean = true,
 )
 
-/** The Stats page on the shared stats holder, or over the sample catalogue with SampleMode on. */
+/** The Stats page on the shared stats holder. */
 class StatsModel : ScreenModel() {
     private val holder: StatsStateHolder? =
-        if (SampleMode.isEnabled) {
-            null
-        } else {
-            runCatching { StatsStateHolder(scope, PlatformContext.INSTANCE, SharedDependencies.database) }
-                .onFailure { Logger.e(it, "StatsModel") { "The stats could not be created" } }
-                .getOrNull()
-        }
+        runCatching { StatsStateHolder(scope, PlatformContext.INSTANCE, SharedDependencies.database) }
+            .onFailure { Logger.e(it, "StatsModel") { "The stats could not be created" } }
+            .getOrNull()
 
     private val period = MutableStateFlow(StatsPeriod.WEEK)
     private val _state = MutableStateFlow(StatsState())
@@ -275,11 +251,7 @@ class StatsModel : ScreenModel() {
                     statsShelves(songs.map(Song::toItem), artists.map(Artist::toItem), albums.map(Album::toItem))
                 }.settled()
             } else {
-                flow {
-                    // A short pause so that the loading state can be seen.
-                    delay(200)
-                    emit(if (SampleMode.isEnabled) SampleData.stats().let { (songs, artists, albums) -> statsShelves(songs, artists, albums) } else emptyList())
-                }
+                flowOf(emptyList<Shelf>())
             }
         scope.launch {
             combine(period, shelves) { period, list -> StatsState(period, list, isLoading = false) }.collect { _state.value = it }

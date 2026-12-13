@@ -211,7 +211,7 @@ struct HomeShelfSection: View {
         }
     }
 
-    /// The shelf model has no chart flag; the sample home names its chart shelf "Charts".
+    /// The shelf model has no chart flag, so a chart shelf is told by its title.
     private var isChart: Bool {
         shelf.title == "Charts"
     }

@@ -39,7 +39,6 @@ data class PlayerState(
     val autoplay: Boolean = true,
     /** Tracks that continue playback after the queue ends while [autoplay] is on. */
     val autoplayQueue: List<PlayerTrack> = emptyList(),
-    val favouriteIds: Set<String> = emptySet(),
     /** The queue order from before shuffle was turned on. */
     val unshuffledQueue: List<PlayerTrack> = emptyList(),
     /**
@@ -51,7 +50,6 @@ data class PlayerState(
     val current: PlayerTrack? get() = queue.getOrNull(index)
     val history: List<PlayerTrack> get() = queue.take(index.coerceAtLeast(0))
     val upcoming: List<PlayerTrack> get() = queue.drop(index + 1)
-    val isCurrentFavourite: Boolean get() = current?.id in favouriteIds
 
     /** [PlayerTrack.hasVideoFrame] of the current track, with [knownVideo] applied. */
     val currentHasVideoFrame: Boolean
@@ -96,9 +94,6 @@ internal fun PlayerState.withUpcomingCleared(): PlayerState = copy(queue = queue
 
 internal fun PlayerState.withAutoplayAppended(): PlayerState =
     copy(queue = queue + autoplayQueue, autoplayQueue = emptyList())
-
-internal fun PlayerState.withFavouriteToggled(id: String): PlayerState =
-    copy(favouriteIds = if (id in favouriteIds) favouriteIds - id else favouriteIds + id)
 
 /**
  * The index to play after the current track, or null when playback stops.

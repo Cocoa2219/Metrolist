@@ -11,7 +11,6 @@ import com.metrolist.music.constants.ContentLanguageKey
 import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.localizedString
 import com.metrolist.music.db.entities.Artist
-import com.metrolist.music.playback.SampleMode
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.viewmodels.HomeStateHolder
 import kotlinx.coroutines.CancellationException
@@ -25,7 +24,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.random.Random
@@ -36,29 +34,25 @@ data class HomeState(
     val isRefreshing: Boolean = false,
     /** Set when nothing could be loaded; there are no shelves then. */
     val error: String? = null,
-    /** The titles of the feed's filters; none with SampleMode on. */
+    /** The titles of the feed's filters. */
     val chips: List<String> = emptyList(),
     val selectedChip: String? = null,
     /** The filter whose feed is on its way; the shelves on screen are still the previous ones. */
     val loadingChip: String? = null,
 )
 
-/** The Home tab: the sections of Android's home screen as shelves, or the sample home with SampleMode on. */
+/** The Home tab: the sections of Android's home screen as shelves. */
 class HomeModel : ScreenModel() {
     private val holder: HomeStateHolder? =
-        if (SampleMode.isEnabled) {
-            null
-        } else {
-            runCatching {
-                HomeStateHolder(
-                    scope,
-                    PlatformContext.INSTANCE,
-                    SharedDependencies.database,
-                    SharedDependencies.syncUtils,
-                    SharedDependencies.networkConnectivity,
-                )
-            }.onFailure { Logger.e(it, "HomeModel") { "The home could not be created" } }.getOrNull()
-        }
+        runCatching {
+            HomeStateHolder(
+                scope,
+                PlatformContext.INSTANCE,
+                SharedDependencies.database,
+                SharedDependencies.syncUtils,
+                SharedDependencies.networkConnectivity,
+            )
+        }.onFailure { Logger.e(it, "HomeModel") { "The home could not be created" } }.getOrNull()
 
     private val _state = MutableStateFlow(HomeState())
 
@@ -74,10 +68,10 @@ class HomeModel : ScreenModel() {
     private var shownFor: Pair<String?, Long?>? = null
 
     init {
-        when {
-            holder != null -> observe(holder)
-            SampleMode.isEnabled -> scope.launch { loadSample() }
-            else -> _state.value = HomeState(isLoading = false, error = localizedString("error_unknown"))
+        if (holder != null) {
+            observe(holder)
+        } else {
+            _state.value = HomeState(isLoading = false, error = localizedString("error_unknown"))
         }
     }
 
@@ -89,9 +83,6 @@ class HomeModel : ScreenModel() {
             orderSeed.value = Random.nextLong()
             holder.refresh()
             holder.isRefreshing.first { !it }
-        } else if (SampleMode.isEnabled) {
-            _state.update { it.copy(isRefreshing = true) }
-            loadSample()
         }
     }
 
@@ -104,12 +95,6 @@ class HomeModel : ScreenModel() {
     fun toggleChip(title: String) {
         val holder = holder ?: return
         holder.homePage.value?.chips?.firstOrNull { it.title == title }?.let { holder.toggleChip(it) }
-    }
-
-    private suspend fun loadSample() {
-        // A short pause so that the loading state can be seen.
-        delay(200)
-        _state.value = HomeState(SampleData.home().mapNotNull { it.distinctOrNull() }.uniqueKeys(), isLoading = false)
     }
 
     private fun observe(holder: HomeStateHolder) {

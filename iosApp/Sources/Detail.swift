@@ -374,7 +374,7 @@ enum DetailText {
     }
 }
 
-/// Mirrors the shared download states. In sample mode nothing is stored: the buttons only keep a state for the session.
+/// Mirrors the shared download states.
 @MainActor
 @Observable
 final class DetailDownloadStore {
@@ -389,8 +389,6 @@ final class DetailDownloadStore {
 
     private var states: [String: DownloadState] = [:]
     private var downloadedCollections: Set<String> = []
-    private var sampleFinished: Set<String> = []
-    private var sampleRunning: Set<String> = []
 
     /// Follows the downloads for as long as the app runs; the first answer also brings the song rows in line with the files.
     func observe() async {
@@ -419,14 +417,8 @@ final class DetailDownloadStore {
         downloadedCollections.contains(item.id)
     }
 
-    /// `key` names the button in sample mode; `ids` are the songs it stands for.
-    func status(key: String, ids: [String]) -> Status {
-        if BrowseKt.isSampleMode() {
-            if sampleFinished.contains(key) {
-                return Status.done
-            }
-            return sampleRunning.contains(key) ? Status.running : Status.none
-        }
+    /// `ids` are the songs the button stands for.
+    func status(ids: [String]) -> Status {
         var done: Int = 0
         var failed: Bool = false
         for id in ids {
@@ -444,38 +436,15 @@ final class DetailDownloadStore {
     }
 
     /// Downloads `items`, or removes them when they are downloaded or on their way.
-    func toggle(key: String, items: [Item]) {
-        if BrowseKt.isSampleMode() {
-            toggleSample(key)
-            return
-        }
+    func toggle(items: [Item]) {
         let ids: [String] = items.map { (item: Item) -> String in item.id }
-        switch status(key: key, ids: ids) {
+        switch status(ids: ids) {
         case .done, .running:
             for id in ids {
                 DownloadsKt.removeDownload(id: id)
             }
         case .none, .failed:
             DownloadsKt.download(items: items)
-        }
-    }
-
-    private func toggleSample(_ id: String) {
-        if sampleFinished.contains(id) {
-            sampleFinished.remove(id)
-            return
-        }
-        if sampleRunning.contains(id) {
-            sampleRunning.remove(id)
-            return
-        }
-        sampleRunning.insert(id)
-        Task {
-            try? await Task.sleep(for: .seconds(1.5))
-            if self.sampleRunning.contains(id) {
-                self.sampleRunning.remove(id)
-                self.sampleFinished.insert(id)
-            }
         }
     }
 }
@@ -617,7 +586,7 @@ struct DetailPage: View {
 
     /// Only a playlist of the user's own can be deleted.
     private var deleteAction: (() -> Void)? {
-        guard detail.isEditable, !app.sampleMode else { return nil }
+        guard detail.isEditable else { return nil }
         return {
             deleting = true
         }
@@ -625,7 +594,7 @@ struct DetailPage: View {
 
     /// Only a playlist of the user's own can lose a song.
     private func removal(of track: Item) -> (() -> Void)? {
-        guard detail.isEditable, !app.sampleMode else { return nil }
+        guard detail.isEditable else { return nil }
         let playlistId: String = detail.id
         return {
             Task { @MainActor in
@@ -647,7 +616,7 @@ struct DetailPage: View {
 
     /// A playlist of the user's own whose rows know their places in it.
     private var canEditSongs: Bool {
-        detail.isEditable && !app.sampleMode && !isBuiltIn && detail.trackPositions.count == detail.tracks.count
+        detail.isEditable && !isBuiltIn && detail.trackPositions.count == detail.tracks.count
     }
 
     /// Rows can be moved only while they are shown in the playlist's own order (not sorted).
@@ -1172,12 +1141,12 @@ struct DetailDownloadButton: View {
 
     var body: some View {
         let store: DetailDownloadStore = DetailDownloadStore.shared
-        let status: DetailDownloadStore.Status = store.status(key: detail.id, ids: detail.trackIds)
+        let status: DetailDownloadStore.Status = store.status(ids: detail.trackIds)
         return Button {
             if status == DetailDownloadStore.Status.done || status == DetailDownloadStore.Status.running {
                 removing = true
             } else {
-                store.toggle(key: detail.id, items: detail.tracks)
+                store.toggle(items: detail.tracks)
             }
         } label: {
             ZStack {
@@ -1201,7 +1170,7 @@ struct DetailDownloadButton: View {
             titleVisibility: .visible
         ) {
             Button(role: .destructive) {
-                store.toggle(key: detail.id, items: detail.tracks)
+                store.toggle(items: detail.tracks)
             } label: {
                 Text("remove_download")
             }
@@ -1287,7 +1256,7 @@ struct DetailMoreMenu: View {
 
     var body: some View {
         let store: DetailDownloadStore = DetailDownloadStore.shared
-        let status: DetailDownloadStore.Status = store.status(key: detail.id, ids: detail.trackIds)
+        let status: DetailDownloadStore.Status = store.status(ids: detail.trackIds)
         let downloaded: Bool = status == DetailDownloadStore.Status.done || status == DetailDownloadStore.Status.running
         let downloadTitle: LocalizedStringKey = downloaded ? "remove_download" : "action_download"
         let isArtist: Bool = detail.kind == ItemKind.artist
@@ -1299,7 +1268,7 @@ struct DetailMoreMenu: View {
                         if downloaded {
                             removingDownload = true
                         } else {
-                            store.toggle(key: detail.id, items: detail.tracks)
+                            store.toggle(items: detail.tracks)
                         }
                     } label: {
                         Label(downloadTitle, systemImage: downloaded ? "checkmark.circle" : "arrow.down.circle")
@@ -1343,7 +1312,7 @@ struct DetailMoreMenu: View {
             titleVisibility: .visible
         ) {
             Button(role: .destructive) {
-                store.toggle(key: detail.id, items: detail.tracks)
+                store.toggle(items: detail.tracks)
             } label: {
                 Text("remove_download")
             }

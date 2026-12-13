@@ -23,7 +23,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 
-// Downloads for offline playback. With SampleMode on nothing is stored: previews are not downloads.
+// Downloads for offline playback.
 
 private val scope =
     CoroutineScope(
@@ -54,7 +54,6 @@ fun downloadedCollectionIds(): Flow<List<String>> =
 
 /** Downloads the songs [items] stand for: an album or a playlist is all of its tracks. */
 fun download(items: List<Item>) {
-    if (sampleMode) return
     scope.launch {
         items.forEach { item ->
             // One item whose songs cannot be fetched must not cost the others theirs.
@@ -74,12 +73,10 @@ fun download(items: List<Item>) {
 
 /** Deletes a downloaded song's file, or stops its download. */
 fun removeDownload(id: String) {
-    if (sampleMode) return
     scope.launch { repository.remove(id) }
 }
 
 fun removeAllDownloads() {
-    if (sampleMode) return
     scope.launch { repository.removeAll() }
 }
 

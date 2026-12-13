@@ -186,15 +186,13 @@ struct RecognitionView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
-                if !app.sampleMode {
-                    Button {
-                        LibraryActionsKt.toggleSongInLibrary(item: song)
-                    } label: {
-                        Label(added ? LocalizedStringKey("remove_from_library") : LocalizedStringKey("add_to_library"), systemImage: added ? "checkmark" : "plus")
-                    }
-                    .buttonStyle(.glass)
-                    .labelStyle(.iconOnly)
+                Button {
+                    LibraryActionsKt.toggleSongInLibrary(item: song)
+                } label: {
+                    Label(added ? LocalizedStringKey("remove_from_library") : LocalizedStringKey("add_to_library"), systemImage: added ? "checkmark" : "plus")
                 }
+                .buttonStyle(.glass)
+                .labelStyle(.iconOnly)
                 if let albumId: String = song.albumId {
                     Button {
                         app.open(Route.album(albumId))

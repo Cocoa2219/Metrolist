@@ -16,7 +16,6 @@ import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.extensions.toEnum
 import com.metrolist.music.playback.IosPlayerController
-import com.metrolist.music.playback.SampleMode
 import com.metrolist.music.playback.queues.YouTubeQueue
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.viewmodels.AlbumStateHolder
@@ -27,7 +26,6 @@ import com.metrolist.music.viewmodels.LocalPlaylistStateHolder
 import com.metrolist.music.viewmodels.OnlinePlaylistStateHolder
 import com.metrolist.music.viewmodels.OnlinePodcastStateHolder
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -70,28 +68,20 @@ abstract class DetailModel : ScreenModel() {
         state.value.detail?.let { toggleLike(it.asItem()) }
     }
 
-    /** [sample] answers with SampleMode on; [live] creates the shared holder and starts observing it. */
     protected fun failed() = DetailState(isLoading = false, error = localizedString("error_unknown"))
 
-    protected fun start(sample: () -> Detail, live: () -> Unit) {
-        if (SampleMode.isEnabled) {
-            scope.launch {
-                // A short pause so that the loading state can be seen.
-                delay(200)
-                mutableState.value = runCatching(sample).fold({ DetailState(it, isLoading = false) }, { failed() })
-            }
-        } else {
-            runCatching(live).onFailure {
-                Logger.e(it, "DetailModel") { "The page could not be created" }
-                mutableState.value = failed()
-            }
+    /** [live] creates the shared holder and starts observing it. */
+    protected fun start(live: () -> Unit) {
+        runCatching(live).onFailure {
+            Logger.e(it, "DetailModel") { "The page could not be created" }
+            mutableState.value = failed()
         }
     }
 }
 
 class AlbumModel(browseId: String) : DetailModel() {
     init {
-        start({ SampleData.album(browseId) }) {
+        start {
             val holder = AlbumStateHolder(scope, SharedDependencies.database, browseId)
             scope.launch {
                 combine(holder.albumWithSongs, holder.otherVersions, holder.error) { stored, otherVersions, error ->
@@ -130,7 +120,7 @@ class ArtistModel(browseId: String) : DetailModel() {
     private var live: ArtistStateHolder? = null
 
     init {
-        start({ SampleData.artist(browseId) }) {
+        start {
             val holder =
                 ArtistStateHolder(
                     scope, PlatformContext.INSTANCE, SharedDependencies.database, SharedDependencies.syncUtils, browseId,
@@ -229,7 +219,7 @@ class PlaylistModel(private val playlistId: String) : DetailModel() {
     private var podcast: OnlinePodcastStateHolder? = null
 
     init {
-        start({ SampleData.playlist(playlistId) }) {
+        start {
             if (isAutoPlaylist(playlistId)) {
                 observeAuto()
             } else if (playlistId.startsWith(PODCAST_ID_PREFIX)) {
@@ -410,14 +400,6 @@ suspend fun tracksOf(item: Item): List<Item> =
     when {
         item.kind == ItemKind.SONG -> listOf(item)
         item.kind == ItemKind.OTHER -> emptyList()
-        sampleMode ->
-            sample {
-                when (item.kind) {
-                    ItemKind.ALBUM -> album(item.id)
-                    ItemKind.PLAYLIST -> playlist(item.id)
-                    else -> artist(item.id)
-                }.tracks
-            }
         // A stored album also works offline, as Android's album menu does.
         item.kind == ItemKind.ALBUM ->
             SharedDependencies.database.albumWithSongs(item.id).first()?.songs?.takeIf { it.isNotEmpty() }?.map(Song::toItem)
@@ -473,7 +455,6 @@ internal suspend fun allSongs(page: PlaylistPage): List<SongItem> {
  */
 @Throws(Throwable::class)
 suspend fun removeSongFromPlaylist(playlistId: String, songId: String): Int? {
-    if (SampleMode.isEnabled) return null
     val map = SharedDependencies.database.playlistSongMaps(playlistId, 0).firstOrNull { it.songId == songId } ?: return null
     removeFromPlaylist(playlistId, map.position, map.songId)
     return map.position

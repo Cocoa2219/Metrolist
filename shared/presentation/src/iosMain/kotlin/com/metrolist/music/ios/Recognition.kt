@@ -20,7 +20,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -38,7 +37,7 @@ data class RecognitionState(
     val artist: String = "",
     val album: String? = null,
     val artworkUrl: String? = null,
-    /** The match as a song on YouTube Music; null while [isFindingSong], when there is none, and in sample mode. */
+    /** The match as a song on YouTube Music; null while [isFindingSong] and when there is none. */
     val song: Item? = null,
     val isFindingSong: Boolean = false,
     /** What went wrong, as the recognizer words it (English). */
@@ -98,7 +97,6 @@ fun recognize() {
             }
             if (IosPlayer.state.value.isPlaying) IosPlayer.pause()
             val result = (MusicRecognizer.recognize(recorder) as? RecognitionStatus.Success)?.result ?: return@launch
-            if (sampleMode) return@launch
             // Android stores a match when its screen shows it.
             runCatching { SharedDependencies.database.insertRecognition(result) }
                 .onFailure { if (it is CancellationException) throw it else Logger.w("Could not store the match", it, "Recognition") }
@@ -118,16 +116,12 @@ fun resetRecognition() {
 
 /** Earlier matches, newest first, as rows; they are not songs that can be played until [findRecognizedSong] has found one. */
 fun recognitionHistory(): Flow<List<Item>> =
-    if (sampleMode) {
-        flowOf(emptyList())
-    } else {
-        SharedDependencies.database.recognitionHistory()
-            .map { rows -> rows.map { it.toItem() } }
-            .catch {
-                Logger.w("Could not read the recognition history", it, "Recognition")
-                emit(emptyList())
-            }
-    }
+    SharedDependencies.database.recognitionHistory()
+        .map { rows -> rows.map { it.toItem() } }
+        .catch {
+            Logger.w("Could not read the recognition history", it, "Recognition")
+            emit(emptyList())
+        }
 
 /** The song on YouTube Music for a row of [recognitionHistory], or null when the search finds none. */
 @Throws(Throwable::class)

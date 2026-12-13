@@ -2679,12 +2679,10 @@ struct NowPlayingDetailsSheet: View {
                     Section {
                         row("media_id", value: track.id)
                     }
-                    if !app.sampleMode {
-                        Section {
-                            refetchButton(track.id)
-                        } footer: {
-                            Text("refetch_desc")
-                        }
+                    Section {
+                        refetchButton(track.id)
+                    } footer: {
+                        Text("refetch_desc")
                     }
                 }
             }

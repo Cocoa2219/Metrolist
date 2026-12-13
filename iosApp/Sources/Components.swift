@@ -1150,7 +1150,7 @@ struct ItemMenu: View {
         LibraryActionsKt.canLike(item: item) && !(isArtist && isOnOwnPage) && !(isSong && inNowPlaying)
     }
 
-    private var showsLibrary: Bool { isSong && !app.sampleMode }
+    private var showsLibrary: Bool { isSong }
 
     private var showsPlay: Bool { (item.kind == ItemKind.album || item.kind == ItemKind.playlist) && !isOnOwnPage && !player.isGuest }
 
@@ -1213,7 +1213,7 @@ struct ItemMenu: View {
 
     @ViewBuilder
     private var editSection: some View {
-        if item.kind == ItemKind.playlist, item.isEditable, !app.sampleMode {
+        if item.kind == ItemKind.playlist, item.isEditable {
             Section {
                 Button {
                     app.editingPlaylist = item
@@ -1245,7 +1245,7 @@ struct ItemMenu: View {
                 } label: {
                     Label("start_radio", systemImage: "dot.radiowaves.left.and.right")
                 }
-            } else if !app.sampleMode {
+            } else {
                 Button {
                     ListenTogetherModel.shared.suggest(item)
                 } label: {
@@ -1259,7 +1259,7 @@ struct ItemMenu: View {
                 artistButtons
             }
         }
-        if showsDownload, !app.sampleMode {
+        if showsDownload {
             Section {
                 downloadButton
             }
@@ -1296,7 +1296,7 @@ struct ItemMenu: View {
                 }
             }
         }
-        if showsDownload, !app.sampleMode, !isArtist, !isBuiltInPlaylist(item.id) || item.id == likedSongsID {
+        if showsDownload, !isArtist, !isBuiltInPlaylist(item.id) || item.id == likedSongsID {
             Section {
                 downloadButton
             }
@@ -1358,10 +1358,10 @@ struct ItemMenu: View {
     private var downloadButton: some View {
         if item.kind == ItemKind.song {
             let store: DetailDownloadStore = DetailDownloadStore.shared
-            let status: DetailDownloadStore.Status = store.status(key: item.id, ids: [item.id])
+            let status: DetailDownloadStore.Status = store.status(ids: [item.id])
             let downloaded: Bool = status == DetailDownloadStore.Status.done || status == DetailDownloadStore.Status.running
             Button {
-                store.toggle(key: item.id, items: [item])
+                store.toggle(items: [item])
             } label: {
                 Label(DetailDownloadButton.title(status), systemImage: downloaded ? "checkmark.circle" : "arrow.down.circle")
             }
@@ -2134,7 +2134,7 @@ struct SignInCard: View {
     @Environment(AppModel.self) private var app: AppModel
 
     var body: some View {
-        if app.account == nil && !app.sampleMode && !dismissed {
+        if app.account == nil && !dismissed {
             HStack(alignment: .top, spacing: compact ? 10 : 14) {
                 Image(systemName: "person.crop.circle.fill")
                     .font(.system(size: compact ? 28 : 40))

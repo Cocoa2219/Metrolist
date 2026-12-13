@@ -405,7 +405,7 @@ fun contentCountries(): List<SettingOption> = CountryCodeToName.map { SettingOpt
 /** The value that stands for "follow the device" in the content language and country. */
 fun systemDefaultOption(): String = SYSTEM_DEFAULT
 
-/** Removes every played-song event, in sample mode too: the listening history is the library's own. */
+/** Removes every played-song event. */
 fun clearListenHistory() {
     runCatching { SharedDependencies.database.query { clearListenHistory() } }
         .onFailure { Logger.e(it, "Settings") { "The listening history could not be cleared" } }

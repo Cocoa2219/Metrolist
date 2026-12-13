@@ -77,11 +77,4 @@ class PlayerStateTest {
         assertEquals("bcdefghx", restored.ids)
         assertEquals(playing, restored.current?.id)
     }
-
-    @Test
-    fun favourites() {
-        val state = state("a", 0).withFavouriteToggled("a")
-        assertEquals(true, state.isCurrentFavourite)
-        assertEquals(false, state.withFavouriteToggled("a").isCurrentFavourite)
-    }
 }

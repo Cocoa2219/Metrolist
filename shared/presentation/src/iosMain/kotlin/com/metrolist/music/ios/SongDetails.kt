@@ -5,7 +5,6 @@ import com.metrolist.music.core.toEpochMillisUtc
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.IosPlayer
 import com.metrolist.music.playback.IosPlayerController
-import com.metrolist.music.playback.SampleMode
 
 // The song details sheet: what the library and the stored stream know about one song.
 
@@ -35,7 +34,6 @@ data class SongFormat(
 
 @Throws(Throwable::class)
 suspend fun songDetails(id: String): SongDetails {
-    if (SampleMode.isEnabled) return SongDetails(null, 0, null, null, null, null, false)
     val database = SharedDependencies.database
     val song = database.getSongById(id)
     val format = song?.format
@@ -53,7 +51,6 @@ suspend fun songDetails(id: String): SongDetails {
 /** Android's Refetch: the song's title, artists, album and artwork again from YouTube Music. False when there was nothing to update. */
 @Throws(Throwable::class)
 suspend fun refetchSong(id: String): Boolean {
-    if (SampleMode.isEnabled) return false
     val database = SharedDependencies.database
     val song = database.getSongById(id) ?: return false
     val fresh = YouTube.queue(listOf(id)).getOrThrow().firstOrNull() ?: return false
