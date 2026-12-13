@@ -48,8 +48,9 @@ struct LibraryView: View {
                     syncStatus(syncStep)
                 }
                 pinnedGrid
-                // On iPad the sidebar lists the categories.
-                if !app.padLayout {
+                // On iPad the sidebar lists the categories; on Phone the toolbar menu does, and the
+                // page shows them only while editing, to pick which the menu offers.
+                if !app.padLayout && editing {
                     LibraryCategoryList(editing: editing)
                         .padding(.horizontal, margin)
                         .padding(.top, LibraryMetrics.pinnedToCategories)
@@ -133,6 +134,13 @@ struct LibraryView: View {
                 }
             }
         } else {
+            if !app.padLayout {
+                Menu {
+                    LibraryCategoryMenu()
+                } label: {
+                    Label("sidebar_collection", systemImage: "square.stack")
+                }
+            }
             Button {
                 showNewPlaylist = true
             } label: {
@@ -390,6 +398,30 @@ struct LibraryCategoryList: View {
             off.insert(key)
         }
         hiddenKeys = off.sorted().joined(separator: ",")
+    }
+}
+
+/// The library categories the user has not switched off, as menu buttons that open their pages.
+struct LibraryCategoryMenu: View {
+    @Environment(AppModel.self) private var app: AppModel
+    @AppStorage("library.hiddenCategories") private var hiddenKeys: String = ""
+
+    var body: some View {
+        let hidden: Set<String> = Set<String>(hiddenKeys.split(separator: ",").map { (part: Substring) -> String in String(part) })
+        ForEach(LibraryListView.allKinds.filter { (kind: LibraryKind) -> Bool in !hidden.contains(LibraryListView.key(kind)) }, id: \.self) { (kind: LibraryKind) in
+            Button {
+                app.open(Route.library(kind))
+            } label: {
+                Label(LibraryListView.title(kind), systemImage: LibraryListView.symbol(kind))
+            }
+        }
+        if !hidden.contains("podcasts") {
+            Button {
+                app.open(Route.podcasts)
+            } label: {
+                Label(String(localized: "filter_podcasts"), systemImage: AppTab.podcasts.symbol)
+            }
+        }
     }
 }
 
