@@ -95,7 +95,10 @@ enum AppTab: Hashable {
         }
     }
 
-    var titleKey: LocalizedStringKey {
+    var titleKey: LocalizedStringKey { LocalizedStringKey(titleName) }
+
+    /// The string-catalog key of the tab's name.
+    var titleName: String {
         switch self {
         case .home: return "home"
         case .library: return "filter_library"

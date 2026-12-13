@@ -299,7 +299,10 @@ struct MainTabs: View {
 
     private var librarySection: some TabContent<AppTab> {
         // Not "Library", which would read as a second Library tab wherever the header shows the section's name.
-        TabSection {
+        TabSection(sectionTitle("sidebar_collection", holds: [
+            AppTab.playlists, AppTab.artists, AppTab.albums, AppTab.songs, AppTab.liked,
+            AppTab.downloaded, AppTab.history, AppTab.podcasts, AppTab.stats,
+        ].contains(app.selectedTab))) {
             sidebarTab(AppTab.playlists, shown: true)
             sidebarTab(AppTab.artists, shown: true)
             sidebarTab(AppTab.albums, shown: true)
@@ -309,11 +312,6 @@ struct MainTabs: View {
             sidebarTab(AppTab.history, shown: true)
             sidebarTab(AppTab.podcasts, shown: false)
             sidebarTab(AppTab.stats, shown: false)
-        } header: {
-            sectionHeader("sidebar_collection", holds: [
-                AppTab.playlists, AppTab.artists, AppTab.albums, AppTab.songs, AppTab.liked,
-                AppTab.downloaded, AppTab.history, AppTab.podcasts, AppTab.stats,
-            ].contains(app.selectedTab))
         }
         .customizationID("section.library")
         .defaultVisibility(.hidden, for: .tabBar)
@@ -321,13 +319,11 @@ struct MainTabs: View {
     }
 
     private var exploreSection: some TabContent<AppTab> {
-        TabSection {
+        TabSection(sectionTitle("explore", holds: [AppTab.charts, AppTab.newReleases, AppTab.moods].contains(app.selectedTab))) {
             sidebarTab(AppTab.charts, shown: false)
             sidebarTab(AppTab.newReleases, shown: false)
             // Shown, so that the section is not an empty header until something is ticked on.
             sidebarTab(AppTab.moods, shown: true)
-        } header: {
-            sectionHeader("explore", holds: [AppTab.charts, AppTab.newReleases, AppTab.moods].contains(app.selectedTab))
         }
         .customizationID("section.explore")
         .defaultVisibility(.hidden, for: .tabBar)
@@ -335,7 +331,7 @@ struct MainTabs: View {
     }
 
     private var playlistsSection: some TabContent<AppTab> {
-        TabSection {
+        TabSection(sectionTitle("playlists", holds: isPlaylistsSectionTab(app.selectedTab))) {
             Tab(AppTab.allPlaylists.titleKey, systemImage: AppTab.allPlaylists.symbol, value: AppTab.allPlaylists) {
                 root(AppTab.allPlaylists)
             }
@@ -347,8 +343,6 @@ struct MainTabs: View {
                         app.drop(ItemDrag.items(drags), on: playlist)
                     }
             }
-        } header: {
-            sectionHeader("playlists", holds: isPlaylistsSectionTab(app.selectedTab))
         }
         .sectionActions {
             Button {
@@ -363,17 +357,18 @@ struct MainTabs: View {
         .hidden(!usesPadLayout)
     }
 
-    /// iPadOS puts a section on the top tab bar, labelled by its header, while one of its tabs is selected:
+    /// iPadOS puts a section on the top tab bar, labelled by its title, while one of its tabs is selected:
     /// there it is named after that tab. The sidebar, where the tab bar is hidden, keeps the section's name.
-    private func sectionHeader(_ titleKey: LocalizedStringKey, holds selected: Bool) -> Text {
+    /// A plain String title, because the tab bar ignores a header view.
+    private func sectionTitle(_ key: String, holds selected: Bool) -> String {
         if app.sidebarShown || !selected {
-            return Text(titleKey)
+            return String(localized: String.LocalizationValue(key))
         }
         if case .playlist(let id) = app.selectedTab,
            let playlist: SidebarPlaylist = app.sidebarPlaylists.first(where: { (candidate: SidebarPlaylist) -> Bool in candidate.id == id }) {
-            return Text(verbatim: playlist.title)
+            return playlist.title
         }
-        return Text(app.selectedTab.titleKey)
+        return String(localized: String.LocalizationValue(app.selectedTab.titleName))
     }
 
     private func isPlaylistsSectionTab(_ tab: AppTab) -> Bool {
