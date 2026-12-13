@@ -13,24 +13,30 @@ struct PodcastsView: View {
 
     var body: some View {
         titled(
-            ScrollView {
+            // A List for the system swipe actions.
+            List {
                 if let items, items.isEmpty {
                     ContentUnavailableView {
                         Label(AppTab.podcasts.titleKey, systemImage: AppTab.podcasts.symbol)
                     }
                     .padding(.top, 80)
+                    .plainListRow()
                 } else if let items {
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                        VStack(spacing: 0) {
                             ItemLink(item: item, siblings: items) {
                                 ItemRow(item: item)
                             }
+                            .songAccessibilityActions(item)
                             Divider().padding(.leading, Theme.Size.rowArtwork + Theme.Spacing.rowTextGap)
                         }
+                        .padding(.horizontal, Theme.Spacing.listMargin)
+                        .plainListRow()
+                        .songSwipeActions(item)
                     }
-                    .padding(.horizontal, Theme.Spacing.listMargin)
                 }
             }
+            .plainList()
             .reloadable {
                 // Only cancellation throws; what was fetched arrives through the items.
                 try? await box.model.refresh()

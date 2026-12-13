@@ -789,6 +789,20 @@ struct LibraryListView: View {
                     }
             } else {
                 row(item, siblings: siblings)
+                    // Explicit: a row with swipe actions of its own gets no Delete from onDelete.
+                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                        if !editMode.isEditing && !isBuiltInPlaylist(item.id) {
+                            // Not destructive: a row the library takes out leaves with its next answer.
+                            Button {
+                                withAnimation {
+                                    remove(IndexSet(integer: 0), from: [item])
+                                }
+                            } label: {
+                                Label(removeTitle, systemImage: "trash")
+                            }
+                            .tint(Color.red)
+                        }
+                    }
             }
         }
         .onDelete { (offsets: IndexSet) in
@@ -808,7 +822,7 @@ struct LibraryListView: View {
         // Artists and the user's own playlists go from their own swipe action, after a question.
         .deleteDisabled(editMode.isEditing || isBuiltInPlaylist(item.id) || asks(item))
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            if item.kind == ItemKind.song && !editMode.isEditing {
+            if !editMode.isEditing {
                 Button {
                     ItemActions.playNext(item)
                 } label: {

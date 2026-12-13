@@ -675,10 +675,12 @@ struct SearchRecentsSection: View {
     let onOpen: (Item, [Item], MorphAnchor?) -> Void
     let onClear: () -> Void
 
+    /// The header and each item are List rows of their own, for the system swipe actions.
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+        header
+            .plainListRow()
+        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+            VStack(spacing: 0) {
                 MorphSource { (slot: MorphSlot) in
                     Button {
                         onOpen(item, items, slot.anchor)
@@ -688,11 +690,14 @@ struct SearchRecentsSection: View {
                             .padding(.trailing, Theme.Spacing.listMargin)
                     }
                     .buttonStyle(.plain)
+                    .songAccessibilityActions(item)
                     .itemContextMenu(item)
                 }
                 Divider()
                     .padding(.leading, Theme.Spacing.margin + Theme.Size.rowArtwork + Theme.Spacing.rowTextGap)
             }
+            .plainListRow()
+            .songSwipeActions(item)
         }
     }
 

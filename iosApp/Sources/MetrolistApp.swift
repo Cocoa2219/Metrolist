@@ -171,13 +171,14 @@ struct MainTabs: View {
                     action: { (frame: CGRect) in app.nowPlayingStage.bounds = frame }
                 )
                 .background {
+                    // Measured inside the ignore, as `MorphLayer` does: outside it the frame is still the safe area's.
                     Color.clear
-                        .ignoresSafeArea()
                         .onGeometryChange(
                             for: CGRect.self,
                             of: { (proxy: GeometryProxy) -> CGRect in proxy.frame(in: .global) },
                             action: { (frame: CGRect) in app.nowPlayingStage.window = frame }
                         )
+                        .ignoresSafeArea()
                         .allowsHitTesting(false)
                 }
             }

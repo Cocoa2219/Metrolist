@@ -491,7 +491,9 @@ struct NowPlayingDragOffset: ViewModifier {
         content
             .offset(y: offset)
             .clipShape(NowPlayingCardShape(
-                rect: app.nowPlayingStage.localWindow.offsetBy(dx: 0, dy: offset),
+                // At rest nothing is clipped, whatever the measurements say: the card is edge to edge. `lifted`
+                // rather than the offset, which a spring back would animate the clip towards.
+                rect: NowPlayingSession.shared.lifted ? app.nowPlayingStage.localWindow.offsetBy(dx: 0, dy: offset) : NowPlayingStage.unclipped,
                 top: min(offset, NowPlayingMetrics.cardRadius),
                 bottom: 0
             ))
@@ -507,9 +509,12 @@ struct NowPlayingStage: Equatable {
     /// The frame Now Playing is laid out in (the safe area): the origin of its local coordinates.
     var bounds: CGRect = CGRect.zero
 
+    /// A clip that keeps everything.
+    static let unclipped: CGRect = CGRect(x: -5000, y: -5000, width: 10000, height: 10000)
+
     /// The window in Now Playing's local coordinates; very large until measured, so nothing is clipped away.
     var localWindow: CGRect {
-        guard !window.isEmpty else { return CGRect(x: -5000, y: -5000, width: 10000, height: 10000) }
+        guard !window.isEmpty else { return NowPlayingStage.unclipped }
         return local(window)
     }
 
@@ -528,9 +533,10 @@ extension AnyTransition {
     }
 }
 
-/// Now Playing between the mini player (0) and the window (1). The player keeps its full-size layout: it is
-/// scaled by width and pinned to the card's top, so its layout does not switch mid-flight. Geometry is read
-/// here rather than captured in the transition, so a close after a rotation lands on the current bar.
+/// Now Playing between the mini player (0) and the window (1). The card grows from the bar's frame while the
+/// player stays at its resting size and place inside it, so the cover is where the artwork flight
+/// (`MorphCoordinator`) lands from the first frame and nothing is laid out or blurred per frame. Geometry is
+/// read here rather than captured in the transition, so a close after a rotation lands on the current bar.
 private struct NowPlayingCardTransition: ViewModifier, Animatable {
     var progress: CGFloat
 
@@ -549,19 +555,17 @@ private struct NowPlayingCardTransition: ViewModifier, Animatable {
         // Without a bar: slide up from below at full size.
         let start: CGRect = mini ?? window.offsetBy(dx: 0, dy: window.height)
         let settled: CGFloat = min(max(progress, 0), 1)
+        let resting: CGRect = window.offsetBy(dx: 0, dy: drag)
         // The open spring overshoots: growing past the window is fine, but the slide would lift off the bottom edge.
-        let card: CGRect = NowPlayingCardTransition.lerp(start, window.offsetBy(dx: 0, dy: drag), mini == nil ? settled : max(progress, 0))
-        let scale: CGFloat = window.width > 0 ? card.width / window.width : 1
+        let card: CGRect = NowPlayingCardTransition.lerp(start, resting, mini == nil ? settled : max(progress, 0))
         let collapse: CGFloat = NowPlayingMetrics.cardRadius * (1 - settled)
         let cap: CGFloat = min(card.width, card.height) / 2
         // The contents surface from the bar's colour as the card grows and sink back into it as it lands.
         let veil: Double = mini == nil ? 0 : 1 - NowPlayingCardTransition.smoothstep(0.1, 0.6, settled)
         let fade: Double = mini == nil ? 1 : NowPlayingCardTransition.smoothstep(0, 0.2, settled)
         return content
-            .blur(radius: 8 * veil)
-            .scaleEffect(scale, anchor: UnitPoint.topLeading)
-            // The inner drag offset has already moved the content by `drag`.
-            .offset(x: card.minX - scale * window.minX, y: card.minY - scale * (window.minY + drag))
+            // Only the slide without a bar moves the content; the inner drag offset has already moved it by `drag`.
+            .offset(y: mini == nil ? card.minY - resting.minY : 0)
             .overlay {
                 NowPlayingSession.shared.knockout
                     .opacity(veil)
@@ -569,7 +573,7 @@ private struct NowPlayingCardTransition: ViewModifier, Animatable {
                     .allowsHitTesting(false)
             }
             .clipShape(NowPlayingCardShape(
-                rect: card,
+                rect: progress >= 1 && !NowPlayingSession.shared.lifted ? NowPlayingStage.unclipped : card,
                 top: min(max(min(drag, NowPlayingMetrics.cardRadius), collapse), cap),
                 bottom: min(collapse, cap)
             ))
@@ -668,6 +672,7 @@ struct NowPlayingBackdrop: View {
     private static let maximumLuminance: Double = 0.35
     private static let increasedContrastLuminance: Double = 0.2
 
+    @Environment(AppModel.self) private var app: AppModel
     @Environment(PlayerModel.self) private var player: PlayerModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion: Bool
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency: Bool
@@ -679,6 +684,8 @@ struct NowPlayingBackdrop: View {
         let chosen: String = settings.text(TextSetting.playerBackgroundStyle)
         // The blurred and warped covers give way to the plain gradient.
         let style: String = reduceTransparency && (chosen == "BLUR" || chosen == "DYNAMIC") ? "GRADIENT" : chosen
+        // Still while the card grows or shrinks: the shader is not redrawn on top of every frame of the transition.
+        let still: Bool = !app.nowPlayingOpened
         let brightness: Float = settings.float(FloatSetting.dynamicBackgroundBrightness)
         let beat: Float = settings.isOn(BoolSetting.dynamicBackgroundBeat) && !reduceMotion
             ? settings.float(FloatSetting.dynamicBackgroundBeatStrength) : 0
@@ -714,7 +721,7 @@ struct NowPlayingBackdrop: View {
             if style == "DYNAMIC" {
                 DynamicBackground(
                     url: player.current?.artworkUrl,
-                    paused: !player.isPlaying || reduceMotion,
+                    paused: !player.isPlaying || reduceMotion || still,
                     speed: settings.float(FloatSetting.dynamicBackgroundSpeed),
                     warp: settings.float(FloatSetting.dynamicBackgroundWarp),
                     saturation: settings.float(FloatSetting.dynamicBackgroundSaturation),

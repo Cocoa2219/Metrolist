@@ -727,6 +727,10 @@ final class AppModel {
         NowPlayingSession.shared.lifted = false
         // The cover shows the bar's picture until its own size has loaded.
         morph.lendMiniPicture()
+        // The bar's artwork flies to the big cover while the card grows around it.
+        if !miniPlayerSliding && !miniPlayerLifted {
+            morph.beginOpen()
+        }
         nowPlayingOpenRun += 1
         let run: Int = nowPlayingOpenRun
         nowPlayingOpened = false
@@ -741,7 +745,12 @@ final class AppModel {
 
     func closeNowPlaying() {
         guard showNowPlaying else { return }
+        if !miniPlayerSliding {
+            morph.beginClose()
+        }
         nowPlayingOpenRun += 1
+        // Pauses the Dynamic background for the shrink.
+        nowPlayingOpened = false
         // No bounce: an undershoot would shrink the card past the bar.
         withAnimation(.spring(duration: 0.45, bounce: 0)) {
             showNowPlaying = false

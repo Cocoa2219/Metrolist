@@ -799,13 +799,13 @@ struct TrackRow: View {
     private var isCurrent: Bool { player.currentID == item.id }
 }
 
-/// The song swipe actions for VoiceOver, where a row's own button carries them.
+/// The swipe actions for VoiceOver, where a row's own button carries them.
 struct SongAccessibilityActions: ViewModifier {
     let item: Item
     var onRemove: (() -> Void)? = nil
 
     func body(content: Content) -> some View {
-        if item.kind == ItemKind.song {
+        if item.kind != ItemKind.other {
             content
                 .accessibilityAction(named: Text("play_next")) {
                     ItemActions.playNext(item)
@@ -823,39 +823,73 @@ struct SongAccessibilityActions: ViewModifier {
     }
 }
 
+/// System swipe actions, so only inside a List: Play next and Add to queue from the leading edge. From the
+/// trailing edge, remove where `onRemove` is given, else the library toggle of an album, playlist or artist.
+struct ItemSwipeActions: ViewModifier {
+    let item: Item
+    var onRemove: (() -> Void)? = nil
+
+    @Environment(PlayerModel.self) private var player: PlayerModel
+
+    func body(content: Content) -> some View {
+        content
+            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                if item.kind != ItemKind.other {
+                    Button {
+                        ItemActions.playNext(item)
+                    } label: {
+                        Label("play_next", systemImage: "text.line.first.and.arrowtriangle.forward")
+                            .labelStyle(.iconOnly)
+                    }
+                    .tint(Theme.accent)
+                    Button {
+                        ItemActions.addToQueue(item)
+                    } label: {
+                        Label("add_to_queue", systemImage: "text.line.last.and.arrowtriangle.forward")
+                            .labelStyle(.iconOnly)
+                    }
+                    .tint(Color.orange)
+                }
+            }
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                if let onRemove {
+                    // Not destructive: that role takes the row away before the playlist answers.
+                    Button {
+                        onRemove()
+                    } label: {
+                        Label("remove_from_playlist", systemImage: "trash")
+                    }
+                    .tint(Color.red)
+                } else if item.kind != ItemKind.song && item.kind != ItemKind.other && LibraryActionsKt.canLike(item: item) {
+                    libraryButton
+                }
+            }
+    }
+
+    /// As the item menu's Add to library or Subscribe, and their undoing.
+    private var libraryButton: some View {
+        let added: Bool = player.isFavourite(item.id)
+        let title: LocalizedStringKey
+        let symbol: String
+        if item.kind == ItemKind.artist {
+            title = added ? "unsubscribe" : "subscribe"
+            symbol = added ? "person.crop.circle.badge.minus" : "person.crop.circle.badge.plus"
+        } else {
+            title = added ? "remove_from_library" : "add_to_library"
+            symbol = added ? "rectangle.stack.badge.minus" : "rectangle.stack.badge.plus"
+        }
+        return Button {
+            player.toggleFavourite(item)
+        } label: {
+            Label(title, systemImage: symbol)
+        }
+        .tint(added ? Color.red : Theme.accent)
+    }
+}
+
 extension View {
-    /// System swipe actions, so only inside a List: Play next and Add to queue from the leading edge,
-    /// remove from the trailing edge where `onRemove` is given.
     func songSwipeActions(_ item: Item, onRemove: (() -> Void)? = nil) -> some View {
-        swipeActions(edge: .leading, allowsFullSwipe: true) {
-            if item.kind == ItemKind.song {
-                Button {
-                    ItemActions.playNext(item)
-                } label: {
-                    Label("play_next", systemImage: "text.line.first.and.arrowtriangle.forward")
-                        .labelStyle(.iconOnly)
-                }
-                .tint(Theme.accent)
-                Button {
-                    ItemActions.addToQueue(item)
-                } label: {
-                    Label("add_to_queue", systemImage: "text.line.last.and.arrowtriangle.forward")
-                        .labelStyle(.iconOnly)
-                }
-                .tint(Color.orange)
-            }
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            if let onRemove {
-                // Not destructive: that role takes the row away before the playlist answers.
-                Button {
-                    onRemove()
-                } label: {
-                    Label("remove_from_playlist", systemImage: "trash")
-                }
-                .tint(Color.red)
-            }
-        }
+        modifier(ItemSwipeActions(item: item, onRemove: onRemove))
     }
 
     /// A List row that draws itself: no inset, background or separator of the List's own.
