@@ -548,7 +548,8 @@ struct NowPlayingSurface: ViewModifier, Animatable {
             if mini != nil && settled > 0.01 && settled < 0.4 {
                 Color.clear
                     .frame(width: card.width, height: card.height)
-                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+                    // A plain fill, not glass: glass inserted over the tab bar's own glass made the bar flash.
+                    .background(Color(uiColor: UIColor.secondarySystemBackground), in: RoundedRectangle(cornerRadius: radius, style: .continuous))
                     .offset(x: card.minX, y: card.minY)
                     .opacity(NowPlayingSurface.smoothstep(0.01, 0.08, settled) * (1 - NowPlayingSurface.smoothstep(0.3, 0.4, settled)))
                     .transition(.identity)
@@ -565,6 +566,10 @@ struct NowPlayingSurface: ViewModifier, Animatable {
         .accessibilityAddTraits(app.showNowPlaying ? AccessibilityTraits.isModal : AccessibilityTraits())
         // Turns false at the end of a close, not at its start; the margin ignores the spring's rebound.
         .environment(\.nowPlayingShown, app.showNowPlaying || progress > 0.01)
+        // The status bar turns light while the dark card is under it, mid-move and mid-drag included.
+        .onChange(of: measured && progress > 0 && backdrop > 0.5 && card.minY - window.minY < 20) { (_: Bool, covers: Bool) in
+            NowPlayingStatusBar.update(covers: covers)
+        }
     }
 
     /// The one cover between the bar's and Now Playing's; mounted throughout so that it never starts empty.
@@ -757,16 +762,17 @@ extension EnvironmentValues {
     @Entry var nowPlayingShown: Bool = true
 }
 
-/// Now Playing is dark in light mode too, but a SwiftUI scheme does not reach the status bar. While it is open
-/// and at rest, a window above the app's that takes no touches asks for a light status bar; nothing in the app
-/// changes traits. If that window turns out not to set the style, the fallback is
-/// `SettingsAppearance.apply(covers ? "ON" : AppSettings.shared.text(TextSetting.darkMode))` here, which
-/// re-renders the app on each change.
+/// Now Playing is dark in light mode too, but a SwiftUI scheme does not reach the status bar. While its card is
+/// under the status bar, a window above the app's that takes no touches asks for a light one; the change
+/// crossfades from the app's own style, and the window hides again once back on it.
 @MainActor
 enum NowPlayingStatusBar {
     private static var window: UIWindow?
+    private static var covers: Bool = false
 
     static func update(covers: Bool) {
+        guard covers != self.covers else { return }
+        self.covers = covers
         if covers && window == nil {
             let scenes: [UIWindowScene] = UIApplication.shared.connectedScenes.compactMap { (scene: UIScene) -> UIWindowScene? in scene as? UIWindowScene }
             guard let scene: UIWindowScene = scenes.first(where: { (scene: UIWindowScene) -> Bool in scene.activationState == .foregroundActive }) ?? scenes.first else { return }
@@ -777,9 +783,22 @@ enum NowPlayingStatusBar {
             overlay.rootViewController = NowPlayingStatusController()
             window = overlay
         }
-        // Hidden rather than restyled when closed, so that it never decides the style of the app's own pages.
-        window?.isHidden = !covers
-        window?.rootViewController?.setNeedsStatusBarAppearanceUpdate()
+        guard let window: UIWindow = window, let controller: NowPlayingStatusController = window.rootViewController as? NowPlayingStatusController else { return }
+        if covers {
+            // Shown on the app's style first, so that appearing changes nothing and only the crossfade is seen.
+            controller.light = false
+            window.isHidden = false
+            controller.setNeedsStatusBarAppearanceUpdate()
+        }
+        UIView.animate(withDuration: 0.2, animations: {
+            controller.light = covers
+            controller.setNeedsStatusBarAppearanceUpdate()
+        }, completion: { (_: Bool) in
+            // Hidden rather than kept on the app's style, so that it never decides the style of the app's own pages.
+            if !NowPlayingStatusBar.covers {
+                window.isHidden = true
+            }
+        })
     }
 
     /// For sheets inside Now Playing; nothing overrides the app's scheme any more.
@@ -795,8 +814,15 @@ private final class NowPlayingStatusWindow: UIWindow {
 }
 
 private final class NowPlayingStatusController: UIViewController {
+    var light: Bool = false
+
     override var preferredStatusBarStyle: UIStatusBarStyle {
-        UIStatusBarStyle.lightContent
+        if light {
+            return UIStatusBarStyle.lightContent
+        }
+        // The app's own: its window carries the chosen theme.
+        guard let app: UIWindow = view.window?.windowScene?.keyWindow else { return UIStatusBarStyle.default }
+        return app.traitCollection.userInterfaceStyle == UIUserInterfaceStyle.dark ? UIStatusBarStyle.lightContent : UIStatusBarStyle.darkContent
     }
 
     override func loadView() {

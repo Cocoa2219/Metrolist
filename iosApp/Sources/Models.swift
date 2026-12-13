@@ -372,13 +372,7 @@ final class AppModel {
         }
     }
     /// Now Playing is open and at rest: its open animation has finished and no close has started.
-    var nowPlayingOpened: Bool = false {
-        didSet {
-            if nowPlayingOpened != oldValue {
-                NowPlayingStatusBar.update(covers: nowPlayingOpened)
-            }
-        }
-    }
+    var nowPlayingOpened: Bool = false
     /// The cover is drawn by `NowPlayingSurface` between the mini player and Now Playing; both real ones are hidden.
     var nowPlayingFlight: Bool = false
     /// Bumped by each open and close, so that a stale animation's completion is ignored.
