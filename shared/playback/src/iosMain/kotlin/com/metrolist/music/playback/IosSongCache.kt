@@ -26,13 +26,16 @@ import platform.Foundation.NSUserDomainMask
 import platform.Foundation.timeIntervalSince1970
 
 private const val TAG = "IosSongCache"
-private const val EXTENSION = ".m4a"
+private const val AAC = ".m4a"
+
+// Opus rewrapped by IosOpusStream comes first, so it wins over an older AAC copy.
+private val EXTENSIONS = listOf(".caf", AAC)
 
 // The id becomes a file name.
 private val SAFE_ID = Regex("[A-Za-z0-9_-]+")
 
 /**
- * Streamed songs kept as AAC files in Caches/songs, which [IosPlayer] plays in place of the stream
+ * Streamed songs kept as AAC or Opus (CAF) files in Caches/songs, which [IosPlayer] plays in place of the stream
  * the next time. iOS may empty Caches when the device runs out of space.
  *
  * ponytail: AVPlayer does not hand out the bytes it streams, so a song is fetched a second time to
@@ -56,32 +59,34 @@ internal object IosSongCache {
         }
     }
 
-    private fun path(id: String): String? = if (SAFE_ID.matches(id)) "$directory/$id$EXTENSION" else null
+    private fun path(id: String, extension: String): String? = if (SAFE_ID.matches(id)) "$directory/$id$extension" else null
+
+    private fun existing(id: String): String? = EXTENSIONS.firstNotNullOfOrNull { ext -> path(id, ext)?.takeIf { files.fileExistsAtPath(it) } }
 
     /** Whether [id] is cached, without counting as a use. */
-    fun has(id: String): Boolean = path(id)?.let { files.fileExistsAtPath(it) } == true
+    fun has(id: String): Boolean = existing(id) != null
+
+    /** Where [IosOpusStream] writes the Opus of [id]; call [added] once it is there. */
+    fun cafPath(id: String): String? = path(id, ".caf")
 
     /** The stored audio of [id], or null when it is not cached. Asking counts as a use: the file moves to the end of the eviction order. */
     fun file(id: String): NSURL? {
-        val path = path(id)?.takeIf { files.fileExistsAtPath(it) } ?: return null
+        val path = existing(id) ?: return null
         files.setAttributes(mapOf<Any?, Any?>(NSFileModificationDate to NSDate()), ofItemAtPath = path, error = null)
         return NSURL.fileURLWithPath(path)
     }
 
     /** Stores the stream of [playback] in the background, then deletes the least recently used songs beyond [maxBytes] (null: no limit). */
     fun store(id: String, playback: InnerTubeXPlayer.PlaybackData, maxBytes: Long?) {
-        val path = path(id) ?: return
+        val path = path(id, AAC) ?: return
         scope.launch {
-            if (id in jobs || files.fileExistsAtPath(path)) return@launch
+            if (id in jobs || existing(id) != null) return@launch
             jobs[id] =
                 launch {
                     try {
                         transfer.withLock {
                             downloadStream(playback, path)
-                            if (maxBytes != null) {
-                                songCacheEvictions(stored(), maxBytes).forEach { files.removeItemAtPath("$directory/$it", error = null) }
-                            }
-                            revision.value++
+                            evict(maxBytes, keep = null)
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -94,9 +99,22 @@ internal object IosSongCache {
         }
     }
 
-    /** Deletes the file of [id], for one that does not play. */
+    /** Deletes the songs beyond [maxBytes] after a file of [id] was written at [cafPath]. */
+    fun added(id: String, maxBytes: Long?) {
+        scope.launch { transfer.withLock { evict(maxBytes, keep = "$id.caf") } }
+    }
+
+    // [keep] is about to be opened by the player, so it stays even when it alone is over the limit.
+    private fun evict(maxBytes: Long?, keep: String?) {
+        if (maxBytes != null) {
+            songCacheEvictions(stored(), maxBytes).filter { it != keep }.forEach { files.removeItemAtPath("$directory/$it", error = null) }
+        }
+        revision.value++
+    }
+
+    /** Deletes the files of [id], for one that does not play. */
     fun discard(id: String) {
-        path(id)?.let { files.removeItemAtPath(it, error = null) }
+        EXTENSIONS.forEach { ext -> path(id, ext)?.let { files.removeItemAtPath(it, error = null) } }
         revision.value++
     }
 
@@ -111,13 +129,13 @@ internal object IosSongCache {
     }
 
     /** The cached song ids, most recently used first. */
-    fun ids(): List<String> = stored().sortedByDescending { it.lastUsed }.map { it.name.removeSuffix(EXTENSION) }
+    fun ids(): List<String> = stored().sortedByDescending { it.lastUsed }.map { file -> EXTENSIONS.fold(file.name) { name, ext -> name.removeSuffix(ext) } }.distinct()
 
     private fun stored(): List<CachedSongFile> =
         files.contentsOfDirectoryAtPath(directory, error = null)
             .orEmpty()
             .filterIsInstance<String>()
-            .filter { it.endsWith(EXTENSION) }
+            .filter { name -> EXTENSIONS.any { name.endsWith(it) } }
             .map { name ->
                 val attributes = files.attributesOfItemAtPath("$directory/$name", error = null)
                 CachedSongFile(

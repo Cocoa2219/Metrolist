@@ -3,6 +3,7 @@ package com.metrolist.music.playback
 import com.metrolist.extraction.CachedStreamUrl
 import com.metrolist.extraction.InnerTubeXPlayer
 import com.metrolist.extraction.StreamUrlCache
+import com.metrolist.innertubex.extraction.AudioQuality as InnerTubeXAudioQuality
 import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.music.constants.AudioQuality
 import com.metrolist.music.db.entities.FormatEntity
@@ -19,11 +20,12 @@ class SongStreamResolver(
         audioQuality: AudioQuality,
         isMetered: Boolean,
         allowBoundedRange: Boolean = true,
+        innerTubeQuality: InnerTubeXAudioQuality = streamAudioQuality(audioQuality, isMetered),
     ): Result<InnerTubeXPlayer.PlaybackData> {
         val song = songEntity(mediaId)
         return InnerTubeXPlayer.playerResponseForPlayback(
             mediaId,
-            audioQuality = streamAudioQuality(audioQuality, isMetered),
+            audioQuality = innerTubeQuality,
             contentHints = ContentHints(
                 isExplicit = song?.explicit,
                 isUploaded = song?.isUploaded,

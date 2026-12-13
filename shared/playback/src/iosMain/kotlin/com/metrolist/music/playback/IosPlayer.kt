@@ -4,6 +4,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import co.touchlab.kermit.Logger
 import com.metrolist.extraction.InnerTubeXPlayer
+import com.metrolist.innertubex.extraction.AudioQuality as InnerTubeXAudioQuality
 import com.metrolist.innertubex.extraction.PoTokenResult
 import com.metrolist.innertubex.extraction.TokenProvider
 import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
@@ -40,6 +41,7 @@ import com.metrolist.music.constants.ScrobbleDelayPercentKey
 import com.metrolist.music.constants.ScrobbleDelaySecondsKey
 import com.metrolist.music.constants.ScrobbleMinSongDurationKey
 import com.metrolist.music.constants.ShuffleModeKey
+import com.metrolist.music.constants.toInnerTubeX
 import com.metrolist.music.constants.SleepTimerCustomDaysKey
 import com.metrolist.music.constants.SleepTimerDayTimesKey
 import com.metrolist.music.constants.SleepTimerDefaultKey
@@ -128,7 +130,6 @@ import platform.AVFoundation.addPeriodicTimeObserverForInterval
 import platform.AVFoundation.currentItem
 import platform.AVFoundation.currentTime
 import platform.AVFoundation.duration
-import platform.AVFoundation.forwardPlaybackEndTime
 import platform.AVFoundation.muted
 import platform.AVFoundation.pause
 import platform.AVFoundation.play
@@ -366,10 +367,18 @@ object IosPlayer {
             observed.addPeriodicTimeObserverForInterval(seconds(0.5), dispatch_get_main_queue()) { time ->
                 if (observed !== player) return@addPeriodicTimeObserverForInterval
                 // With nothing loaded the position is the one playback will start from.
-                val duration = player.currentItem?.let { durationOf(it, state.value.current) } ?: return@addPeriodicTimeObserverForInterval
+                val item = player.currentItem ?: return@addPeriodicTimeObserverForInterval
+                val duration = durationOf(item, state.value.current)
                 // A stall can report the length as unknown again: keep the one already shown.
                 mutate { it.copy(positionSeconds = secondsOf(time), durationSeconds = duration.takeIf { d -> d > 0 } ?: it.durationSeconds) }
                 publishNowPlaying()
+                // A file read as twice its length has only silence after the track's own end, and no end notification there.
+                // currentTime, not the tick's time: after a repeat-one seek to 0 it already says where playback goes.
+                val cut = duration > 0 && duration < secondsOf(item.duration)
+                if (cut && state.value.isPlaying && !state.value.isLoading && secondsOf(player.currentTime()) >= duration) {
+                    advance(userInitiated = false)
+                    return@addPeriodicTimeObserverForInterval
+                }
                 // An item that opens and then dies within seconds is no success that ends a run of failures.
                 if (failedInARow != 0 && state.value.isPlaying && secondsOf(time) - openedAtSeconds >= 3) failedInARow = 0
                 // So that an app killed mid-track comes back near where it was.
@@ -442,6 +451,7 @@ object IosPlayer {
                     retriedFailureOf = track.id
                     streamResolver.cache.invalidate(track.id)
                     IosSongCache.discard(track.id)
+                    IosOpusStream.reject(track.id)
                     load(failed.index, startSeconds = position, keepListen = true)
                     return@addObserverForName
                 }
@@ -980,6 +990,7 @@ object IosPlayer {
                             Logger.w("Stream of ${track.id} did not open, resolving it again", e, TAG)
                             streamResolver.cache.invalidate(track.id)
                             IosSongCache.discard(track.id)
+                            IosOpusStream.reject(track.id)
                             // Without an item a seek made meanwhile moves the start again.
                             player.replaceCurrentItemWithPlayerItem(null)
                             open(announcedStreamAsset(track))
@@ -1430,14 +1441,36 @@ object IosPlayer {
                 val generation = streamResolver.cache.generation(track.id)
                 val metered = connectivity?.isMetered == true
                 val quality = settings.value[AudioQualityKey].toEnum(AudioQuality.AUTO)
-                val playback = streamResolver.resolve(track.id, quality, isMetered = metered).getOrThrow()
+                val megabytes = setting(MaxSongCacheSizeKey, 1024)
+                val maxBytes = megabytes.takeIf { it >= 0 }?.let { it * 1024L * 1024L }
+                // Opus (itag 251) unless the setting means the lowest bitrate; AUTO may still answer with AAC, which is used as is.
+                var aac: InnerTubeXPlayer.PlaybackData? = null
+                if (IosOpusStream.allowed(track.id) && quality.toInnerTubeX(metered) != InnerTubeXAudioQuality.LOW) {
+                    val auto = streamResolver.resolve(track.id, quality, isMetered = metered, innerTubeQuality = InnerTubeXAudioQuality.AUTO).getOrNull()
+                    if (auto != null && auto.isWebmOpus()) {
+                        record(track, auto)
+                        resolvedIsVideo(auto.videoDetails?.musicVideoType)?.let { knowVideo(track, it) }
+                        val path = (if (caches) IosSongCache.cafPath(track.id) else null) ?: IosOpusStream.temporaryPath(track.id)
+                        try {
+                            IosOpusStream.fetch(auto, path)
+                            if (caches) IosSongCache.added(track.id, maxBytes)
+                            return AVURLAsset.URLAssetWithURL(NSURL.fileURLWithPath(path), options = null) to auto.streamClient
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            Logger.w("Opus rewrap of ${track.id} failed, playing AAC", e, TAG)
+                            IosOpusStream.reject(track.id)
+                        }
+                    } else {
+                        // Never a WebM stream: cache[id] URLs go straight to AVPlayer and store() writes .m4a.
+                        aac = auto?.takeIf { !it.format.mimeType.startsWith("audio/webm") }
+                    }
+                }
+                val playback = aac ?: streamResolver.resolve(track.id, quality, isMetered = metered).getOrThrow()
                 record(track, playback)
                 resolvedIsVideo(playback.videoDetails?.musicVideoType)?.let { knowVideo(track, it) }
                 // Storing a song fetches it a second time, which is kept off mobile data.
-                if (caches && !metered) {
-                    val megabytes = setting(MaxSongCacheSizeKey, 1024)
-                    IosSongCache.store(track.id, playback, megabytes.takeIf { it >= 0 }?.let { it * 1024L * 1024L })
-                }
+                if (caches && !metered) IosSongCache.store(track.id, playback, maxBytes)
                 streamResolver.remember(track.id, playback, generation)
             }
         val url = requireNotNull(NSURL.URLWithString(stream.url)) { "Invalid stream URL" }
@@ -1517,14 +1550,13 @@ object IosPlayer {
 
     /**
      * The length of [item]. AVPlayer reads YouTube's AAC files as twice their length and plays silence
-     * for the second half, so an item far longer than its track is cut at the track's own length.
+     * for the second half, so an item far longer than its track counts as the track's own length; the
+     * time observer ends it there (items given a forwardPlaybackEndTime instead stayed silent).
      */
     private fun durationOf(item: AVPlayerItem, track: PlayerTrack?): Double {
         val reported = secondsOf(item.duration)
         val known = track?.durationSeconds ?: 0.0
-        if (known <= 0 || reported < known * 1.5) return reported
-        item.forwardPlaybackEndTime = seconds(known)
-        return known
+        return if (known <= 0 || reported < known * 1.5) reported else known
     }
 
     /** Unknown durations (still loading, live) come back as NaN. */
