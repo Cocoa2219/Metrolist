@@ -37,9 +37,12 @@ import com.metrolist.music.db.entities.SetVideoIdEntity
 import com.metrolist.music.db.entities.SongEntity
 import com.metrolist.music.extensions.collectLatest
 import com.metrolist.music.models.toMediaMetadata
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -228,6 +231,20 @@ private class SynchronizedSet {
     fun remove(key: String) = synchronized(lock) { keys.remove(key) }
 
     operator fun contains(key: String) = synchronized(lock) { key in keys }
+}
+
+/**
+ * How a full sync ended. [completed] is false when it was skipped (no account) or stopped by an error;
+ * [failedSteps] are the steps that gave up after their retries while the rest went on.
+ */
+data class FullSyncResult(val completed: Boolean, val failedSteps: List<SyncOperation> = emptyList()) {
+    val succeeded: Boolean get() = completed && failedSteps.isEmpty()
+}
+
+/** Collects, for the full sync whose coroutine carries it, the steps whose requests failed. */
+private class FullSyncFailures : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<FullSyncFailures>
+    val steps = mutableListOf<SyncOperation>()
 }
 
 class SyncUtils(
@@ -459,6 +476,9 @@ class SyncUtils(
             } catch (e: Exception) {
                 Logger.w("Attempt ${attempt + 1}/$maxRetries failed", e)
                 if (attempt == maxRetries - 1) {
+                    val failures = currentCoroutineContext()[FullSyncFailures]
+                    val step = fullSyncStepState.value
+                    if (failures != null && step != null && step !in failures.steps) failures.steps += step
                     return Result.failure(e)
                 }
                 delay(currentDelay)
@@ -474,12 +494,12 @@ class SyncUtils(
         enqueue(SyncOperation.FullSync)
     }
 
-    suspend fun performFullSyncSuspend() {
+    suspend fun performFullSyncSuspend(): FullSyncResult {
         if (!isLoggedIn()) {
             Logger.w("Skipping full sync - user not logged in")
-            return
+            return FullSyncResult(completed = false)
         }
-        syncExecutionMutex.withLock { executeFullSync() }
+        return syncExecutionMutex.withLock { executeFullSync() }
     }
 
     fun tryAutoSync() {
@@ -684,10 +704,15 @@ class SyncUtils(
 
     // Private execution methods
 
-    private suspend fun executeFullSync() = withContext(ioDispatcher) {
+    private suspend fun executeFullSync(): FullSyncResult {
+        val failures = FullSyncFailures()
+        return withContext(ioDispatcher + failures) { runFullSync(failures) }
+    }
+
+    private suspend fun runFullSync(failures: FullSyncFailures): FullSyncResult {
         if (!isLoggedIn()) {
             Logger.w("Skipping full sync - user not logged in")
-            return@withContext
+            return FullSyncResult(completed = false)
         }
 
 
@@ -736,12 +761,14 @@ class SyncUtils(
             context.safeDataStoreEdit { settings ->
                 settings[LastFullSyncKey] = now
             }
+            return FullSyncResult(completed = true, failedSteps = failures.steps.toList())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Logger.e("Error during full sync", e)
             // Only in memory: a failed sync is not retried on every screen, but is at the next launch.
             cachedLastSyncEpoch = nowLocalDateTime().toEpochSecondsUtc()
+            return FullSyncResult(completed = false, failedSteps = failures.steps.toList())
         } finally {
             fullSyncStepState.value = null
         }

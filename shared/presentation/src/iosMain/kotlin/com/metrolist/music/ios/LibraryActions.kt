@@ -6,7 +6,6 @@ import com.metrolist.innertube.utils.parseCookieString
 import com.metrolist.music.constants.AddToPlaylistPosition
 import com.metrolist.music.constants.AddToPlaylistPositionKey
 import com.metrolist.music.constants.InnerTubeCookieKey
-import com.metrolist.music.constants.LastFullSyncKey
 import com.metrolist.music.constants.YtmSyncKey
 import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.ioDispatcher
@@ -441,19 +440,13 @@ enum class ManualSyncResult { SKIPPED, DONE, FAILED }
 
 /**
  * [syncNow] for a sync the user started. [ManualSyncResult.SKIPPED] without an account or with sync off;
- * [ManualSyncResult.FAILED] offline, or when the sync broke off before it stamped its end.
- * ponytail: a single step that fails is only logged by SyncUtils and still counts as done; report it
- * from executeFullSync if the notice must name it.
+ * [ManualSyncResult.FAILED] offline, when the sync broke off, or when any of its steps gave up after its retries.
  */
 @Throws(Throwable::class)
 suspend fun syncNowReporting(): ManualSyncResult {
     if (sampleMode || !syncsWithAccount()) return ManualSyncResult.SKIPPED
     if (!SharedDependencies.networkConnectivity.isCurrentlyConnected()) return ManualSyncResult.FAILED
-    val settings = PlatformContext.INSTANCE.dataStore.data
-    val before = settings.first()[LastFullSyncKey] ?: 0L
-    syncUtils.performFullSyncSuspend()
-    val after = settings.first()[LastFullSyncKey] ?: 0L
-    return if (after > before) ManualSyncResult.DONE else ManualSyncResult.FAILED
+    return if (syncUtils.performFullSyncSuspend().succeeded) ManualSyncResult.DONE else ManualSyncResult.FAILED
 }
 
 /** A running full sync's step: the string key naming it and its [number], from 1 to [count]. */
