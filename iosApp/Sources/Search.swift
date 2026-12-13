@@ -154,6 +154,9 @@ struct SearchView: View {
             }
             .plainListRow()
         }
+        // Experiment, before plainList() as the innermost list style wins: beside the iPad sidebar a plain List's
+        // leading swipe overshoots by the sidebar's width (FB19785883 reports inset grouped lists don't).
+        .modifier(InsetGroupedTrial(enabled: isRegular))
         .plainList()
         // As in a ScrollView: a button of the default style must not turn its whole row into the button.
         .buttonStyle(.borderless)
@@ -1353,5 +1356,21 @@ struct AddSongsSheet: View {
             .accessibilityLabel(Text(isAdded ? "in_this_playlist" : "add"))
         }
         .frame(minHeight: Theme.Size.searchRowHeight)
+    }
+}
+
+/// The inset grouped List style with its margins and section spacing taken away, so it looks like a plain List.
+private struct InsetGroupedTrial: ViewModifier {
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .listStyle(.insetGrouped)
+                .contentMargins(.horizontal, 0, for: .scrollContent)
+                .listSectionSpacing(0)
+        } else {
+            content
+        }
     }
 }
