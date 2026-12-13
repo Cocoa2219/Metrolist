@@ -222,7 +222,19 @@ struct MainTabs: View {
 
     @ViewBuilder
     private var layout: some View {
-        if usesPadLayout {
+        if #available(iOS 26.1, *) {
+            // One TabView whatever the size class: an if/else around it rebuilt every tab, and reloaded
+            // every list, each time a Stage Manager window crossed the compact/regular boundary.
+            tabs
+                .tabViewBottomAccessory(isEnabled: !usesPadLayout) {
+                    MiniPlayer()
+                }
+                .overlay {
+                    if usesPadLayout {
+                        PadMiniPlayerOverlay()
+                    }
+                }
+        } else if usesPadLayout {
             tabs.overlay {
                 PadMiniPlayerOverlay()
             }
