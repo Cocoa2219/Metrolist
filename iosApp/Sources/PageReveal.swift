@@ -187,7 +187,7 @@ final class PageReveal {
         target = card
         runs += 1
         let run: Int = runs
-        withAnimation(MorphCoordinator.animation) {
+        withAnimation(MorphCoordinator.pageAnimation) {
             phase?.card = card
             phase?.radius = radius
         } completion: {
@@ -261,7 +261,7 @@ struct PageRevealLayer: View {
             }
         )
         .contentShape(Rectangle())
-        // Swallows taps and swipes for the half second.
+        // Swallows taps and swipes while the card moves.
         .allowsHitTesting(phase != nil)
         .ignoresSafeArea()
         .accessibilityHidden(true)

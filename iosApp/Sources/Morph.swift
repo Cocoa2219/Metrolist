@@ -141,6 +141,8 @@ final class MorphPage {
 final class MorphCoordinator {
     /// A curve, not a spring: it is exactly at its end when the completion runs, so the swap cannot jump.
     static let animation: Animation = Animation.timingCurve(0.3, 0.0, 0.1, 1.0, duration: 0.5)
+    /// Album, playlist and artist pages: their reveal and cover flights.
+    static let pageAnimation: Animation = Animation.timingCurve(0.3, 0.0, 0.1, 1.0, duration: 0.35)
 
     /// Read by `MorphLayer` only.
     private(set) var flight: MorphFlight?
@@ -163,6 +165,8 @@ final class MorphCoordinator {
     @ObservationIgnored private var timer: Task<Void, Never>?
     /// Runs once, when a forward flight's landing element first has a frame: the page reveal starts on the same frame.
     @ObservationIgnored var onLanding: (() -> Void)?
+    /// Runs once, right after a flight lands, in the same update that removes the copy.
+    @ObservationIgnored var onLanded: (() -> Void)?
 
     // MARK: Anchors
 
@@ -264,9 +268,10 @@ final class MorphCoordinator {
     }
 
     func landed(_ serial: Int) {
-        if flight?.serial == serial {
-            finishNow()
-        }
+        guard flight?.serial == serial else { return }
+        let after: (() -> Void)? = onLanded
+        finishNow()
+        after?()
     }
 
     /// Ends whatever is flying within one frame: the copy goes and the real elements show.
@@ -274,6 +279,7 @@ final class MorphCoordinator {
         timer?.cancel()
         timer = nil
         onLanding = nil
+        onLanded = nil
         let flew: Bool = flight != nil
         let leaving: MorphAnchor? = flew && reverse ? start : nil
         var transaction: Transaction = Transaction()
@@ -652,7 +658,8 @@ private struct MorphCopy: View {
         guard let target else { return }
         runs += 1
         let run: Int = runs
-        withAnimation(MorphCoordinator.animation) {
+        let curve: Animation = flight.id == MorphID.nowPlaying ? MorphCoordinator.animation : MorphCoordinator.pageAnimation
+        withAnimation(curve) {
             shown = target
         } completion: {
             if run == runs {

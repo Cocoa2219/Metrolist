@@ -621,6 +621,8 @@ final class AppModel {
         guard path.last != route else { return }
         path.append(route)
         reveal.finishNow()
+        // A close's flight may still be landing: it must not end this reveal.
+        morph.onLanded = nil
         guard !covered, let tile: MorphAnchor = anchor, let id: MorphID = MorphID(route), tile.id == id,
               let stack: CGRect = reveal.stackFrame(tab), tile.frame.width > 1, stack.intersects(tile.frame),
               let snapshot: UIView = reveal.snapshot(tab, afterUpdates: false) else {
@@ -674,20 +676,30 @@ final class AppModel {
         }
         // Only a cover that will fly is hidden from the snapshot: `beginPageClose` needs both ends usable.
         let flies: Bool = !reduce && tile.map({ (t: MorphAnchor) -> Bool in morph.usable(t) }) == true
-        // Strong: the page and its header leave with the pop, the flight starts after it.
+        // Strong: the page and its header leave with the pop, the flight starts before it.
         let header: MorphAnchor? = !flies ? nil : page.header.flatMap { (h: MorphAnchor) -> MorphAnchor? in
             h.picture != nil && h.id != nil && morph.usable(h) && stack.intersects(h.frame) ? h : nil
         }
         reveal.closing = true
-        // Hidden in the snapshot, or a second cover would shrink away inside the card.
-        header?.isHidden = true
+        // The copy goes up in the same update that hides the cover (`hiddenID`), so it is hidden in the
+        // snapshot without a frame with no cover at all. When it lands the card, a frame or two behind it,
+        // goes with it: left alone it would cover the shown tile with a scrap of the page.
+        if let header, let tile, morph.beginPageClose(from: header, to: tile) {
+            morph.onLanded = { [weak self] in
+                self?.reveal.finishNow()
+            }
+        }
         Task { @MainActor [weak self] in
             // One frame, for the hidden cover to reach the screen.
             try? await Task.sleep(for: .milliseconds(17))
             guard let self else { return }
             let stillClosing: Bool = self.reveal.closing && self.paths[tab]?.last == page.route
             guard stillClosing, let snapshot: UIView = self.reveal.snapshot(tab, afterUpdates: true) else {
-                header?.isHidden = false
+                if let header, self.morph.flight?.id == header.id {
+                    self.morph.finishNow()
+                    // Not lingering: the page is still up.
+                    header.isHidden = false
+                }
                 self.reveal.closing = false
                 if self.paths[tab]?.last == page.route {
                     self.paths[tab] = path
@@ -709,9 +721,6 @@ final class AppModel {
             guard let tile else {
                 self.reveal.finishNow()
                 return
-            }
-            if let header {
-                self.morph.beginPageClose(from: header, to: tile)
             }
             self.reveal.onShown = { [weak self] in
                 self?.reveal.shrink(into: tile)
