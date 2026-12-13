@@ -920,6 +920,8 @@ struct ItemSwipeActions: ViewModifier {
 
     @Environment(PlayerModel.self) private var player: PlayerModel
 
+    // Each swipe button sets its style back: the album, playlist and Search lists give their rows borderless
+    // buttons, and in those lists the swipe actions never came up.
     func body(content: Content) -> some View {
         content
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
@@ -931,6 +933,7 @@ struct ItemSwipeActions: ViewModifier {
                             .labelStyle(.iconOnly)
                     }
                     .tint(Theme.accent)
+                    .buttonStyle(.automatic)
                     Button {
                         ItemActions.addToQueue(item)
                     } label: {
@@ -938,6 +941,7 @@ struct ItemSwipeActions: ViewModifier {
                             .labelStyle(.iconOnly)
                     }
                     .tint(Color.orange)
+                    .buttonStyle(.automatic)
                 }
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
@@ -949,6 +953,7 @@ struct ItemSwipeActions: ViewModifier {
                         Label("remove_from_playlist", systemImage: "trash")
                     }
                     .tint(Color.red)
+                    .buttonStyle(.automatic)
                 } else if item.kind != ItemKind.song && item.kind != ItemKind.other && LibraryActionsKt.canLike(item: item) {
                     libraryButton
                 }
@@ -973,6 +978,7 @@ struct ItemSwipeActions: ViewModifier {
             Label(title, systemImage: symbol)
         }
         .tint(added ? Color.red : Theme.accent)
+        .buttonStyle(.automatic)
     }
 }
 

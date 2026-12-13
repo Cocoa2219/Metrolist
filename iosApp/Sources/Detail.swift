@@ -638,10 +638,15 @@ struct DetailPage: View {
             } else {
                 List {
                     Group {
+                        // As in a ScrollView: a button of the default style must not turn its whole row into the
+                        // button. Not on the List, where it would reach the rows' swipe buttons too.
                         DetailHeader(detail: detail, tracks: tracks, tint: tint, wide: isWide, showsAbout: $showsAbout)
+                            .buttonStyle(.borderless)
                         trackList(tint, shown: shown, tracks: tracks)
                         footer
+                            .buttonStyle(.borderless)
                         shelves(tint)
+                            .buttonStyle(.borderless)
                     }
                     .foregroundStyle(Color.primary, tint.secondary, tint.secondary.opacity(0.6))
                     .plainListRow()
@@ -649,8 +654,6 @@ struct DetailPage: View {
             }
         }
         .plainList()
-        // As in a ScrollView: a button of the default style must not turn its whole row into the button.
-        .buttonStyle(.borderless)
         .contentMargins(.bottom, detail.shelves.isEmpty && !editMode.isEditing ? 40 : 0, for: .scrollContent)
         .environment(\.editMode, $editMode)
         // A new List for edit mode, as before: no diff of a long playlist's rows under the animation.
@@ -1389,6 +1392,7 @@ struct DetailTrackRow: View {
                 .padding(.leading, separatorLeading)
                 .padding(.trailing, blockMargin)
         }
+        .buttonStyle(.borderless)
         .offlineDimmed(item)
         // Only in a List (playlist and album pages), not in the artist page's carousel.
         .songSwipeActions(item, onRemove: onRemove)
