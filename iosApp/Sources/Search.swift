@@ -154,9 +154,6 @@ struct SearchView: View {
             }
             .plainListRow()
         }
-        // Experiment, before plainList() as the innermost list style wins: beside the iPad sidebar a plain List's
-        // leading swipe overshoots by the sidebar's width (FB19785883 reports inset grouped lists don't).
-        .modifier(InsetGroupedTrial(enabled: isRegular))
         .plainList()
         // As in a ScrollView: a button of the default style must not turn its whole row into the button.
         .buttonStyle(.borderless)
@@ -1248,7 +1245,8 @@ struct CategoryView: View {
 
 // MARK: - Add songs
 
-/// Songs from YouTube Music (the library when offline), each added to the playlist with its plus button.
+/// Songs, albums and playlists from YouTube Music (the library when offline), with completions while typing;
+/// a song is added with its plus button, an album or playlist opens on its songs.
 struct AddSongsSheet: View {
     let playlistId: String
     /// The songs the playlist has; they show a checkmark from the start.
@@ -1265,26 +1263,34 @@ struct AddSongsSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                ForEach(songs, id: \.id) { (item: Item) in
-                    row(item)
-                }
-                if results?.hasMore == true && !request.inLibrary && !songs.isEmpty {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                        .task(id: songs.count) {
-                            box.model.loadMore()
-                        }
+                if isTyping {
+                    SearchSuggestionList(
+                        suggestions: results?.suggestions ?? [],
+                        typed: typed,
+                        systemImage: "magnifyingglass",
+                        onPick: { (text: String) in
+                            query = text
+                            committed = text
+                        },
+                        onFill: { (text: String) in query = text }
+                    )
+                } else {
+                    ForEach(items, id: \.id) { (item: Item) in
+                        row(item)
+                    }
                 }
             }
             .listStyle(.plain)
             .overlay {
-                if !committed.isEmpty && results?.isLoading == false && songs.isEmpty {
+                if isLoading {
+                    ProgressView()
+                } else if !isTyping && !committed.isEmpty && items.isEmpty {
                     ContentUnavailableView.search(text: committed)
                 }
             }
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
             .onSubmit(of: .search) {
-                committed = query.trimmingCharacters(in: .whitespaces)
+                committed = typed
             }
             .navigationTitle(Text("add_songs"))
             .navigationBarTitleDisplayMode(.inline)
@@ -1304,27 +1310,83 @@ struct AddSongsSheet: View {
         }
     }
 
+    private var typed: String { query.trimmingCharacters(in: .whitespaces) }
+
+    /// Text in the field that is not what the list answers.
+    private var isTyping: Bool { !typed.isEmpty && typed != committed }
+
     private var request: SearchRequest {
         let offline: Bool = !app.isOnline
-        return SearchRequest(
-            text: committed,
-            isCommitted: !committed.isEmpty,
-            filter: offline ? nil : SearchResultFilter.songs,
-            inLibrary: offline
-        )
+        let text: String = isTyping ? typed : committed
+        return SearchRequest(text: text, isCommitted: !isTyping && !text.isEmpty, filter: nil, inLibrary: offline)
     }
 
-    private var songs: [Item] {
-        guard let results, results.request == request else { return [] }
-        let items: [Item] = request.inLibrary ? results.libraryHits : results.filtered
-        return items.filter { (item: Item) -> Bool in item.kind == ItemKind.song }
+    private var settled: SearchState? {
+        guard let results, results.request == request else { return nil }
+        return results
     }
 
+    private var isLoading: Bool {
+        !isTyping && !committed.isEmpty && (settled == nil || settled?.isLoading == true)
+    }
+
+    private var items: [Item] {
+        guard let settled else { return [] }
+        let all: [Item] = request.inLibrary ? settled.libraryHits : settled.shelves.flatMap { (shelf: Shelf) -> [Item] in shelf.items }
+        var seen: Set<String> = []
+        return all.filter { (item: Item) -> Bool in
+            [ItemKind.song, ItemKind.album, ItemKind.playlist].contains(item.kind) && seen.insert(item.id).inserted
+        }
+    }
+
+    @ViewBuilder
     private func row(_ item: Item) -> some View {
-        let isAdded: Bool = added.contains(item.id) || present.contains(item.id)
-        return HStack(spacing: SearchMetrics.resultTextGap) {
-            ItemArtwork(item: item, size: Theme.Size.mediumRowArtwork, radius: Theme.Radius.rowArtwork)
-            VStack(alignment: .leading, spacing: 2) {
+        if item.kind == ItemKind.song {
+            AddSongRow(item: item, playlistId: playlistId, present: present, added: $added)
+        } else {
+            NavigationLink {
+                AddSongsSource(item: item, playlistId: playlistId, present: present, added: $added)
+            } label: {
+                AddSongLabel(item: item)
+            }
+            .listRowInsets(AddSongRow.insets)
+        }
+    }
+}
+
+/// An album's or playlist's songs, for the Add Songs sheet.
+private struct AddSongsSource: View {
+    let item: Item
+    let playlistId: String
+    let present: Set<String>
+    @Binding var added: Set<String>
+
+    var body: some View {
+        let isAlbum: Bool = item.kind == ItemKind.album
+        DetailLoader(
+            kind: item.kind,
+            id: item.id,
+            make: { isAlbum ? AlbumModel(browseId: item.id) as DetailModel : PlaylistModel(playlistId: item.id) as DetailModel }
+        ) { (detail: Detail, _: DetailState, _: DetailModel) in
+            List {
+                ForEach(Array(detail.tracks.enumerated()), id: \.offset) { _, track in
+                    AddSongRow(item: track, playlistId: playlistId, present: present, added: $added)
+                }
+            }
+            .listStyle(.plain)
+        }
+        .navigationTitle(Text(verbatim: item.title))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct AddSongLabel: View {
+    let item: Item
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ItemArtwork(item: item, size: Theme.Size.rowArtwork, radius: Theme.Radius.rowArtwork)
+            VStack(alignment: .leading, spacing: 1) {
                 Text(verbatim: item.title)
                     .font(Font.subheadline)
                     .lineLimit(1)
@@ -1336,6 +1398,22 @@ struct AddSongsSheet: View {
                 }
             }
             Spacer(minLength: 8)
+        }
+    }
+}
+
+private struct AddSongRow: View {
+    static let insets: EdgeInsets = EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16)
+
+    let item: Item
+    let playlistId: String
+    let present: Set<String>
+    @Binding var added: Set<String>
+
+    var body: some View {
+        let isAdded: Bool = added.contains(item.id) || present.contains(item.id)
+        HStack {
+            AddSongLabel(item: item)
             Button {
                 added.insert(item.id)
                 Task {
@@ -1353,24 +1431,8 @@ struct AddSongsSheet: View {
             }
             .buttonStyle(.borderless)
             .disabled(isAdded)
-            .accessibilityLabel(Text(isAdded ? "in_this_playlist" : "add"))
+            .accessibilityLabel(Text(isAdded ? LocalizedStringKey("in_this_playlist") : LocalizedStringKey("add")))
         }
-        .frame(minHeight: Theme.Size.searchRowHeight)
-    }
-}
-
-/// The inset grouped List style with its margins and section spacing taken away, so it looks like a plain List.
-private struct InsetGroupedTrial: ViewModifier {
-    let enabled: Bool
-
-    func body(content: Content) -> some View {
-        if enabled {
-            content
-                .listStyle(.insetGrouped)
-                .contentMargins(.horizontal, 0, for: .scrollContent)
-                .listSectionSpacing(0)
-        } else {
-            content
-        }
+        .listRowInsets(Self.insets)
     }
 }
