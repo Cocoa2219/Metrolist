@@ -8,7 +8,7 @@ struct AlbumView: View {
     let id: String
 
     var body: some View {
-        DetailLoader(kind: ItemKind.album, make: { AlbumModel(browseId: id) }) { (detail: Detail, state: DetailState, model: DetailModel) in
+        DetailLoader(kind: ItemKind.album, id: id, make: { AlbumModel(browseId: id) }) { (detail: Detail, state: DetailState, model: DetailModel) in
             DetailPage(detail: detail, numbered: true, state: state, loadMore: { model.loadMore() }, toggleLibrary: { model.toggleLibrary() })
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -19,7 +19,7 @@ struct PlaylistView: View {
     let id: String
 
     var body: some View {
-        DetailLoader(kind: ItemKind.playlist, make: { PlaylistModel(playlistId: id) }) { (detail: Detail, state: DetailState, model: DetailModel) in
+        DetailLoader(kind: ItemKind.playlist, id: id, make: { PlaylistModel(playlistId: id) }) { (detail: Detail, state: DetailState, model: DetailModel) in
             DetailPage(detail: detail, numbered: false, state: state, loadMore: { model.loadMore() }, toggleLibrary: { model.toggleLibrary() })
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -30,7 +30,7 @@ struct ArtistView: View {
     let id: String
 
     var body: some View {
-        DetailLoader(kind: ItemKind.artist, make: { ArtistModel(browseId: id) }) { (detail: Detail, state: DetailState, model: DetailModel) in
+        DetailLoader(kind: ItemKind.artist, id: id, make: { ArtistModel(browseId: id) }) { (detail: Detail, state: DetailState, model: DetailModel) in
             ArtistDetailPage(
                 detail: detail,
                 state: state,
@@ -45,24 +45,34 @@ struct ArtistView: View {
 }
 
 /// Makes a page's model, waits for its first load behind `Loader` (progress, retryable error), then
-/// hands the content every later state: library changes, more tracks, a failed refresh.
+/// hands the content every later state: library changes, more tracks, a failed refresh. A page opened
+/// lately shows what it had at once and refreshes behind it.
 struct DetailLoader<Content: View>: View {
     let kind: ItemKind
+    let id: String
     let make: () -> DetailModel
     @ViewBuilder let content: (Detail, DetailState, DetailModel) -> Content
 
+    @Environment(AppModel.self) private var app: AppModel
+
     var body: some View {
+        let key: String = String(describing: kind) + ":" + id
+        // Read before the first frame, so a cached page never shows the skeleton. The box is made on first use: a spare one costs nothing.
+        let cached: DetailState? = app.cachedPage(key) as? DetailState
         Loader(
-            load: { () async throws -> ScreenBox<DetailModel> in
+            load: { () async throws -> (box: ScreenBox<DetailModel>, cached: DetailState?) in
                 // A box whose load failed is dropped here, which closes its model; retrying makes a new one.
                 let box: ScreenBox<DetailModel> = ScreenBox<DetailModel>(make)
                 try await box.model.awaitLoaded()
-                return box
+                return (box, nil)
             },
-            content: { (box: ScreenBox<DetailModel>) in
-                DetailObserver(box: box, content: content)
+            content: { (loaded: (box: ScreenBox<DetailModel>, cached: DetailState?)) in
+                DetailObserver(box: loaded.box, make: make, cached: loaded.cached, cacheKey: key, content: content)
             },
-            loading: AnyView(DetailSkeleton(kind: kind))
+            loading: AnyView(DetailSkeleton(kind: kind)),
+            initial: cached.map { (page: DetailState) -> (box: ScreenBox<DetailModel>, cached: DetailState?) in
+                (box: ScreenBox<DetailModel>(make), cached: page)
+            }
         )
     }
 }
@@ -128,33 +138,99 @@ struct DetailSkeleton: View {
 }
 
 private struct DetailObserver<Content: View>: View {
-    let box: ScreenBox<DetailModel>
+    let make: () -> DetailModel
+    /// What the page showed when it was last open; it stays up until the model has content of its own.
+    let cached: DetailState?
+    let cacheKey: String
     let content: (Detail, DetailState, DetailModel) -> Content
 
+    @Environment(AppModel.self) private var app: AppModel
+    @State private var box: ScreenBox<DetailModel>
+    /// Bumped to observe a new model in place of one whose refresh failed.
+    @State private var attempt: Int = 0
     @State private var state: DetailState?
+    /// A refresh with fewer tracks than the cached page, held while it may still grow: a long playlist loads its pages one by one.
+    @State private var held: DetailState?
+    /// The cached page is up because its refresh failed; the model is tried again when the connection is back.
+    @State private var refreshFailed: Bool = false
     /// A page that had content and has none left, no longer loading, was deleted elsewhere (a library playlist).
     @State private var hadDetail: Bool = false
     /// The kind of that page: only a playlist is said to be unavailable.
     @State private var lastKind: ItemKind?
 
+    init(
+        box: ScreenBox<DetailModel>,
+        make: @escaping () -> DetailModel,
+        cached: DetailState?,
+        cacheKey: String,
+        content: @escaping (Detail, DetailState, DetailModel) -> Content
+    ) {
+        _box = State(initialValue: box)
+        self.make = make
+        self.cached = cached
+        self.cacheKey = cacheKey
+        self.content = content
+    }
+
     var body: some View {
-        let current: DetailState = state ?? box.model.state.value
+        let current: DetailState = state ?? cached ?? box.model.state.value
         Group {
             if let detail: Detail = current.detail {
                 content(detail, current, box.model)
-            } else if hadDetail && !current.isLoading && lastKind == ItemKind.playlist {
+            } else if (hadDetail || cached != nil) && !current.isLoading && (lastKind ?? cached?.detail?.kind) == ItemKind.playlist {
                 ContentUnavailableView("playlist_unavailable", systemImage: "music.note.list")
             }
         }
-        .task {
+        .task(id: attempt) {
+            let generation: String = app.reloadKey
             for await next in box.model.state {
-                state = next
-                if let detail: Detail = next.detail {
-                    hadDetail = true
-                    lastKind = detail.kind
+                if state == nil, let cached {
+                    // The cached page stays while it refreshes (an artist first comes from the library alone), and when the refresh fails.
+                    if next.isLoading || next.error != nil {
+                        refreshFailed = !next.isLoading
+                        continue
+                    }
+                    if let live: Detail = next.detail, let shown: Detail = cached.detail, live.tracks.count < shown.tracks.count {
+                        held = next
+                        continue
+                    }
                 }
+                show(next, generation: generation)
             }
         }
+        .task(id: held?.detail?.tracks.count) {
+            // A shorter refresh that stopped growing is the page as it now is (tracks removed elsewhere).
+            guard held != nil else { return }
+            let generation: String = app.reloadKey
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled && state == nil, let held {
+                show(held, generation: generation)
+            }
+        }
+        .onChange(of: app.isOnline) { (_: Bool, online: Bool) in
+            if online && refreshFailed {
+                refreshFailed = false
+                held = nil
+                box = ScreenBox<DetailModel>(make)
+                attempt += 1
+            }
+        }
+    }
+
+    private func show(_ next: DetailState, generation: String) {
+        if let detail: Detail = next.detail {
+            hadDetail = true
+            lastKind = detail.kind
+            // Only a clean page is kept: a failed refresh would replace good content with its error.
+            if !next.isLoading && next.error == nil {
+                app.cachePage(cacheKey, next, under: generation)
+            }
+        } else {
+            app.forgetPage(cacheKey)
+        }
+        refreshFailed = false
+        held = nil
+        state = next
     }
 }
 
@@ -514,7 +590,7 @@ struct DetailPage: View {
             Button {
                 startEditing()
             } label: {
-                Text("edit")
+                Label("edit", systemImage: "pencil")
             }
             // No reordering while the rows are filtered.
             .disabled(detail.tracks.isEmpty || !needle.isEmpty)

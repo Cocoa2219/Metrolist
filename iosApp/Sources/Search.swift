@@ -1225,21 +1225,50 @@ struct CategoryView: View {
     let id: String
     let title: String
 
+    @Environment(AppModel.self) private var app: AppModel
+    /// A newer load of a page first shown from the cache.
+    @State private var refreshed: [Shelf]?
+
     var body: some View {
-        Loader {
-            try await ExploreKt.category(id: id)
-        } content: { shelves in
-            if shelves.isEmpty {
-                ContentUnavailableView {
-                    Label("no_results_found", systemImage: "music.note.list")
+        let cached: [Shelf]? = app.cachedPage(cacheKey) as? [Shelf]
+        Loader(
+            load: { () async throws -> [Shelf] in
+                try await fetch()
+            },
+            content: { (loaded: [Shelf]) in
+                let shelves: [Shelf] = refreshed ?? loaded
+                if shelves.isEmpty {
+                    ContentUnavailableView {
+                        Label("no_results_found", systemImage: "music.note.list")
+                    }
+                } else {
+                    ScrollView {
+                        ShelfList(shelves: shelves).padding(.vertical)
+                    }
                 }
-            } else {
-                ScrollView {
-                    ShelfList(shelves: shelves).padding(.vertical)
-                }
+            },
+            initial: cached
+        )
+        .task {
+            // A page shown from the cache loads again behind it; a failed or empty load keeps what is shown.
+            if cached != nil, let shelves: [Shelf] = try? await fetch(), !shelves.isEmpty {
+                refreshed = shelves
             }
         }
         .navigationTitle(Text(verbatim: title))
         .navigationBarTitleDisplayMode(.large)
+    }
+
+    private var cacheKey: String {
+        "category:" + id
+    }
+
+    private func fetch() async throws -> [Shelf] {
+        let generation: String = app.reloadKey
+        let shelves: [Shelf] = try await ExploreKt.category(id: id)
+        if !shelves.isEmpty {
+            app.cachePage(cacheKey, shelves, under: generation)
+        }
+        return shelves
     }
 }

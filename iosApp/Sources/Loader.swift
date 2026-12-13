@@ -5,15 +5,28 @@ import UIKit
 /// Runs `load` once, showing progress, then the content or a retryable error.
 struct Loader<Value, Content: View>: View {
     let load: @MainActor () async throws -> Value
-    @ViewBuilder let content: (Value) -> Content
+    let content: (Value) -> Content
     /// Shown instead of plain rows while loading.
-    var loading: AnyView? = nil
+    let loading: AnyView?
 
     @State private var value: Value?
     @State private var failure: String?
     /// The error's own text, kept for copying: it is not something to show.
     @State private var failureDetail: String = ""
     @Environment(AppModel.self) private var app: AppModel
+
+    /// With an `initial` value (a cached page) the content shows from the first frame and `load` does not run.
+    init(
+        load: @escaping @MainActor () async throws -> Value,
+        @ViewBuilder content: @escaping (Value) -> Content,
+        loading: AnyView? = nil,
+        initial: Value? = nil
+    ) {
+        self.load = load
+        self.content = content
+        self.loading = loading
+        _value = State(initialValue: initial)
+    }
 
     var body: some View {
         Group {

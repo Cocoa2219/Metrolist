@@ -204,7 +204,8 @@ private fun artistDetail(
             Shelf("$fromLibrary · ${localizedString("albums")}", libraryAlbums.map(Album::toItem)),
         ).filter { it.items.isNotEmpty() }
     return Detail(
-        title = page?.artist?.title ?: artist?.artist?.name.orEmpty(),
+        // A page cached before the cache kept the header comes back with a blank title.
+        title = page?.artist?.title?.ifEmpty { null } ?: artist?.artist?.name.orEmpty(),
         subtitle =
             listOfNotNull(
                 page?.subscriberCountText.takeIf { settings.isOn(BoolSetting.SHOW_ARTIST_SUBSCRIBER_COUNT) },

@@ -341,8 +341,6 @@ final class AppModel {
     private(set) var sidebarCovers: [String: UIImage] = [:]
     /// The icon tile of a playlist without a cover.
     static let emptyPlaylistTile: UIImage? = sidebarTile("music.note.list")
-    static let likedTile: UIImage? = sidebarTile(builtInTileSymbol(id: likedSongsID, thumbnail: nil) ?? "star.fill")
-    static let downloadedTile: UIImage? = sidebarTile(builtInTileSymbol(id: downloadedSongsID, thumbnail: nil) ?? "arrow.down")
 
     private static func sidebarTile(_ symbol: String) -> UIImage? {
         let side: CGFloat = AppModel.sidebarCoverSide
@@ -407,6 +405,33 @@ final class AppModel {
             browseCategoriesCache = (key, value)
         }
         return value
+    }
+
+    /// The last content of pages opened lately by kind and id, shown at once when one opens again; kept for one reloadKey.
+    @ObservationIgnored private var pageCache: (key: String, pages: [String: Any], order: [String]) = ("", [:], [])
+
+    func cachedPage(_ id: String) -> Any? {
+        pageCache.key == reloadKey ? pageCache.pages[id] : nil
+    }
+
+    /// `key` is the reloadKey the page was loaded under: a page that arrives after an account switch is not kept.
+    func cachePage(_ id: String, _ page: Any, under key: String) {
+        guard key == reloadKey else { return }
+        if pageCache.key != reloadKey {
+            pageCache = (reloadKey, [:], [])
+        }
+        pageCache.order.removeAll { (each: String) -> Bool in each == id }
+        pageCache.order.append(id)
+        pageCache.pages[id] = page
+        if pageCache.order.count > 30 {
+            let oldest: String = pageCache.order.removeFirst()
+            pageCache.pages[oldest] = nil
+        }
+    }
+
+    func forgetPage(_ id: String) {
+        pageCache.pages[id] = nil
+        pageCache.order.removeAll { (each: String) -> Bool in each == id }
     }
 
     /// The Default open tab setting.

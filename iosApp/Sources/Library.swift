@@ -876,7 +876,7 @@ struct LibraryListView: View {
             Button {
                 startEditing()
             } label: {
-                Text("edit")
+                Label("edit", systemImage: "pencil")
             }
             .disabled(libraryEmpty)
             if isPlaylists {

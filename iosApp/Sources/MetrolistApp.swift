@@ -334,19 +334,8 @@ struct MainTabs: View {
 
     /// A sidebar destination; the user can tick it on or off and drag it to the top tab bar.
     private func sidebarTab(_ tab: AppTab, shown: Bool) -> some TabContent<AppTab> {
-        let tile: UIImage? = tab == AppTab.liked ? AppModel.likedTile : tab == AppTab.downloaded ? AppModel.downloadedTile : nil
-        return Tab(value: tab) {
+        Tab(tab.titleKey, systemImage: tab.symbol, value: tab) {
             root(tab)
-        } label: {
-            Label {
-                Text(tab.titleKey)
-            } icon: {
-                if let tile {
-                    Image(uiImage: tile).renderingMode(.original)
-                } else {
-                    Image(systemName: tab.symbol)
-                }
-            }
         }
         .customizationID(tab.customizationID)
         .defaultVisibility(shown ? Visibility.visible : Visibility.hidden, for: .sidebar)

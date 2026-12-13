@@ -14,30 +14,30 @@ struct RemoteImage: View {
     var video: Bool = false
 
     @Environment(\.morphAnchor) private var anchor: MorphAnchor?
+    /// Loads started again after a failure.
+    @State private var attempt: Int = 0
 
     var body: some View {
-        // The image a flight arrived with stands in until this size of it has loaded; with no image at
-        // all (nothing playing) it would show the last track's.
-        let held: Image? = url == nil ? nil : anchor?.placeholder
-        AsyncImage(url: video ? VideoArtwork.shared.url(for: url) : resolved) { image in
-            image.resizable().aspectRatio(contentMode: .fill)
-                .onAppear {
-                    anchor?.loaded(image, url: url)
-                }
-        } placeholder: {
-            if let held {
-                held.resizable().aspectRatio(contentMode: .fill)
-            } else if url == nil {
-                Rectangle().fill(.quaternary)
-                    .overlay {
-                        Image(systemName: "music.note")
-                            .font(.system(size: CGFloat(pixels) / 6))
-                            .foregroundStyle(.secondary)
+        let source: URL? = video ? VideoArtwork.shared.url(for: url) : resolved
+        AsyncImage(url: source) { (phase: AsyncImagePhase) in
+            if let image: Image = phase.image {
+                image.resizable().aspectRatio(contentMode: .fill)
+                    .onAppear {
+                        anchor?.loaded(image, url: url)
+                    }
+            } else if case .failure = phase {
+                placeholder
+                    .task {
+                        // A load cut short (a navigation transition, a quick change of URL) would otherwise stay grey.
+                        if source != nil && attempt < 2 {
+                            attempt += 1
+                        }
                     }
             } else {
-                Rectangle().fill(.quaternary)
+                placeholder
             }
         }
+        .id(attempt)
         .onChange(of: url, initial: true) { (_: String?, new: String?) in
             anchor?.show(url: new)
         }
@@ -45,6 +45,24 @@ struct RemoteImage: View {
             if video, let url {
                 await VideoArtwork.shared.resolve(url, pixels: pixels)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var placeholder: some View {
+        // The image a flight arrived with stands in until this size of it has loaded; with no image at
+        // all (nothing playing) it would show the last track's.
+        if url != nil, let held: Image = anchor?.placeholder {
+            held.resizable().aspectRatio(contentMode: .fill)
+        } else if url == nil {
+            Rectangle().fill(.quaternary)
+                .overlay {
+                    Image(systemName: "music.note")
+                        .font(.system(size: CGFloat(pixels) / 6))
+                        .foregroundStyle(.secondary)
+                }
+        } else {
+            Rectangle().fill(.quaternary)
         }
     }
 
