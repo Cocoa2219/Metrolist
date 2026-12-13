@@ -211,6 +211,8 @@ struct LikedSongsArtwork: View {
     var radius: CGFloat = Theme.Radius.card
     var symbol: String = "star.fill"
 
+    @Environment(\.morphAnchor) private var anchor: MorphAnchor?
+
     var body: some View {
         Color(hex: 0xF2F2F7)
             .aspectRatio(1, contentMode: .fit)
@@ -223,6 +225,38 @@ struct LikedSongsArtwork: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .onAppear {
+                // A tile without a picture does not fly: hand the morph a still of this one.
+                guard let anchor else { return }
+                let key: String = "tile:" + symbol
+                anchor.show(url: key)
+                if let image: Image = LikedSongsArtwork.still(symbol) {
+                    anchor.loaded(image, url: key)
+                }
+            }
+    }
+
+    @MainActor private static var stills: [String: Image] = [:]
+
+    private static func still(_ symbol: String) -> Image? {
+        if let cached: Image = stills[symbol] {
+            return cached
+        }
+        let side: CGFloat = 240
+        let renderer: ImageRenderer = ImageRenderer(
+            content: Color(hex: 0xF2F2F7)
+                .frame(width: side, height: side)
+                .overlay {
+                    Image(systemName: symbol)
+                        .font(.system(size: side * 0.45))
+                        .foregroundStyle(Theme.accent)
+                }
+        )
+        renderer.scale = 3
+        guard let image: UIImage = renderer.uiImage else { return nil }
+        let still: Image = Image(uiImage: image)
+        stills[symbol] = still
+        return still
     }
 }
 
