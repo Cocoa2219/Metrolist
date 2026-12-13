@@ -1540,8 +1540,10 @@ class SyncUtils(
                     executeCleanupDuplicatePlaylists()
 
                     val localPlaylists = database.playlistEntitiesByNameAsc().toMutableList()
+                    // Only saved ones are unsaved: toggling an already unsaved playlist would save it again.
                     localPlaylists.filterNot { it.browseId in remoteIds }
                         .filterNot { it.browseId == null }
+                        .filter { it.bookmarkedAt != null }
                         .forEach { playlist ->
                             try {
                                 database.update(playlist.localToggleLike())
