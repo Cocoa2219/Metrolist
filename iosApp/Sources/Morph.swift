@@ -164,6 +164,8 @@ final class MorphCoordinator {
     @ObservationIgnored private var landingRole: MorphRole = MorphRole.header
     /// Close: the landing element is known and fixed.
     @ObservationIgnored private var reverse: Bool = false
+    /// Close: the copy holds on the cover until `releaseClose`, so the snapshot and pop cannot eat its first frames.
+    @ObservationIgnored private var waiting: Bool = false
     /// The end a reverse flight left; hidden until its overlay is gone.
     @ObservationIgnored private weak var lingering: MorphAnchor?
     @ObservationIgnored private var held: (id: MorphID, image: Image)?
@@ -182,7 +184,7 @@ final class MorphCoordinator {
 
     /// A frame or style changed. Costs one comparison unless a flight is waiting for this element.
     func moved(_ anchor: MorphAnchor) {
-        guard var next: MorphFlight = flight, anchor.id == next.id, anchor.role == landingRole,
+        guard !waiting, var next: MorphFlight = flight, anchor.id == next.id, anchor.role == landingRole,
               anchor !== start, anchor.isActive, !reverse || anchor === landing, usable(anchor) else { return }
         let target: MorphGeometry = anchor.geometry
         if landing === anchor, let to: MorphGeometry = next.to, MorphCoordinator.same(to, target) {
@@ -240,7 +242,25 @@ final class MorphCoordinator {
         guard let id: MorphID = header.id, begin(id, from: header, to: tile, landingRole: MorphRole.link) else { return false }
         // Tiles do not read `hiddenID`.
         setHidden(tile, true)
+        waiting = true
+        var transaction: Transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            flight?.to = nil
+        }
         return true
+    }
+
+    /// Starts a held close flight on the tile's frame now, on the same update as the card's shrink.
+    func releaseClose() {
+        guard waiting else { return }
+        waiting = false
+        guard var next: MorphFlight = flight, let landing, usable(landing) else {
+            finishNow()
+            return
+        }
+        next.to = landing.geometry
+        flight = next
     }
 
     func landed(_ serial: Int) {
@@ -256,6 +276,7 @@ final class MorphCoordinator {
         timer = nil
         onLanding = nil
         onLanded = nil
+        waiting = false
         let flew: Bool = flight != nil
         let leaving: MorphAnchor? = flew && reverse ? start : nil
         var transaction: Transaction = Transaction()
@@ -320,7 +341,7 @@ final class MorphCoordinator {
         timer = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(300))
             guard let self, !Task.isCancelled, self.flight?.serial == number else { return }
-            if self.flight?.to == nil {
+            if self.flight?.to == nil, !self.waiting {
                 // Nothing to land on: the copy sits exactly on the start element, so it can just go.
                 self.finishNow()
                 return

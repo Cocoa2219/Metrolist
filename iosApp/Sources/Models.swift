@@ -689,7 +689,7 @@ final class AppModel {
             h.picture != nil && h.id != nil && morph.usable(h) && stack.intersects(h.frame) ? h : nil
         }
         reveal.closing = true
-        // The copy goes up in the same update that hides the cover (`hiddenID`), so it is hidden in the
+        // The copy goes up, held on the cover, in the same update that hides the cover (`hiddenID`), so it is hidden in the
         // snapshot without a frame with no cover at all. When it lands the card, a frame or two behind it,
         // goes with it: left alone it would cover the shown tile with a scrap of the page.
         if let header, let tile, morph.beginPageClose(from: header, to: tile) {
@@ -732,6 +732,7 @@ final class AppModel {
             }
             self.reveal.onShown = { [weak self] in
                 self?.reveal.shrink(into: tile)
+                self?.morph.releaseClose()
             }
         }
     }
