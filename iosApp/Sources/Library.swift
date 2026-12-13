@@ -453,6 +453,22 @@ struct LibrarySection {
     let items: [Item]
 }
 
+/// What `LibraryListView` derives from its list, and the inputs it was derived from. A class, so that
+/// body can fill it without an update of its own.
+final class LibraryShownCache {
+    struct Key: Equatable {
+        let generation: Int
+        let removed: Set<String>
+        let query: String
+        let sort: LibrarySort
+        let reversed: Bool
+    }
+
+    var key: Key?
+    var shown: [Item] = []
+    var sections: [LibrarySection] = []
+}
+
 /// One library category: playlists, artists, albums, songs, downloads or history.
 /// Also the root of the sidebar-only tabs on iPad.
 struct LibraryListView: View {
@@ -470,6 +486,9 @@ struct LibraryListView: View {
     @AppStorage private var reversed: Bool
 
     @State private var items: [Item] = []
+    /// Bumped with each new `items`, so that the cache need not compare thousands of bridged items.
+    @State private var generation: Int = 0
+    @State private var cache: LibraryShownCache = LibraryShownCache()
     @State private var loaded: Bool = false
     /// Rows taken out in this session (delete, clear); the sample library itself is not changed.
     @State private var removed: Set<String> = []
@@ -734,7 +753,7 @@ struct LibraryListView: View {
                     .listRowSeparator(.hidden)
             }
             if isSectioned {
-                ForEach(sections(shown), id: \.letter) { (section: LibrarySection) in
+                ForEach(derived().sections, id: \.letter) { (section: LibrarySection) in
                     Section {
                         if isGrid {
                             LibraryGrid(items: section.items, regular: sizeClass == .regular, selection: editMode.isEditing ? $selection : nil)
@@ -1111,7 +1130,21 @@ struct LibraryListView: View {
 
     // MARK: Data
 
-    private var visible: [Item] {
+    /// The filtered, sorted list, kept until its inputs change: a size-class change or an edit-mode toggle re-runs body.
+    private var visible: [Item] { derived().shown }
+
+    private func derived() -> LibraryShownCache {
+        let key: LibraryShownCache.Key = LibraryShownCache.Key(generation: generation, removed: removed, query: query, sort: sort, reversed: reversed)
+        if cache.key != key {
+            let shown: [Item] = filteredAndSorted()
+            cache.shown = shown
+            cache.sections = isSectioned ? sections(shown) : []
+            cache.key = key
+        }
+        return cache
+    }
+
+    private func filteredAndSorted() -> [Item] {
         let needle: String = query.trimmingCharacters(in: .whitespaces)
         var result: [Item] = items.filter { (item: Item) -> Bool in !removed.contains(item.id) }
         if !needle.isEmpty {
@@ -1125,38 +1158,43 @@ struct LibraryListView: View {
             + flipped.filter { (item: Item) -> Bool in item.id != likedSongsID }
     }
 
+    /// An item with its sort keys read once: every read of a Kotlin property crosses the bridge.
+    private struct SortEntry {
+        let item: Item
+        let liked: Bool
+        let key: String
+        let title: String
+        let year: Int
+    }
+
     private func sorted(_ list: [Item]) -> [Item] {
-        switch sort {
-        case .recent:
-            return list
-        case .title:
-            return list.sorted { (a: Item, b: Item) -> Bool in
-                LibraryListView.precedes(a, b, keyA: a.title, keyB: b.title)
-            }
-        case .artist:
-            return list.sorted { (a: Item, b: Item) -> Bool in
-                LibraryListView.precedes(a, b, keyA: a.subtitle ?? "", keyB: b.subtitle ?? "")
-            }
-        case .year:
-            return list.sorted { (a: Item, b: Item) -> Bool in
-                let yearA: Int = Int(a.year?.intValue ?? 0)
-                let yearB: Int = Int(b.year?.intValue ?? 0)
-                if yearA != yearB {
-                    return yearA > yearB
-                }
-                return LibraryListView.precedes(a, b, keyA: a.title, keyB: b.title)
-            }
+        guard sort != LibrarySort.recent else { return list }
+        let byArtist: Bool = sort == LibrarySort.artist
+        let byYear: Bool = sort == LibrarySort.year
+        let entries: [SortEntry] = list.map { (item: Item) -> SortEntry in
+            let title: String = item.title
+            return SortEntry(
+                item: item,
+                liked: item.id == likedSongsID,
+                key: byArtist ? (item.subtitle ?? "") : title,
+                title: title,
+                year: byYear ? Int(item.year?.intValue ?? 0) : 0
+            )
         }
+        return entries.sorted { (a: SortEntry, b: SortEntry) -> Bool in
+            if byYear && a.year != b.year {
+                return a.year > b.year
+            }
+            return LibraryListView.precedes(a, b)
+        }.map { (entry: SortEntry) -> Item in entry.item }
     }
 
     /// Alphabetical by key, then by title; the liked songs stay first.
-    private static func precedes(_ a: Item, _ b: Item, keyA: String, keyB: String) -> Bool {
-        let likedA: Bool = a.id == likedSongsID
-        let likedB: Bool = b.id == likedSongsID
-        if likedA != likedB {
-            return likedA
+    private static func precedes(_ a: SortEntry, _ b: SortEntry) -> Bool {
+        if a.liked != b.liked {
+            return a.liked
         }
-        let order: ComparisonResult = keyA.localizedCaseInsensitiveCompare(keyB)
+        let order: ComparisonResult = a.key.localizedCaseInsensitiveCompare(b.key)
         if order == ComparisonResult.orderedSame {
             return a.title.localizedCaseInsensitiveCompare(b.title) == ComparisonResult.orderedAscending
         }
@@ -1193,6 +1231,7 @@ struct LibraryListView: View {
             // Animated once shown, so that a row the library took out leaves in place instead of the list jumping.
             withAnimation(loaded ? Animation.default : nil) {
                 items = fresh
+                generation += 1
             }
             if isLikedSongs && app.sampleMode {
                 // The sample's songs are its liked songs: the fresh list already leaves out what was unliked.
