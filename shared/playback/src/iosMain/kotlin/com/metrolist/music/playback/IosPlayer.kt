@@ -1032,9 +1032,10 @@ object IosPlayer {
         }
     }
 
-    /** The sharpest cover there is, as a square: the lock screen and Control Centre show nothing else. */
+    /** The sharpest cover there is: a video's frame at 16:9, like the app shows it, anything else as a square. */
     private suspend fun loadArtwork(track: PlayerTrack) {
         val url = track.artworkUrl ?: return
+        val frame = track.hasFrameArtwork && (state.value.knownVideo[track.id] ?: track.isVideo)
         // A video's larger frames may not exist; the URL the track came with always does.
         val candidates = higherResThumbnailCandidates(url) + url.resize(LOCK_SCREEN_ARTWORK_PIXELS, LOCK_SCREEN_ARTWORK_PIXELS)
         val image =
@@ -1046,19 +1047,23 @@ object IosPlayer {
                 } catch (e: Throwable) {
                     null
                 }
-            }?.let(::centreSquare) ?: return
+            }?.let { centreCrop(it, if (frame) 16.0 / 9.0 else 1.0) } ?: return
         artwork = MPMediaItemArtwork(boundsSize = image.size) { _ -> image }
         publishNowPlaying()
     }
 
-    /** [image] cut to its centre square when wider than tall; a 4:3 frame holds a 16:9 picture between bars, so the square is no taller than that. */
-    private fun centreSquare(image: UIImage): UIImage {
+    /**
+     * [image] cut to its centre at [aspect] (width / height) when wider than tall. A 4:3 video frame holds a
+     * 16:9 picture between bars, so the cut is never taller than that picture.
+     */
+    private fun centreCrop(image: UIImage, aspect: Double): UIImage {
         val source = image.CGImage ?: return image
         val width = CGImageGetWidth(source).toDouble()
         val height = CGImageGetHeight(source).toDouble()
         if (width <= height) return image
-        val side = minOf(height, width * 9 / 16)
-        val cropped = CGImageCreateWithImageInRect(source, CGRectMake((width - side) / 2, (height - side) / 2, side, side)) ?: return image
+        val h = minOf(height, width * 9 / 16, width / aspect)
+        val w = h * aspect
+        val cropped = CGImageCreateWithImageInRect(source, CGRectMake((width - w) / 2, (height - h) / 2, w, h)) ?: return image
         return UIImage.imageWithCGImage(cropped).also { CGImageRelease(cropped) }
     }
 
