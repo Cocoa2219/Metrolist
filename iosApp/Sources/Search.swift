@@ -142,6 +142,8 @@ struct SearchView: View {
             .toolbar {
                 AccountToolbarItem()
             }
+            // Wide windows show no title and no account button here, so the bar would be an empty row.
+            .toolbarVisibility(isRegular ? Visibility.hidden : Visibility.automatic, for: .navigationBar)
     }
 
     private var scroller: some View {
