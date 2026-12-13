@@ -23,10 +23,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -68,6 +66,13 @@ class HomeModel : ScreenModel() {
     private val orderSeed = MutableStateFlow(Random.nextLong())
     val state: StateFlow<HomeState> = _state.asStateFlow()
 
+    /**
+     * The keys of the feed's shelves in the order they were shown, and which filter and order they
+     * were shown for: shelves that arrive later go below them, so nothing on screen is pushed down.
+     */
+    private var shownKeys: List<String> = emptyList()
+    private var shownFor: Pair<String?, Long?>? = null
+
     init {
         when {
             holder != null -> observe(holder)
@@ -80,6 +85,7 @@ class HomeModel : ScreenModel() {
     @Throws(CancellationException::class)
     suspend fun refresh() {
         if (holder != null) {
+            shownFor = null
             orderSeed.value = Random.nextLong()
             holder.refresh()
             holder.isRefreshing.first { !it }
@@ -103,19 +109,21 @@ class HomeModel : ScreenModel() {
     private suspend fun loadSample() {
         // A short pause so that the loading state can be seen.
         delay(200)
-        _state.value = HomeState(SampleData.home().filter { it.items.isNotEmpty() }, isLoading = false)
+        _state.value = HomeState(SampleData.home().mapNotNull { it.distinctOrNull() }.uniqueKeys(), isLoading = false)
     }
 
     private fun observe(holder: HomeStateHolder) {
-        // The holder is idle until its first load starts, so "loaded" is a load seen through to its end.
-        val loaded = holder.isLoading.dropWhile { !it }.map { !it }.onStart { emit(false) }
         scope.launch {
             combine(
-                holder.shelves(randomOrder()), holder.homePage, loaded, holder.isRefreshing, holder.selectedChip,
-            ) { (shelves, shelvesChip), home, isLoaded, isRefreshing, selectedChip ->
-                shelvesChip to HomeState(
+                holder.shelves(randomOrder()), holder.homePage, holder.isRefreshing, holder.selectedChip,
+            ) { feed, home, isRefreshing, selectedChip ->
+                val isLoaded = feed.loaded
+                val shelves = feed.pinned + inShownOrder(feed, remember = isLoaded && !isRefreshing)
+                // The feed stays hidden until the first phase is over, so that the local shelves are not pushed down by the feed's.
+                val isLoading = !isLoaded && (!isRefreshing || shelves.isEmpty())
+                feed.chip to HomeState(
                     shelves = shelves,
-                    isLoading = !isLoaded && shelves.isEmpty(),
+                    isLoading = isLoading,
                     isRefreshing = isRefreshing,
                     // The holder keeps a failed feed request to itself; no feed and nothing local is that failure.
                     error =
@@ -135,6 +143,24 @@ class HomeModel : ScreenModel() {
         }
         holder.loadHomeData()
         reloadOnLocaleChange()
+    }
+
+    /**
+     * [feed]'s shelves with those already shown first, in the order they were shown in. While [remember]
+     * is off (loading, or a pull to refresh is under way) the order is followed but not extended.
+     */
+    private fun inShownOrder(feed: Feed, remember: Boolean): List<Shelf> {
+        val feedId = feed.chip to feed.seed
+        if (shownFor != feedId) {
+            shownFor = feedId
+            shownKeys = emptyList()
+        }
+        val byKey = feed.shelves.associateBy { it.key }
+        val shown = shownKeys.mapNotNull { byKey[it] }
+        val shownSet = shown.mapTo(HashSet()) { it.key }
+        val ordered = shown + feed.shelves.filterNot { it.key in shownSet }
+        if (remember) shownKeys = ordered.map { it.key }
+        return ordered
     }
 
     /** A new content language or country reloads the feed, which Android leaves as it is until a pull to refresh. */
@@ -168,6 +194,12 @@ private enum class Tier(val base: Int, val from: Int, val until: Int) {
     BOTTOM(100, -50, 50),
 }
 
+/**
+ * [pinned] go above [shelves], which are in the [seed]'s random order when there is one; built for the filter titled [chip].
+ * [loaded] once the holder's first phase is over, with the local shelves it built in.
+ */
+private class Feed(val pinned: List<Shelf>, val shelves: List<Shelf>, val chip: String?, val seed: Long?, val loaded: Boolean)
+
 /** The selected filter and what Android's home fetches for the podcasts one. */
 private class ChipFeed(val selected: HomePage.Chip?, val shows: List<PodcastItem>, val episodesForLater: List<SongItem>) {
     val isPodcasts get() = selected?.title?.contains("Podcast", ignoreCase = true) == true
@@ -179,12 +211,13 @@ private val PODCAST_SECTIONS_SHOWN_APART = listOf("your shows", "episodes for la
 /**
  * In the order of Android's home screen; a section with nothing in it is left out. With a filter
  * selected only the feed's sections are shown, under the user's shows and saved episodes for the podcasts one.
- * Paired with the title of the filter they were built for.
+ * As a [Feed], with the filter they were built for.
  */
-private fun HomeStateHolder.shelves(randomOrder: Flow<Long?>): Flow<Pair<List<Shelf>, String?>> =
+private fun HomeStateHolder.shelves(randomOrder: Flow<Long?>): Flow<Feed> =
     combine(
-        combine(quickPicks, keepListening, accountPlaylists, forgottenFavorites) { quickPicks, keepListening, playlists, forgotten ->
-            listOf(
+        combine(quickPicks, keepListening, accountPlaylists, forgottenFavorites, isLoading) { quickPicks, keepListening, playlists, forgotten, loading ->
+            // The holder is idle until its first load starts and sets these two during its first phase.
+            (!loading && keepListening != null && forgotten != null) to listOf(
                 Shelf(localizedString("quick_picks"), quickPicks.orEmpty().map { it.toItem() }, ShelfStyle.SONGS) to Tier.TOP,
                 Shelf(localizedString("keep_listening"), keepListening.orEmpty().map { it.toItem() }) to Tier.MIDDLE,
                 Shelf(localizedString("your_youtube_playlists"), playlists.orEmpty().toItems()) to Tier.MIDDLE,
@@ -195,7 +228,7 @@ private fun HomeStateHolder.shelves(randomOrder: Flow<Long?>): Flow<Pair<List<Sh
         combine(homePage, explorePage) { home, explore -> home to explore },
         combine(selectedChip, savedPodcastShows, episodesForLater) { chip, shows, later -> ChipFeed(chip, shows, later) },
         randomOrder,
-    ) { local, similar, (home, explore), chip, seed ->
+    ) { (loaded, local), similar, (home, explore), chip, seed ->
         val similarTo = localizedString("similar_to")
         val sections =
             home?.sections.orEmpty().filterNot { section ->
@@ -219,18 +252,31 @@ private fun HomeStateHolder.shelves(randomOrder: Flow<Long?>): Flow<Pair<List<Sh
                     explore?.let { add(Shelf(localizedString("new_release_albums"), it.newReleaseAlbums.toItems()) to Tier.BOTTOM) }
                 }
             }.mapNotNull { (shelf, tier) -> shelf.distinctOrNull()?.let { it to tier } }
+        val pinned = if (chip.isPodcasts) podcastShelves(chip, home).mapNotNull { it.distinctOrNull() } else emptyList()
+        val keyed = (pinned + shelves.map { it.first }).uniqueKeys()
+        val tiered = keyed.drop(pinned.size).zip(shelves) { shelf, (_, tier) -> shelf to tier }
         val ordered =
             if (seed == null) {
-                shelves
+                tiered
             } else {
                 // Seeded per shelf, so that one keeps its place while others come and go.
-                shelves.sortedByDescending { (shelf, tier) ->
+                tiered.sortedByDescending { (shelf, tier) ->
                     tier.base + Random(seed + shelf.title.hashCode()).nextInt(tier.from, tier.until)
                 }
             }
-        val pinned = if (chip.isPodcasts) podcastShelves(chip, home).mapNotNull { it.distinctOrNull() } else emptyList()
-        (pinned + ordered.map { it.first }) to chip.selected?.title
+        Feed(keyed.take(pinned.size), ordered.map { it.first }, chip.selected?.title, seed, loaded)
     }
+
+/** Numbers the second and later shelves with the same key, so that each can be told apart. */
+private fun List<Shelf>.uniqueKeys(): List<Shelf> {
+    val used = HashSet<String>()
+    return map { shelf ->
+        var key = shelf.key
+        var count = 1
+        while (!used.add(key)) key = "${shelf.key}#${++count}"
+        if (key == shelf.key) shelf else shelf.copy(key = key)
+    }
+}
 
 private fun Shelf.distinctOrNull(): Shelf? = items.distinctBy { it.id }.takeIf { it.isNotEmpty() }?.let { copy(items = it) }
 

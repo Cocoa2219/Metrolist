@@ -78,6 +78,8 @@ data class Shelf(
     /** The picture beside the title, when there is one; round for an artist. */
     val thumbnail: String? = null,
     val isThumbnailRound: Boolean = false,
+    /** What the screens tell the shelf by while its place or items change; unique among the home's shelves. */
+    val key: String = moreEndpoint ?: listOfNotNull(label, title).joinToString("|"),
 )
 
 data class Detail(

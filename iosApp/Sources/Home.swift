@@ -70,7 +70,7 @@ struct HomeView: View {
                 }
             } else {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(state.shelves.enumerated()), id: \.offset) { _, shelf in
+                    ForEach(state.shelves, id: \.key) { (shelf: Shelf) in
                         HomeShelfSection(shelf: shelf, metrics: metrics)
                     }
                     // Reaching the end asks for the next page of the feed, and again after each page
@@ -193,7 +193,7 @@ struct HomeShelfSection: View {
             HomeSongPages(items: shelf.items, ranked: isChart, margin: metrics.margin)
         } else if shelf.style == ShelfStyle.topPicks {
             HomeCarousel(spacing: metrics.topPickGap, margin: metrics.margin) {
-                ForEach(Array(shelf.items.enumerated()), id: \.offset) { _, item in
+                ForEach(shelf.items, id: \.id) { (item: Item) in
                     ItemLink(item: item, siblings: shelf.items) {
                         TopPickCard(item: item)
                     }
@@ -202,7 +202,7 @@ struct HomeShelfSection: View {
         } else {
             let reservesSquare: Bool = shelf.items.mixesVideoFrames
             HomeCarousel(spacing: Theme.Spacing.cardGap, margin: metrics.margin) {
-                ForEach(Array(shelf.items.enumerated()), id: \.offset) { _, item in
+                ForEach(shelf.items, id: \.id) { (item: Item) in
                     ItemLink(item: item, siblings: shelf.items) {
                         SquareCard(item: item, size: metrics.card, reservesSquare: reservesSquare)
                     }
@@ -249,7 +249,7 @@ struct HomeSongPages: View {
         HomeCarousel(spacing: Theme.Spacing.cardGap, margin: margin) {
             ForEach(Array(pages.enumerated()), id: \.offset) { pageIndex, page in
                 VStack(spacing: 0) {
-                    ForEach(Array(page.enumerated()), id: \.offset) { rowIndex, item in
+                    ForEach(Array(page.enumerated()), id: \.element.id) { rowIndex, item in
                         HomeSongRow(
                             item: item,
                             rank: ranked ? pageIndex * HomeSongPages.rowsPerPage + rowIndex + 1 : nil,

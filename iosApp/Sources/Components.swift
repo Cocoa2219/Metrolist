@@ -16,36 +16,53 @@ struct RemoteImage: View {
     @Environment(\.morphAnchor) private var anchor: MorphAnchor?
     /// Loads started again after a failure.
     @State private var attempt: Int = 0
+    /// The last picture loaded and the `url` it is of: it stays while a sharper one of the same artwork loads.
+    @State private var loaded: (url: String?, image: UIImage)?
+    /// The thumbnail found for a video while this view was on screen, with the `url` it is for.
+    @State private var videoSource: (url: String?, source: URL)?
 
     var body: some View {
-        let source: URL? = video ? VideoArtwork.shared.url(for: url) : resolved
-        AsyncImage(url: source) { (phase: AsyncImagePhase) in
-            if let image: Image = phase.image {
+        let source: URL? = video ? (videoSource?.url == url ? videoSource?.source : nil) ?? VideoArtwork.shared.url(for: url, pixels: pixels) : resolved
+        // Read in place, so that a cell scrolled back into view has its picture on its first frame.
+        let shown: UIImage? = source.flatMap(RemoteImageCache.image(for:)) ?? (loaded?.url == url ? loaded?.image : nil)
+        Group {
+            if let shown {
+                let image: Image = Image(uiImage: shown)
                 image.resizable().aspectRatio(contentMode: .fill)
-                    .onAppear {
+                    .onChange(of: ObjectIdentifier(shown), initial: true) {
                         anchor?.loaded(image, url: url)
-                    }
-            } else if case .failure = phase {
-                placeholder
-                    .task {
-                        // A load cut short (a navigation transition, a quick change of URL) would otherwise stay grey.
-                        if source != nil && attempt < 2 {
-                            attempt += 1
-                        }
                     }
             } else {
                 placeholder
             }
         }
-        .id(attempt)
         .onChange(of: url, initial: true) { (_: String?, new: String?) in
             anchor?.show(url: new)
         }
-        .task(id: video ? url : nil) {
-            if video, let url {
-                await VideoArtwork.shared.resolve(url, pixels: pixels)
+        .task(id: LoadKey(source: source, attempt: attempt)) {
+            guard let source else { return }
+            let requested: String? = url
+            // Held here too, as the cache may let it go while the view is on screen.
+            if let cached: UIImage = RemoteImageCache.image(for: source) {
+                loaded = (requested, cached)
+                return
+            }
+            if let image: UIImage = await RemoteImageCache.load(source) {
+                loaded = (requested, image)
+            } else if !Task.isCancelled, attempt < 2 {
+                attempt += 1
             }
         }
+        .task(id: video ? url : nil) {
+            if video, let url, let found: URL = await VideoArtwork.shared.resolve(url, pixels: pixels) {
+                videoSource = (url, found)
+            }
+        }
+    }
+
+    private struct LoadKey: Equatable {
+        let source: URL?
+        let attempt: Int
     }
 
     @ViewBuilder
@@ -73,24 +90,50 @@ struct RemoteImage: View {
     }
 }
 
+/// Decoded pictures kept in memory, so that a view made again for the same artwork shows it at once.
+enum RemoteImageCache {
+    private static let images: NSCache<NSURL, UIImage> = {
+        let cache: NSCache<NSURL, UIImage> = NSCache<NSURL, UIImage>()
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
+
+    static func image(for url: URL) -> UIImage? {
+        images.object(forKey: url as NSURL)
+    }
+
+    /// Downloads and decodes the picture, then keeps it; nil when it could not be loaded.
+    static func load(_ url: URL) async -> UIImage? {
+        guard let response: (Data, URLResponse) = try? await URLSession.shared.data(from: url),
+              let image: UIImage = UIImage(data: response.0) else { return nil }
+        let decoded: UIImage = await image.byPreparingForDisplay() ?? image
+        let cost: Int = (decoded.cgImage?.bytesPerRow ?? 0) * (decoded.cgImage?.height ?? 0)
+        images.setObject(decoded, forKey: url as NSURL, cost: cost)
+        return decoded
+    }
+}
+
 /// Which thumbnail of a music video to show, asked once per video: the sharper ones are not published
 /// for every video, and a missing one answers with a grey stand-in picture instead of failing to load.
+/// Not observed: a view reads what is known when it is made and is told of its own video's answer.
 @MainActor
-@Observable
 final class VideoArtwork {
     static let shared: VideoArtwork = VideoArtwork()
 
     private var urls: [String: URL] = [:]
 
-    func url(for source: String?) -> URL? {
+    /// The thumbnail found for [source], else the smallest one, which every video has, while the others are asked about.
+    func url(for source: String?, pixels: Int) -> URL? {
         guard let source else { return nil }
-        return urls[source]
+        return urls[source] ?? candidates(source, pixels: pixels).last
     }
 
-    func resolve(_ source: String, pixels: Int) async {
-        guard urls[source] == nil else { return }
-        let candidates: [URL] = BrowseKt.videoArtworkUrls(url: source, widthPixels: Int32(pixels))
-            .compactMap { (candidate: String) -> URL? in URL(string: candidate) }
+    /// The thumbnail to show; nil when the asking was cut short.
+    func resolve(_ source: String, pixels: Int) async -> URL? {
+        if let known: URL = urls[source] {
+            return known
+        }
+        let candidates: [URL] = self.candidates(source, pixels: pixels)
         var found: URL? = candidates.last
         for candidate: URL in candidates.dropLast() {
             var request: URLRequest = URLRequest(url: candidate)
@@ -102,9 +145,14 @@ final class VideoArtwork {
             }
         }
         // A cancelled request also ends up here; it says nothing about which thumbnails exist.
-        if !Task.isCancelled {
-            urls[source] = found
-        }
+        guard !Task.isCancelled else { return nil }
+        urls[source] = found
+        return found
+    }
+
+    private func candidates(_ source: String, pixels: Int) -> [URL] {
+        BrowseKt.videoArtworkUrls(url: source, widthPixels: Int32(pixels))
+            .compactMap { (candidate: String) -> URL? in URL(string: candidate) }
     }
 }
 
@@ -256,13 +304,19 @@ struct ArtworkPalette: Equatable {
 
     @MainActor private static var cache: [String: ArtworkPalette] = [:]
 
+    /// The palette already sampled for the artwork, if any.
+    @MainActor
+    static func cached(_ url: String?) -> ArtworkPalette? {
+        BrowseKt.artworkUrl(url: url, pixels: 120).flatMap { (small: String) -> ArtworkPalette? in cache[small] }
+    }
+
     /// Downloads a thumbnail of the artwork and samples it; nil when there is no usable image.
     @MainActor
     static func load(_ url: String?) async -> ArtworkPalette? {
         guard let small: String = BrowseKt.artworkUrl(url: url, pixels: 120),
               let address: URL = URL(string: small) else { return nil }
-        if let cached: ArtworkPalette = cache[small] {
-            return cached
+        if let known: ArtworkPalette = cached(url) {
+            return known
         }
         let response: (Data, URLResponse)? = try? await URLSession.shared.data(from: address)
         guard let response, let palette: ArtworkPalette = decode(response.0) else { return nil }
@@ -566,7 +620,8 @@ struct TopPickCard: View {
     }
 
     private var footerColor: Color {
-        palette?.footer ?? Color(white: 0.25)
+        // A card made again shows its colour on its first frame.
+        (palette ?? ArtworkPalette.cached(item.thumbnail))?.footer ?? Color(white: 0.25)
     }
 }
 
