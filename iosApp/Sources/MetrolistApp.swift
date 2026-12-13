@@ -5,6 +5,8 @@ import UIKit
 @main
 struct MetrolistApp: App {
     init() {
+        // Before anything opens the database or the settings.
+        BackupKt.applyPendingRestore()
         ConnectCryptoPrimitives.shared.bridge = CryptoKitConnectBridge()
         EqualizerTap.install()
         DependenciesKt.doInitKoin()
@@ -13,6 +15,9 @@ struct MetrolistApp: App {
     var body: some Scene {
         WindowGroup {
             RootView().tint(Theme.accent)
+        }
+        .commands {
+            AppCommands()
         }
     }
 }
@@ -47,7 +52,13 @@ struct RootView: View {
         }
         .environment(app)
         .environment(player)
+        .focusedSceneValue(\.appModel, app)
+        .focusedSceneValue(\.playerModel, player)
         .preferredColorScheme(AppSettings.shared.colorScheme)
+        // Here rather than on the tabs, which wait for the session: a link that launched the app is kept in the model.
+        .onOpenURL { (url: URL) in
+            app.openURL(url)
+        }
         .task {
             await AppSettings.shared.observe()
         }
@@ -86,6 +97,18 @@ struct RootView: View {
         .task {
             await app.observeNetwork()
         }
+        .task {
+            await app.followTextEditing(UITextField.textDidBeginEditingNotification, editing: true)
+        }
+        .task {
+            await app.followTextEditing(UITextField.textDidEndEditingNotification, editing: false)
+        }
+        .task {
+            await app.followTextEditing(UITextView.textDidBeginEditingNotification, editing: true)
+        }
+        .task {
+            await app.followTextEditing(UITextView.textDidEndEditingNotification, editing: false)
+        }
         .onChange(of: AppSettings.shared.int(IntSetting.maxImageCacheSize), initial: true) { (_: Int, megabytes: Int) in
             // Artwork is loaded through the shared URL cache.
             URLCache.shared.diskCapacity = megabytes * 1024 * 1024
@@ -102,7 +125,6 @@ struct MainTabs: View {
     @Environment(PlayerModel.self) private var player: PlayerModel
     @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
     @AppStorage("tabs.customization") private var customization: TabViewCustomization
-    @State private var showNewPlaylist: Bool = false
 
     var body: some View {
         sheets
@@ -154,7 +176,7 @@ struct MainTabs: View {
                 LoginView()
                     .environment(app)
             }
-            .sheet(isPresented: $showNewPlaylist) {
+            .sheet(isPresented: $app.showNewPlaylist) {
                 PlaylistDetailsSheet(onCreated: { (created: Item) in
                     playlistCreated(created)
                 })
@@ -183,6 +205,20 @@ struct MainTabs: View {
                 }
             )) {
                 NowPlayingSleepSheet()
+            }
+            .sheet(isPresented: Binding<Bool>(
+                get: { app.linkedSong != nil },
+                set: { (shown: Bool) in
+                    if !shown {
+                        app.linkedSong = nil
+                    }
+                }
+            )) {
+                if let song: Item = app.linkedSong {
+                    LinkedSongSheet(item: song)
+                        .environment(app)
+                        .environment(player)
+                }
             }
             .playlistPickerSheet(inNowPlaying: false)
             .playlistDropAlerts()
@@ -276,7 +312,7 @@ struct MainTabs: View {
         }
         .sectionActions {
             Button {
-                showNewPlaylist = true
+                app.showNewPlaylist = true
             } label: {
                 Label("create_playlist", systemImage: "plus")
             }
@@ -333,7 +369,10 @@ struct MainTabs: View {
 
     private func playlistCreated(_ created: Item) {
         // Selecting a tab that is not in the sidebar would leave the window blank, so it waits for the list.
-        app.playlistToSelect = created.id
+        // Phone has no playlist tabs: the New Playlist command leaves the page where it is there.
+        if usesPadLayout {
+            app.playlistToSelect = created.id
+        }
     }
 
     private var usesPadLayout: Bool {

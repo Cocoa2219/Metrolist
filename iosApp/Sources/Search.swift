@@ -115,6 +115,11 @@ struct SearchView: View {
                     }
                 }
             }
+            .onChange(of: app.focusSearch, initial: true) { _, requested in
+                guard requested else { return }
+                app.focusSearch = false
+                fieldFocused = true
+            }
             .onAppear {
                 refreshRecents()
             }
@@ -493,8 +498,12 @@ struct SearchView: View {
     // MARK: Actions
 
     private func commit(_ text: String) {
-        committedQuery = text
         fieldFocused = false
+        // A link opens what it points to instead of being searched for, as on Android.
+        if app.openLink(trimmed(text)) {
+            return
+        }
+        committedQuery = text
     }
 
     private func pick(_ text: String) {
@@ -521,6 +530,9 @@ struct SearchView: View {
         SearchKt.rememberSearch(item: item)
         if let route: Route = Route(item) {
             app.open(route, from: anchor)
+        } else if LinksKt.parseLink(text: request.text) != nil {
+            // The song a pasted link points to.
+            app.linkedSong = item
         } else {
             let songs: [Item] = siblings.filter { $0.kind == ItemKind.song }
             ItemActions.play(item, among: songs)

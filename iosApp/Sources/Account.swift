@@ -374,6 +374,9 @@ private struct SettingsSections: View {
                 SettingsLink("storage", systemImage: "internaldrive") {
                     StorageSettingsPage()
                 }
+                SettingsLink("backup_restore", systemImage: "arrow.triangle.2.circlepath") {
+                    BackupSettingsPage()
+                }
             } header: {
                 Text("settings_section_storage")
             }

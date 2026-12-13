@@ -348,6 +348,11 @@ final class AppModel {
     }
     /// A playlist to select as a sidebar tab once the library lists it (one that was just created).
     var playlistToSelect: String?
+    var showNewPlaylist: Bool = false
+    /// Set by the Search command; the search page focuses its field and clears it.
+    var focusSearch: Bool = false
+    /// A text field or view is being edited: Space then types rather than playing or pausing.
+    private(set) var isEditingText: Bool = false
 
     var showNowPlaying: Bool = false
     /// Set by `observeNetwork`, which starts once the shared dependencies are up.
@@ -369,6 +374,8 @@ final class AppModel {
     var lyricsShare: LyricsShareRequest?
     /// Set to offer Edit details for a playlist of the user's own.
     var editingPlaylist: Item?
+    /// A song opened from a link, offered in a small card to play or queue.
+    var linkedSong: Item?
     /// A drop on a sidebar playlist that asks about duplicates or offers Retry.
     var playlistDrop: PlaylistDrop?
     /// Whether the sidebar is shown (beside the page on Wide, over it on Mid).
@@ -489,6 +496,26 @@ final class AppModel {
         for await _ in ScreenModelKt.networkStatus() {
             isOnline = ScreenModelKt.isOnline()
         }
+    }
+
+    /// Sets `isEditingText` on each `name`; returns only when cancelled.
+    func followTextEditing(_ name: Notification.Name, editing: Bool) async {
+        for await _ in NotificationCenter.default.notifications(named: name) {
+            isEditingText = editing
+        }
+    }
+
+    /// Selects a fixed tab from the keyboard, over whatever covers it.
+    func select(_ tab: AppTab) {
+        showAccount = false
+        closeNowPlaying()
+        selectedTab = tab
+    }
+
+    func showSearch() {
+        paths[AppTab.search] = nil
+        select(AppTab.search)
+        focusSearch = true
     }
 
     /// Keeps the sidebar playlists in step with the library; returns only when cancelled.

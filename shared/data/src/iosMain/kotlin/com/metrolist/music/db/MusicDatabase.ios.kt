@@ -25,6 +25,41 @@ fun createMusicDatabase(dbName: String = InternalDatabase.DB_NAME): MusicDatabas
     )
 }
 
+/**
+ * Writes a consistent copy of the open database, what is still in its WAL included, to
+ * [destination], which must not exist. Runs on a connection of its own beside Room's.
+ */
+fun copyDatabase(destination: String, dbName: String = InternalDatabase.DB_NAME) {
+    val connection = BundledSQLiteDriver().open(appSupportDirectory() + "/" + dbName)
+    try {
+        val statement = connection.prepare("VACUUM INTO ?")
+        try {
+            statement.bindText(1, destination)
+            statement.step()
+        } finally {
+            statement.close()
+        }
+    } finally {
+        connection.close()
+    }
+}
+
+/** The schema version stored in the database file at [path]; throws when it is not a database. */
+fun databaseVersion(path: String): Int {
+    val connection = BundledSQLiteDriver().open(path)
+    try {
+        val statement = connection.prepare("PRAGMA user_version")
+        try {
+            check(statement.step()) { "No user_version in $path" }
+            return statement.getLong(0).toInt()
+        } finally {
+            statement.close()
+        }
+    } finally {
+        connection.close()
+    }
+}
+
 // iOS installs start at the current schema; these only satisfy the shared declarations.
 
 @DeleteColumn(tableName = "song", columnName = "isTrash")

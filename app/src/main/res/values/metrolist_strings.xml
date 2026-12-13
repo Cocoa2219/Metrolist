@@ -1238,4 +1238,13 @@
     <string name="audio_quality_playing_now">Playing now: %1$s</string>
     <string name="comment_replies">View replies (%1$s)</string>
     <string name="comments_load_failed">Couldn\'t load comments</string>
+    <string name="link_open_failed">Couldn\'t open this link</string>
+    <string name="backup_include_account">Include account</string>
+    <string name="backup_include_account_warning">The backup then holds your sign-ins. Anyone with the file can use your account, so keep it private.</string>
+    <string name="restore_relaunch_message">Restart Metrolist to finish the restore. Your current library and settings are kept as a safety copy.</string>
+    <string name="playlist_import_found">Found (%1$s)</string>
+    <string name="playlist_import_missed">Not found (%1$s)</string>
+    <string name="menu_controls">Controls</string>
+    <string name="menu_go">Go</string>
+    <string name="repeat">Repeat</string>
 </resources>

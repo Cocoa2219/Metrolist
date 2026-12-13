@@ -1,5 +1,6 @@
 import Shared
 import SwiftUI
+import UniformTypeIdentifiers
 
 // Album, playlist and artist pages. The shell reaches them through `Route` (RouteView in Components.swift).
 
@@ -1164,6 +1165,8 @@ struct DetailMoreMenu: View {
     var onDelete: (() -> Void)? = nil
 
     @State private var removingDownload: Bool = false
+    @State private var playlistFile: ExportFile?
+    @State private var exporting: Bool = false
 
     var body: some View {
         let store: DetailDownloadStore = DetailDownloadStore.shared
@@ -1192,6 +1195,18 @@ struct DetailMoreMenu: View {
                         Label("about", systemImage: "info.circle")
                     }
                 }
+                if detail.kind == ItemKind.playlist && !detail.tracks.isEmpty {
+                    Button {
+                        Task {
+                            // The page may hold only the first part of an online playlist.
+                            let tracks: [Item] = (try? await DetailKt.tracksOf(item: detail.asItem())) ?? detail.tracks
+                            playlistFile = ExportFile(data: Data(m3u(tracks).utf8))
+                            exporting = true
+                        }
+                    } label: {
+                        Label("export_as_m3u", systemImage: "square.and.arrow.up")
+                    }
+                }
             }
             if let delete: (() -> Void) = onDelete {
                 Section {
@@ -1216,6 +1231,23 @@ struct DetailMoreMenu: View {
                 Text("remove_download")
             }
         }
+        .fileExporter(isPresented: $exporting, document: playlistFile, contentType: UTType.m3uPlaylist, defaultFilename: detail.title) { (result: Result<URL, Error>) in
+            playlistFile = nil
+            if case .failure = result {
+                NoticeCenter.shared.show(String(localized: "export_failed"), symbol: "exclamationmark.triangle")
+            }
+        }
+    }
+
+    /// Android's M3U layout: duration, artists split by ";", title, then the song's watch link.
+    private func m3u(_ tracks: [Item]) -> String {
+        var text: String = "#EXTM3U\n"
+        for item: Item in tracks where item.kind == ItemKind.song {
+            let names: [String] = item.artists.map { (artist: ArtistRef) -> String in artist.name }
+            let artists: String = names.isEmpty ? (item.artist ?? "") : names.joined(separator: ";")
+            text += "#EXTINF:\(item.durationSeconds),\(artists) - \(item.title)\nhttps://youtube.com/watch?v=\(item.id)\n"
+        }
+        return text
     }
 }
 
