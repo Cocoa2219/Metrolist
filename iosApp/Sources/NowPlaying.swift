@@ -7,8 +7,8 @@ import UIKit
 
 // Now Playing: the full-screen cover opened from the mini player. Always white content on an
 // artwork-coloured surface. Four arrangements: stacked (iPhone portrait; narrow or portrait iPad
-// windows, where the artwork is a full-width header fading into the colour), iPhone landscape
-// (artwork left, controls right) and wide iPad windows (a player column plus a pane).
+// windows), iPhone landscape (artwork left, controls right) and wide iPad windows (a player column
+// plus a pane).
 
 enum NowPlayingMetrics {
     static let phoneMargin: CGFloat = Theme.Spacing.nowPlayingMargin
@@ -19,7 +19,6 @@ enum NowPlayingMetrics {
     static let padSplitFraction: CGFloat = 0.42
     static let padSplitGap: CGFloat = 70
     static let padMinimumSplitWidth: CGFloat = 900
-    static let swipeCommit: CGFloat = 90
     static let artworkMargin: CGFloat = 20
     static let pausedScale: CGFloat = 0.774
     static let phoneGrabber: CGFloat = 54
@@ -42,11 +41,16 @@ enum NowPlayingMetrics {
     static let routeThumbnail: CGFloat = 50
     static let detailsArtwork: CGFloat = 200
     static let coverPixels: Int = 1200
-    /// The card's corners while it is dragged or between the mini player and full screen.
-    static let cardRadius: CGFloat = 38
+    /// The thumbnail over lyrics and the queue: 60 pt at up to 3x.
+    static let thumbnailPixels: Int = 180
 
     @MainActor static var isPad: Bool {
         UIDevice.current.userInterfaceIdiom == .pad
+    }
+
+    /// The player's corners while it is dragged or between the mini player and full screen: about the display's own.
+    @MainActor static var cardRadius: CGFloat {
+        isPad ? 24 : 55
     }
 
     /// Elapsed / remaining labels: 12 pt on iPhone, 11 pt on iPad.
@@ -84,12 +88,25 @@ final class NowPlayingSession {
     /// A Connect link waiting for its code to be compared.
     var linkPrompt: ConnectLinkPrompt?
     var linkFailure: String?
+    /// How far a drag to close has moved the player down; read only by `NowPlayingHost`.
     var dragOffset: CGFloat = 0
-    /// The card is off its full-screen place under the finger (or springing back): the window's dark override
-    /// is released meanwhile, since the app behind shows.
-    var lifted: Bool = false
+    /// A drag to close is under way, or the lyrics / queue panel is changing: the Dynamic background holds still.
+    var dragging: Bool = false
+    var panelChanging: Bool = false
     /// The lyrics or queue list is scrolled to its top, so a drag down there closes rather than scrolls.
-    var panelAtTop: Bool = true
+    @ObservationIgnored var panelAtTop: Bool = true
+    /// Where the lyrics or queue list is on screen.
+    @ObservationIgnored var panelListFrame: CGRect = CGRect.zero
+    /// The mini player's cover (global) and Now Playing's (in `NowPlayingSurface.space`), which the moving cover
+    /// travels between; and the pictures they last loaded, which it shows.
+    @ObservationIgnored var miniCover: NowPlayingCoverSlot = NowPlayingCoverSlot()
+    @ObservationIgnored var bigCover: NowPlayingCoverSlot = NowPlayingCoverSlot()
+    @ObservationIgnored let miniPicture: MorphAnchor = MorphAnchor.keeper()
+    @ObservationIgnored let coverPicture: MorphAnchor = MorphAnchor.keeper()
+    /// The sideways swipe on the big cover; it slides the title as the mini player's pager does.
+    let pager: TrackPager = TrackPager()
+    /// The last lyrics shown, so that reopening the panel on the same track shows them at once.
+    @ObservationIgnored var lyrics: (id: String, lines: [LyricLine], synced: Bool, status: LyricsStatus, offset: Int)?
     var showSleepTimer: Bool = false
     var showDetails: Bool = false
     var showSpeed: Bool = false
@@ -265,6 +282,16 @@ final class NowPlayingSession {
     func cancelSleepTimer() {
         SleepTimerKt.clearSleepTimer()
     }
+
+    /// A short animation, with the Dynamic background held still meanwhile: the panel answers at once.
+    func showPanel(_ panel: NowPlayingPanel, app: AppModel) {
+        panelChanging = true
+        withAnimation(.snappy(duration: 0.3)) {
+            app.nowPlayingPanel = panel
+        } completion: {
+            self.panelChanging = false
+        }
+    }
 }
 
 // MARK: - Root
@@ -280,7 +307,7 @@ struct NowPlayingView: View {
 
     /// As on Android: only while something plays.
     private var keepsScreenOn: Bool {
-        player.isPlaying && AppSettings.shared.isOn(BoolSetting.keepScreenOn)
+        app.showNowPlaying && player.isPlaying && AppSettings.shared.isOn(BoolSetting.keepScreenOn)
     }
 
     var body: some View {
@@ -296,17 +323,11 @@ struct NowPlayingView: View {
         // Another app's keyboard must not push the controls, lyrics or queue up.
         .ignoresSafeArea(.keyboard)
         .foregroundStyle(Color.white)
-        .background {
-            NowPlayingBackdrop()
-                .ignoresSafeArea()
-        }
-        // After the backdrop, so that a drag on empty space closes too.
-        .modifier(NowPlayingDismissDrag())
-        // After the backdrop: the whole card follows the finger.
-        .modifier(NowPlayingDragOffset())
-        // Dark in light mode too; the sheets below are outside it and follow the system.
+        // Inside the surface's moves: the covers measured in it stay put while the player is dragged or resized.
+        .coordinateSpace(.named(NowPlayingSurface.space))
+        // Dark in light mode too; the sheets below are outside it and follow the app.
         .environment(\.colorScheme, ColorScheme.dark)
-        .environment(\.systemColorScheme, NowPlayingStatusBar.sheetScheme(app) ?? colorScheme)
+        .environment(\.systemColorScheme, colorScheme)
         .task(id: player.current?.artworkUrl) {
             let palette: ArtworkPalette? = await ArtworkPalette.load(player.current?.artworkUrl)
             // A cancelled load returns nil after the next track's palette may already be set.
@@ -314,44 +335,39 @@ struct NowPlayingView: View {
                 NowPlayingSession.shared.palette = palette
             }
         }
-        .onChange(of: player.hasTrack) { _, hasTrack in
-            if !hasTrack {
-                app.closeNowPlaying()
-            }
-        }
-        .onAppear {
-            NowPlayingSession.shared.dragOffset = 0
-        }
         .onChange(of: keepsScreenOn, initial: true) { (_: Bool, on: Bool) in
             UIApplication.shared.isIdleTimerDisabled = on
         }
-        .onDisappear {
-            UIApplication.shared.isIdleTimerDisabled = false
+        .accessibilityAction(.escape) {
+            app.closeNowPlaying()
         }
-        // These are outside the dark environment, but under the dark window while it covers (NowPlayingStatusBar).
-        .sheet(isPresented: NowPlayingMetrics.isPad ? .constant(false) : $session.showSleepTimer) {
+        // Built while closed too: the mini player's menu sets the same flags for its own sheets.
+        .sheet(isPresented: whileShown(NowPlayingMetrics.isPad ? .constant(false) : $session.showSleepTimer)) {
             NowPlayingSleepSheet()
-                .preferredColorScheme(NowPlayingStatusBar.sheetScheme(app))
         }
-        .sheet(isPresented: $session.showDetails) {
+        .sheet(isPresented: whileShown($session.showDetails)) {
             NowPlayingDetailsSheet()
                 .environment(app)
                 .environment(player)
-                .preferredColorScheme(NowPlayingStatusBar.sheetScheme(app))
         }
-        .sheet(isPresented: $session.showSpeed) {
+        .sheet(isPresented: whileShown($session.showSpeed)) {
             NowPlayingSpeedSheet()
                 .environment(player)
-                .preferredColorScheme(NowPlayingStatusBar.sheetScheme(app))
         }
-        .sheet(isPresented: $session.showComments) {
+        .sheet(isPresented: whileShown($session.showComments)) {
             if let track: PlayerTrack = player.current {
                 CommentsSheet(videoId: track.id)
                     .id(track.id)
-                    .preferredColorScheme(NowPlayingStatusBar.sheetScheme(app))
             }
         }
         .playlistPickerSheet(inNowPlaying: true)
+    }
+
+    private func whileShown(_ flag: Binding<Bool>) -> Binding<Bool> {
+        Binding<Bool>(
+            get: { app.showNowPlaying && flag.wrappedValue },
+            set: { (shown: Bool) in flag.wrappedValue = shown }
+        )
     }
 
     private var isPad: Bool {
@@ -387,120 +403,51 @@ struct NowPlayingView: View {
     }
 }
 
-// MARK: - Dismiss drag
+// MARK: - Surface
 
-/// Dragging down anywhere on Now Playing slides the content and closes past a threshold. A drag takes
-/// part only if it starts downwards rather than sideways (sliders, the artwork's track swipe), and over the
-/// lyrics or the queue only while that list is at its top.
-struct NowPlayingDismissDrag: ViewModifier {
+/// Now Playing, built once there has been a track and kept: a tap on the mini player only changes the
+/// surface's progress, so it moves on the next frame. Over the whole window, the iPad sidebar included.
+struct NowPlayingHost: View {
     @Environment(AppModel.self) private var app: AppModel
-    /// Also reset by a drag the system cancelled (Control Center, a call), which never reaches `onEnded`.
-    @GestureState private var active: Bool = false
-    /// Decided on the drag's first move.
-    @State private var engaged: Bool?
+    @Environment(PlayerModel.self) private var player: PlayerModel
+    @State private var built: Bool = false
 
-    func body(content: Content) -> some View {
-        content.simultaneousGesture(
-            // Global: the content moves with the drag, which would feed back into a local translation.
-            DragGesture(minimumDistance: 12, coordinateSpace: .global)
-                .updating($active) { (_: DragGesture.Value, state: inout Bool, _: inout Transaction) in
-                    state = true
-                }
-                .onChanged { (value: DragGesture.Value) in
-                    if engaged == nil {
-                        engaged = starts(value)
-                    }
-                    if engaged == true {
-                        NowPlayingDismissDrag.changed(value)
-                    }
-                }
-                .onEnded { (value: DragGesture.Value) in
-                    if engaged == true {
-                        NowPlayingDismissDrag.ended(value, app: app)
-                    }
-                }
+    var body: some View {
+        ZStack {
+            if built {
+                NowPlayingView()
+                    .modifier(NowPlayingSurface(progress: app.showNowPlaying ? 1 : 0, lift: NowPlayingSession.shared.dragOffset))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Here too, so that Search's keyboard does not change the stage and lay the hidden player out again.
+        .ignoresSafeArea(.keyboard)
+        .onChange(of: player.hasTrack, initial: true) { (_: Bool, hasTrack: Bool) in
+            if hasTrack {
+                built = true
+            } else {
+                app.closeNowPlaying()
+            }
+        }
+        // Outside the surface's moves, and measured before the first open.
+        .onGeometryChange(
+            for: CGRect.self,
+            of: { (proxy: GeometryProxy) -> CGRect in proxy.frame(in: .global) },
+            action: { (frame: CGRect) in app.nowPlayingStage.bounds = frame }
         )
-        .onChange(of: active) { (_: Bool, now: Bool) in
-            if !now {
-                engaged = nil
-                NowPlayingDismissDrag.cancelled(app: app)
-            }
-        }
-    }
-
-    private func starts(_ value: DragGesture.Value) -> Bool {
-        let down: Bool = value.translation.height > 0 && value.translation.height > abs(value.translation.width)
-        guard down else { return false }
-        if app.nowPlayingPanel == NowPlayingPanel.artwork {
-            return true
-        }
-        return NowPlayingSession.shared.panelAtTop || !NowPlayingDismissDrag.overPanelList(value.startLocation)
-    }
-
-    /// Set by the lyrics and queue lists: where they are on screen.
-    @MainActor static var panelListFrame: CGRect = .zero
-
-    @MainActor static func overPanelList(_ point: CGPoint) -> Bool {
-        panelListFrame.contains(point)
-    }
-
-    static func changed(_ value: DragGesture.Value) {
-        let session: NowPlayingSession = NowPlayingSession.shared
-        session.dragOffset = max(0, value.translation.height)
-        let lifted: Bool = session.dragOffset > 0
-        if session.lifted != lifted {
-            session.lifted = lifted
-        }
-    }
-
-    static func ended(_ value: DragGesture.Value, app: AppModel) {
-        let far: Bool = value.translation.height > 120
-        let fast: Bool = value.predictedEndTranslation.height > 320
-        if far || fast {
-            // The offset stays (reset by the next open): the card shrinks into the mini player from where it is.
-            app.closeNowPlaying()
-        } else {
-            springBack()
-        }
-    }
-
-    /// Springs back a drag that ended without `ended`; one that closed the card keeps its offset.
-    static func cancelled(app: AppModel) {
-        guard app.showNowPlaying, NowPlayingSession.shared.dragOffset != 0 else { return }
-        springBack()
-    }
-
-    private static func springBack() {
-        withAnimation(.spring(duration: 0.35)) {
-            NowPlayingSession.shared.dragOffset = 0
-        } completion: {
-            // Not if a new drag started meanwhile.
-            if NowPlayingSession.shared.dragOffset == 0 {
-                NowPlayingSession.shared.lifted = false
-            }
+        .background {
+            // Measured inside the ignore, as `MorphLayer` does: outside it the frame is still the safe area's.
+            Color.clear
+                .onGeometryChange(
+                    for: CGRect.self,
+                    of: { (proxy: GeometryProxy) -> CGRect in proxy.frame(in: .global) },
+                    action: { (frame: CGRect) in app.nowPlayingStage.window = frame }
+                )
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
         }
     }
 }
-
-/// The drag to close moves the whole card, backdrop included, with rounded top corners; nothing fades.
-struct NowPlayingDragOffset: ViewModifier {
-    @Environment(AppModel.self) private var app: AppModel
-
-    func body(content: Content) -> some View {
-        let offset: CGFloat = NowPlayingSession.shared.dragOffset
-        content
-            .offset(y: offset)
-            .clipShape(NowPlayingCardShape(
-                // At rest nothing is clipped, whatever the measurements say: the card is edge to edge. `lifted`
-                // rather than the offset, which a spring back would animate the clip towards.
-                rect: NowPlayingSession.shared.lifted ? app.nowPlayingStage.localWindow.offsetBy(dx: 0, dy: offset) : NowPlayingStage.unclipped,
-                top: min(offset, NowPlayingMetrics.cardRadius),
-                bottom: 0
-            ))
-    }
-}
-
-// MARK: - Card
 
 /// Where Now Playing sits, in global coordinates.
 struct NowPlayingStage: Equatable {
@@ -521,81 +468,138 @@ struct NowPlayingStage: Equatable {
     func local(_ rect: CGRect) -> CGRect {
         rect.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
     }
-}
 
-extension AnyTransition {
-    /// Now Playing grows out of the mini player and shrinks back into it; a crossfade under Reduce Motion.
-    @MainActor static func nowPlayingCard(reduceMotion: Bool) -> AnyTransition {
-        reduceMotion ? AnyTransition.opacity : AnyTransition.modifier(
-            active: NowPlayingCardTransition(progress: 0),
-            identity: NowPlayingCardTransition(progress: 1)
-        )
+    /// The mini player's frame in local coordinates when it is laid out and mostly on screen.
+    static func source(_ frame: CGRect, in stage: NowPlayingStage) -> CGRect? {
+        let seen: CGRect = frame.intersection(stage.window)
+        guard !stage.window.isEmpty, frame.width > 1, frame.height > 1, !seen.isNull,
+              seen.width * seen.height >= frame.width * frame.height / 2 else { return nil }
+        return stage.local(frame)
     }
 }
 
-/// Now Playing between the mini player (0) and the window (1). The card grows from the bar's frame while the
-/// player stays at its resting size and place inside it, so the cover is where the artwork flight
-/// (`MorphCoordinator`) lands from the first frame and nothing is laid out or blurred per frame. Geometry is
-/// read here rather than captured in the transition, so a close after a rotation lands on the current bar.
-private struct NowPlayingCardTransition: ViewModifier, Animatable {
+/// A cover the moving cover starts from or lands on.
+struct NowPlayingCoverSlot {
+    var frame: CGRect = CGRect.zero
+    var radius: CGFloat = 0
+    /// The shadow's blur; its offset is half of it.
+    var shadow: CGFloat = 0
+}
+
+/// Now Playing between the mini player (0) and the window (1), plus a drag to close (`lift`). The player is laid
+/// out once at full size and only scaled, moved and clipped here, so no frame relays it out. The backdrop shows
+/// early and the controls late, over a glass card that grows out of the bar's; the cover is one picture that
+/// travels between the bar's and Now Playing's while both real ones are hidden. Geometry is read per frame, so a
+/// close after a rotation, or with the tab bar changing size, lands on the bar where it is.
+struct NowPlayingSurface: ViewModifier, Animatable {
+    static let space: String = "nowPlaying"
+
     var progress: CGFloat
+    var lift: CGFloat
 
     @Environment(AppModel.self) private var app: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion: Bool
 
-    var animatableData: CGFloat {
-        get { progress }
-        set { progress = newValue }
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(progress, lift) }
+        set {
+            progress = newValue.first
+            lift = newValue.second
+        }
     }
 
     func body(content: Content) -> some View {
         let stage: NowPlayingStage = app.nowPlayingStage
         let window: CGRect = stage.localWindow
-        let drag: CGFloat = NowPlayingSession.shared.dragOffset
-        let mini: CGRect? = NowPlayingCardTransition.source(app.miniPlayerFrame, in: stage)
-        // Without a bar: slide up from below at full size.
-        let start: CGRect = mini ?? window.offsetBy(dx: 0, dy: window.height)
         let settled: CGFloat = min(max(progress, 0), 1)
-        let resting: CGRect = window.offsetBy(dx: 0, dy: drag)
-        // The open spring overshoots: growing past the window is fine, but the slide would lift off the bottom edge.
-        let card: CGRect = NowPlayingCardTransition.lerp(start, resting, mini == nil ? settled : max(progress, 0))
-        let collapse: CGFloat = NowPlayingMetrics.cardRadius * (1 - settled)
-        let cap: CGFloat = min(card.width, card.height) / 2
-        // The contents surface from the bar's colour as the card grows and sink back into it as it lands.
-        let veil: Double = mini == nil ? 0 : 1 - NowPlayingCardTransition.smoothstep(0.1, 0.6, settled)
-        let fade: Double = mini == nil ? 1 : NowPlayingCardTransition.smoothstep(0, 0.2, settled)
-        return content
-            // Only the slide without a bar moves the content; the inner drag offset has already moved it by `drag`.
-            .offset(y: mini == nil ? card.minY - resting.minY : 0)
-            .overlay {
-                NowPlayingSession.shared.knockout
-                    .opacity(veil)
-                    .ignoresSafeArea()
+        let resting: CGRect = window.offsetBy(dx: 0, dy: lift)
+        let mini: CGRect? = reduceMotion ? nil : NowPlayingStage.source(app.miniPlayerFrame, in: stage)
+        // Under Reduce Motion it fades in place; without a bar it slides up from below at full size.
+        let start: CGRect = mini ?? (reduceMotion ? resting : resting.offsetBy(dx: 0, dy: window.height))
+        // An open's overshoot grows past the window, which is fine; a close's is held at the bar.
+        let card: CGRect = NowPlayingSurface.lerp(start, resting, mini == nil ? settled : max(progress, 0))
+        let measured: Bool = !stage.window.isEmpty
+        let scale: CGFloat = measured && mini != nil ? card.width / window.width : 1
+        let moving: Bool = progress != 1 || lift != 0
+        let cardRadius: CGFloat = NowPlayingMetrics.cardRadius
+        let radius: CGFloat = min(
+            NowPlayingSurface.lerp(mini.map { (bar: CGRect) -> CGFloat in bar.height / 2 } ?? cardRadius, cardRadius, settled),
+            min(card.width, card.height) / 2
+        )
+        let fades: Bool = mini == nil && reduceMotion
+        let backdrop: Double = mini == nil ? (fades ? Double(settled) : 1) : NowPlayingSurface.smoothstep(0.02, 0.35, settled)
+        let foreground: Double = mini == nil ? (fades ? Double(settled) : 1) : NowPlayingSurface.smoothstep(0.45, 0.9, settled)
+        return ZStack {
+            NowPlayingBackdrop()
+                .ignoresSafeArea()
+                .environment(\.colorScheme, ColorScheme.dark)
+                .opacity(backdrop)
+            content
+                .opacity(foreground)
+        }
+        .contentShape(.rect)
+        .modifier(NowPlayingDrag())
+        .scaleEffect(scale, anchor: .topLeading)
+        .offset(x: card.minX - scale * window.minX, y: card.minY - scale * window.minY)
+        // At rest nothing is clipped, whatever the measurements say: the player is edge to edge.
+        .clipShape(NowPlayingCardShape(rect: moving && measured ? card : NowPlayingStage.unclipped, radius: moving ? radius : 0))
+        .background(alignment: .topLeading) {
+            // Over the bar's own glass at first, then under the backdrop as that fades in: the bar seems to grow.
+            if mini != nil && settled > 0.01 && settled < 0.4 {
+                Color.clear
+                    .frame(width: card.width, height: card.height)
+                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+                    .offset(x: card.minX, y: card.minY)
+                    .opacity(NowPlayingSurface.smoothstep(0.01, 0.08, settled) * (1 - NowPlayingSurface.smoothstep(0.3, 0.4, settled)))
+                    .transition(.identity)
                     .allowsHitTesting(false)
             }
-            .clipShape(NowPlayingCardShape(
-                rect: progress >= 1 && !NowPlayingSession.shared.lifted ? NowPlayingStage.unclipped : card,
-                top: min(max(min(drag, NowPlayingMetrics.cardRadius), collapse), cap),
-                bottom: min(collapse, cap)
-            ))
-            .opacity(fade)
-            // A closing card lets taps through to the bar, which reopens it.
-            .allowsHitTesting(progress > 0.95)
+        }
+        .overlay(alignment: .topLeading) {
+            cover(settled: settled, stage: stage)
+        }
+        .opacity(progress <= 0 && !app.nowPlayingFlight ? 0 : 1)
+        // A closing player lets taps through to the bar, which reopens it.
+        .allowsHitTesting(app.showNowPlaying && progress > 0.95)
+        .accessibilityHidden(!app.showNowPlaying)
+        .accessibilityAddTraits(app.showNowPlaying ? AccessibilityTraits.isModal : AccessibilityTraits())
+        // Turns false at the end of a close, not at its start; the margin ignores the spring's rebound.
+        .environment(\.nowPlayingShown, app.showNowPlaying || progress > 0.01)
     }
 
-    /// The bar's frame in local coordinates when it is laid out and mostly on screen.
-    private static func source(_ frame: CGRect, in stage: NowPlayingStage) -> CGRect? {
-        let seen: CGRect = frame.intersection(stage.window)
-        guard frame.width > 1, frame.height > 1, !seen.isNull,
-              seen.width * seen.height >= frame.width * frame.height / 2 else { return nil }
-        return stage.local(frame)
+    /// The one cover between the bar's and Now Playing's; mounted throughout so that it never starts empty.
+    private func cover(settled: CGFloat, stage: NowPlayingStage) -> some View {
+        let session: NowPlayingSession = NowPlayingSession.shared
+        let from: NowPlayingCoverSlot = session.miniCover
+        let to: NowPlayingCoverSlot = session.bigCover
+        let frame: CGRect = NowPlayingSurface.lerp(stage.local(from.frame), to.frame.offsetBy(dx: 0, dy: lift), settled)
+        let picture: Image? = session.coverPicture.picture ?? session.miniPicture.picture
+        return ZStack {
+            if let picture {
+                picture.resizable().aspectRatio(contentMode: .fill)
+            } else {
+                Rectangle().fill(.quaternary)
+            }
+        }
+        .frame(width: max(frame.width, 0), height: max(frame.height, 0))
+        .clipShape(RoundedRectangle(cornerRadius: NowPlayingSurface.lerp(from.radius, to.radius, settled), style: .continuous))
+        .shadow(color: Color.black.opacity(0.3 * Double(settled)), radius: to.shadow * settled, x: 0, y: to.shadow / 2 * settled)
+        .offset(x: frame.minX, y: frame.minY)
+        .opacity(app.nowPlayingFlight ? 1 : 0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private static func lerp(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat {
+        a + (b - a) * t
     }
 
     private static func lerp(_ a: CGRect, _ b: CGRect, _ t: CGFloat) -> CGRect {
         CGRect(
-            x: a.minX + (b.minX - a.minX) * t,
-            y: a.minY + (b.minY - a.minY) * t,
-            width: a.width + (b.width - a.width) * t,
-            height: a.height + (b.height - a.height) * t
+            x: lerp(a.minX, b.minX, t),
+            y: lerp(a.minY, b.minY, t),
+            width: lerp(a.width, b.width, t),
+            height: lerp(a.height, b.height, t)
         )
     }
 
@@ -606,57 +610,199 @@ private struct NowPlayingCardTransition: ViewModifier, Animatable {
 }
 
 /// A rounded rect drawn where `rect` says rather than in the view's bounds: Now Playing's backdrop reaches past
-/// its safe-area bounds, so its clip must too.
+/// its safe-area bounds, so its clip must too. Not animatable: `NowPlayingSurface` gives it every frame's values.
 struct NowPlayingCardShape: Shape {
     var rect: CGRect
-    var top: CGFloat
-    var bottom: CGFloat
+    var radius: CGFloat
 
-    var animatableData: AnimatablePair<CGRect.AnimatableData, AnimatablePair<CGFloat, CGFloat>> {
-        get { AnimatablePair(rect.animatableData, AnimatablePair(top, bottom)) }
-        set {
-            rect.animatableData = newValue.first
-            top = newValue.second.first
-            bottom = newValue.second.second
+    func path(in _: CGRect) -> Path {
+        RoundedRectangle(cornerRadius: radius, style: RoundedCornerStyle.continuous).path(in: rect)
+    }
+}
+
+/// Reports one of Now Playing's covers as where the moving cover lands, keeps its picture for it, and hides it
+/// while that flies.
+struct NowPlayingCoverReporter: ViewModifier {
+    let radius: CGFloat
+    var shadow: CGFloat = 0
+    /// In the stacked layouts the cover is either the big artwork (true) or the header's (false), and both exist
+    /// while the panel changes: only the one for the panel now chosen reports, not the one on its way out.
+    var artworkPanel: Bool? = nil
+
+    @Environment(AppModel.self) private var app: AppModel
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.morphAnchor, NowPlayingSession.shared.coverPicture)
+            .opacity(app.nowPlayingFlight ? 0 : 1)
+            .animation(nil, value: app.nowPlayingFlight)
+            .onGeometryChange(
+                for: CGRect.self,
+                of: { (proxy: GeometryProxy) -> CGRect in proxy.frame(in: .named(NowPlayingSurface.space)) },
+                action: { (frame: CGRect) in
+                    if let artworkPanel, artworkPanel != (app.nowPlayingPanel == NowPlayingPanel.artwork) {
+                        return
+                    }
+                    NowPlayingSession.shared.bigCover = NowPlayingCoverSlot(frame: frame, radius: radius, shadow: shadow)
+                }
+            )
+    }
+}
+
+// MARK: - Dismiss drag
+
+/// Dragging down anywhere on Now Playing moves the whole player with the finger, at full size with rounded
+/// corners; letting go far enough or with a flick shrinks it into the mini player at the drag's speed. A drag
+/// takes part only if it starts downwards rather than sideways (sliders, the artwork's track swipe), and over
+/// the lyrics or the queue only while that list is at its top.
+private struct NowPlayingDrag: ViewModifier {
+    @Environment(AppModel.self) private var app: AppModel
+    /// Also reset by a drag the system cancelled (Control Center, a call), which never reaches `onEnded`.
+    @GestureState private var active: Bool = false
+    @State private var decided: Bool = false
+    /// The translation when the drag took part: the player follows from there, without a jump.
+    @State private var engaged: CGSize?
+
+    func body(content: Content) -> some View {
+        content.simultaneousGesture(
+            // Global: the player moves with the drag, which would feed back into a local translation.
+            DragGesture(minimumDistance: 10, coordinateSpace: .global)
+                .updating($active) { (_: DragGesture.Value, state: inout Bool, _: inout Transaction) in
+                    state = true
+                }
+                .onChanged { (value: DragGesture.Value) in
+                    if !decided {
+                        decided = true
+                        if starts(value) {
+                            engaged = value.translation
+                            NowPlayingSession.shared.dragging = true
+                        }
+                    }
+                    guard let engaged else { return }
+                    let down: CGFloat = value.translation.height - engaged.height
+                    // Upwards it only gives a little.
+                    NowPlayingSession.shared.dragOffset = down >= 0 ? down : -pow(-down, 0.7)
+                }
+                .onEnded { (value: DragGesture.Value) in
+                    if let engaged {
+                        let lift: CGFloat = NowPlayingSession.shared.dragOffset
+                        let predicted: CGFloat = value.predictedEndTranslation.height - engaged.height
+                        let speed: CGFloat = value.velocity.height
+                        // Not on an upward flick, even past the distance.
+                        if (lift > 120 && speed > -300) || (predicted > 320 && speed > 0) {
+                            app.closeNowPlaying(velocity: speed)
+                            // Still frozen: the close has already cleared `nowPlayingOpened`.
+                            NowPlayingDrag.stopDragging()
+                        } else {
+                            NowPlayingDrag.springBack(speed: speed)
+                        }
+                    }
+                    end()
+                }
+        )
+        .onChange(of: active) { (_: Bool, now: Bool) in
+            guard !now else { return }
+            if engaged != nil {
+                if app.showNowPlaying {
+                    NowPlayingDrag.springBack(speed: 0)
+                } else {
+                    NowPlayingDrag.stopDragging()
+                }
+            }
+            end()
         }
     }
 
-    func path(in _: CGRect) -> Path {
-        UnevenRoundedRectangle(
-            topLeadingRadius: top,
-            bottomLeadingRadius: bottom,
-            bottomTrailingRadius: bottom,
-            topTrailingRadius: top,
-            style: RoundedCornerStyle.continuous
-        )
-        .path(in: rect)
+    /// `dragging` is left set here: the background stays frozen until the spring back or the close takes over.
+    private func end() {
+        decided = false
+        engaged = nil
+    }
+
+    private static func stopDragging() {
+        if NowPlayingSession.shared.dragging {
+            NowPlayingSession.shared.dragging = false
+        }
+    }
+
+    private func starts(_ value: DragGesture.Value) -> Bool {
+        let translation: CGSize = value.translation
+        guard app.showNowPlaying, translation.height > 0, translation.height > abs(translation.width) else { return false }
+        if app.nowPlayingPanel == NowPlayingPanel.artwork {
+            return true
+        }
+        let session: NowPlayingSession = NowPlayingSession.shared
+        return session.panelAtTop || !session.panelListFrame.contains(value.startLocation)
+    }
+
+    /// `speed` is downwards, away from rest: the spring starts against it, as a share of the way back per second.
+    private static func springBack(speed: CGFloat) {
+        let lift: CGFloat = NowPlayingSession.shared.dragOffset
+        let velocity: CGFloat = lift > 1 ? min(max(-speed / lift, -6), 6) : 0
+        withAnimation(.interpolatingSpring(duration: 0.35, bounce: 0.1, initialVelocity: Double(velocity))) {
+            NowPlayingSession.shared.dragOffset = 0
+        } completion: {
+            // A new drag that has moved the player keeps it frozen.
+            if NowPlayingSession.shared.dragOffset == 0 {
+                NowPlayingDrag.stopDragging()
+            }
+        }
     }
 }
 
 extension EnvironmentValues {
-    /// The scheme outside Now Playing's dark override, for sheets opened from inside it.
+    /// The scheme outside Now Playing's dark environment, for sheets opened from inside it.
     @Entry var systemColorScheme: ColorScheme = ColorScheme.dark
+    /// False while Now Playing is closed (it stays built): lyrics and the queue stop following playback.
+    @Entry var nowPlayingShown: Bool = true
 }
 
-/// Now Playing is dark in light mode too, but a SwiftUI scheme does not reach the status bar. Once it has opened
-/// and until it starts closing, the window is made dark so that the status bar draws light; the page below only
-/// changes scheme while it is hidden.
+/// Now Playing is dark in light mode too, but a SwiftUI scheme does not reach the status bar. While it is open
+/// and at rest, a window above the app's that takes no touches asks for a light status bar; nothing in the app
+/// changes traits. If that window turns out not to set the style, the fallback is
+/// `SettingsAppearance.apply(covers ? "ON" : AppSettings.shared.text(TextSetting.darkMode))` here, which
+/// re-renders the app on each change.
 @MainActor
 enum NowPlayingStatusBar {
-    static func update(_ app: AppModel, covers: Bool) {
-        app.nowPlayingCovers = covers
-        SettingsAppearance.apply(covers ? "ON" : AppSettings.shared.text(TextSetting.darkMode))
+    private static var window: UIWindow?
+
+    static func update(covers: Bool) {
+        if covers && window == nil {
+            let scenes: [UIWindowScene] = UIApplication.shared.connectedScenes.compactMap { (scene: UIScene) -> UIWindowScene? in scene as? UIWindowScene }
+            guard let scene: UIWindowScene = scenes.first(where: { (scene: UIWindowScene) -> Bool in scene.activationState == .foregroundActive }) ?? scenes.first else { return }
+            let overlay: UIWindow = NowPlayingStatusWindow(windowScene: scene)
+            overlay.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue + 1)
+            overlay.isUserInteractionEnabled = false
+            overlay.accessibilityElementsHidden = true
+            overlay.rootViewController = NowPlayingStatusController()
+            window = overlay
+        }
+        // Hidden rather than restyled when closed, so that it never decides the style of the app's own pages.
+        window?.isHidden = !covers
+        window?.rootViewController?.setNeedsStatusBarAppearanceUpdate()
     }
 
-    /// For a sheet that the dark window would reach: the app's own scheme while it covers, otherwise none
-    /// (the window's). The scene's traits are not overridden, so they still give the system's scheme.
-    static func sheetScheme(_ app: AppModel) -> ColorScheme? {
-        guard app.nowPlayingCovers else { return nil }
-        if let chosen: ColorScheme = AppSettings.shared.colorScheme {
-            return chosen
-        }
-        let scene: UIWindowScene? = UIApplication.shared.connectedScenes.compactMap { (scene: UIScene) -> UIWindowScene? in scene as? UIWindowScene }.first
-        return scene?.traitCollection.userInterfaceStyle == UIUserInterfaceStyle.dark ? ColorScheme.dark : ColorScheme.light
+    /// For sheets inside Now Playing; nothing overrides the app's scheme any more.
+    static func sheetScheme(_: AppModel) -> ColorScheme? {
+        nil
+    }
+}
+
+private final class NowPlayingStatusWindow: UIWindow {
+    override func hitTest(_: CGPoint, with _: UIEvent?) -> UIView? {
+        nil
+    }
+}
+
+private final class NowPlayingStatusController: UIViewController {
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        UIStatusBarStyle.lightContent
+    }
+
+    override func loadView() {
+        view = UIView()
+        view.backgroundColor = UIColor.clear
+        view.isUserInteractionEnabled = false
     }
 }
 
@@ -684,8 +830,9 @@ struct NowPlayingBackdrop: View {
         let chosen: String = settings.text(TextSetting.playerBackgroundStyle)
         // The blurred and warped covers give way to the plain gradient.
         let style: String = reduceTransparency && (chosen == "BLUR" || chosen == "DYNAMIC") ? "GRADIENT" : chosen
-        // Still while the card grows or shrinks: the shader is not redrawn on top of every frame of the transition.
-        let still: Bool = !app.nowPlayingOpened
+        // Still while the player moves or its panel changes: the shader is not redrawn under every frame of that.
+        let session: NowPlayingSession = NowPlayingSession.shared
+        let still: Bool = !app.nowPlayingOpened || session.dragging || session.panelChanging
         let brightness: Float = settings.float(FloatSetting.dynamicBackgroundBrightness)
         let beat: Float = settings.isOn(BoolSetting.dynamicBackgroundBeat) && !reduceMotion
             ? settings.float(FloatSetting.dynamicBackgroundBeatStrength) : 0
@@ -834,12 +981,6 @@ struct NowPlayingStackedLayout: View {
                 .padding(.top, isPad ? 16 : 10)
                 .padding(.bottom, isPad ? 14 : 4)
         }
-        .background(alignment: .top) {
-            if isPad && showsArtwork {
-                NowPlayingFullBleedArt()
-                    .transition(.opacity)
-            }
-        }
     }
 
     private var margin: CGFloat {
@@ -858,16 +999,11 @@ struct NowPlayingStackedLayout: View {
     @ViewBuilder
     private var top: some View {
         if showsArtwork {
-            if isPad {
-                // The artwork is the full-bleed background here; this keeps its place and takes the drag.
-                Color.clear
-                    .contentShape(.rect)
-            } else {
-                NowPlayingArtwork(namespace: namespace)
-                    .padding(.horizontal, NowPlayingMetrics.artworkMargin)
-                    .padding(.top, 24)
-                    .padding(.bottom, 8)
-            }
+            // On iPad the cover takes the column's width, as the title and controls do; it shrinks only when the height runs out.
+            NowPlayingArtwork(namespace: namespace, maxSide: isPad ? CGFloat.infinity : Theme.Size.nowPlayingArtwork + 160)
+                .padding(.horizontal, columnMargin)
+                .padding(.top, 24)
+                .padding(.bottom, 8)
         } else {
             panel
         }
@@ -875,7 +1011,7 @@ struct NowPlayingStackedLayout: View {
 
     private var panel: some View {
         VStack(spacing: 0) {
-            NowPlayingCompactHeader(namespace: isPad ? nil : namespace, showsCircles: isPad)
+            NowPlayingCompactHeader(namespace: namespace, showsCircles: isPad)
                 .padding(.horizontal, margin - 2)
                 .padding(.top, 24)
             if app.nowPlayingPanel == NowPlayingPanel.lyrics {
@@ -1058,6 +1194,7 @@ struct NowPlayingPadLandscapeLayout: View {
 struct NowPlayingCoverImage: View {
     let radius: CGFloat
     let namespace: Namespace.ID?
+    var pixels: Int = NowPlayingMetrics.coverPixels
 
     @Environment(PlayerModel.self) private var player: PlayerModel
 
@@ -1070,7 +1207,7 @@ struct NowPlayingCoverImage: View {
     }
 
     private var base: NowPlayingCover {
-        NowPlayingCover(url: player.current?.artworkUrl, radius: radius, video: player.currentHasVideoFrame)
+        NowPlayingCover(url: player.current?.artworkUrl, radius: radius, video: player.currentHasVideoFrame, pixels: pixels)
     }
 }
 
@@ -1079,89 +1216,50 @@ struct NowPlayingCover: View {
     let url: String?
     let radius: CGFloat
     var video: Bool = false
+    var pixels: Int = NowPlayingMetrics.coverPixels
 
     var body: some View {
         Color.clear
             .aspectRatio(video ? 16.0 / 9.0 : 1, contentMode: .fit)
             .overlay {
-                RemoteImage(url: url, pixels: NowPlayingMetrics.coverPixels, video: video)
+                RemoteImage(url: url, pixels: pixels, video: video)
             }
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
 }
 
-/// The big artwork; it shrinks while paused. A horizontal drag skips to the next (left) or previous
-/// (right) track, a vertical one drags the cover closed.
+/// The big artwork; it shrinks while paused. A sideways drag skips to the next (left) or previous (right)
+/// track: the title slides as in the mini player and the cover cross-fades.
 struct NowPlayingArtwork: View {
     var namespace: Namespace.ID? = nil
     var maxSide: CGFloat = Theme.Size.nowPlayingArtwork + 160
 
-    @Environment(AppModel.self) private var app: AppModel
     @Environment(PlayerModel.self) private var player: PlayerModel
-    @State private var dragX: CGFloat = 0
-    /// Decided by the first movement of a drag and kept until the finger lifts.
-    @State private var dragAxis: Axis?
-    /// Where the drag that chose `dragAxis` began; a cancelled drag never reaches `onEnded`.
-    @State private var dragStart: CGPoint?
-    /// Unlike `dragAxis`, also reset by a cancelled drag.
-    @GestureState private var dragging: Bool = false
-    /// The last skip was a swipe to the previous track: the new cover enters from the left.
-    @State private var backwards: Bool = false
 
     var body: some View {
-        matched
-            .frame(maxWidth: maxSide, maxHeight: maxSide)
-            .shadow(color: Color.black.opacity(0.3), radius: player.isPlaying ? 24 : 14, x: 0, y: player.isPlaying ? 12 : 7)
-            .scaleEffect(player.isPlaying ? 1.0 : NowPlayingMetrics.pausedScale)
-            .animation(.spring(duration: 0.45, bounce: 0.25), value: player.isPlaying)
-            .offset(x: dragX)
-            .contentShape(.rect)
-            .gesture(drag)
-            .onChange(of: dragging) { (_: Bool, now: Bool) in
-                // A cancelled drag never reached `onEnded`, which clears `dragAxis`.
-                guard !now, let axis: Axis = dragAxis else { return }
-                dragAxis = nil
-                if axis == Axis.horizontal {
-                    withAnimation(.spring(duration: 0.4, bounce: 0.1)) {
-                        dragX = 0
-                    }
-                } else {
-                    NowPlayingDismissDrag.cancelled(app: app)
-                }
-            }
-            .task(id: player.currentID) {
-                // After the slide has finished; a skip from the buttons enters from the right again.
-                try? await Task.sleep(for: .milliseconds(600))
-                if !Task.isCancelled {
-                    backwards = false
-                }
-            }
-            .accessibilityHidden(true)
-    }
-
-    @ViewBuilder
-    private var matched: some View {
         // The paused cover is drawn scaled; its radius and shadow scale with it.
         let scale: CGFloat = player.isPlaying ? 1.0 : NowPlayingMetrics.pausedScale
-        let anchored = covers.morphAnchor(
-            MorphID.nowPlaying,
-            role: MorphRole.cover,
-            style: MorphStyle(
-                radius: Theme.Radius.nowPlayingArtwork * scale,
-                shadow: MorphShadow(color: Color.black.opacity(0.3), radius: (player.isPlaying ? 24 : 14) * scale, y: (player.isPlaying ? 12 : 7) * scale)
-            )
-        )
-        // The slot stays square; a music video's 16:9 cover is centred in it and is the frame that flies.
+        let shadow: CGFloat = player.isPlaying ? 24 : 14
+        // The slot stays square; a music video's 16:9 cover is centred in it and is the frame the moving cover lands on.
         Color.clear
             .aspectRatio(1, contentMode: .fit)
             .overlay {
-                // The anchor and the matched geometry sit on the container: during a slide two covers exist at once.
+                // The reporter and the matched geometry sit on the container: during a cross-fade two covers exist at once.
+                // With a namespace it is the stacked layout's, which gives way to the header.
+                let reported = covers.modifier(NowPlayingCoverReporter(radius: Theme.Radius.nowPlayingArtwork * scale, shadow: shadow * scale, artworkPanel: namespace == nil ? nil : true))
                 if let namespace {
-                    anchored.matchedGeometryEffect(id: "nowPlayingCover", in: namespace)
+                    reported.matchedGeometryEffect(id: "nowPlayingCover", in: namespace)
                 } else {
-                    anchored
+                    reported
                 }
             }
+            .frame(maxWidth: maxSide, maxHeight: maxSide)
+            .shadow(color: Color.black.opacity(0.3), radius: shadow, x: 0, y: shadow / 2)
+            .scaleEffect(scale)
+            .animation(.spring(duration: 0.45, bounce: 0.25), value: player.isPlaying)
+            .contentShape(.rect)
+            .nowPlayingTrackSwipe()
+            .accessibilityHidden(true)
     }
 
     private var covers: some View {
@@ -1169,117 +1267,57 @@ struct NowPlayingArtwork: View {
             NowPlayingCover(url: player.current?.artworkUrl, radius: Theme.Radius.nowPlayingArtwork, video: player.currentHasVideoFrame)
                 // Keyed by the artwork: the next song of the same album leaves the cover still.
                 .id(player.current?.artworkUrl ?? player.currentID ?? "")
-                .transition(slide)
+                .transition(.opacity)
         }
-        .animation(.spring(duration: 0.4, bounce: 0.1), value: player.current?.artworkUrl ?? player.currentID)
-    }
-
-    private var slide: AnyTransition {
-        let enter: Edge = backwards ? Edge.leading : Edge.trailing
-        let leave: Edge = backwards ? Edge.trailing : Edge.leading
-        return AnyTransition.asymmetric(
-            insertion: AnyTransition.move(edge: enter).combined(with: AnyTransition.opacity),
-            removal: AnyTransition.move(edge: leave).combined(with: AnyTransition.opacity)
-        )
-    }
-
-    private var drag: some Gesture {
-        // Global: the artwork (and, while dismissing, the whole cover) moves under the finger.
-        DragGesture(minimumDistance: 12, coordinateSpace: .global)
-            .updating($dragging) { (_: DragGesture.Value, state: inout Bool, _: inout Transaction) in
-                state = true
-            }
-            .onChanged { (value: DragGesture.Value) in
-                let x: CGFloat = value.translation.width
-                if dragAxis == nil || dragStart != value.startLocation {
-                    dragStart = value.startLocation
-                    let horizontal: Bool = abs(x) > abs(value.translation.height) * 1.5
-                    dragAxis = horizontal ? Axis.horizontal : Axis.vertical
-                }
-                if dragAxis == Axis.horizontal {
-                    dragX = canSkip(x) ? x : x * 0.25
-                } else {
-                    NowPlayingDismissDrag.changed(value)
-                }
-            }
-            .onEnded { (value: DragGesture.Value) in
-                let axis: Axis? = dragAxis
-                dragAxis = nil
-                if axis == Axis.horizontal {
-                    endSwipe(value)
-                } else {
-                    NowPlayingDismissDrag.ended(value, app: app)
-                }
-            }
-    }
-
-    /// Whether a drag by `x` may skip: swiping is on and there is a track that way (left: next, right: previous).
-    private func canSkip(_ x: CGFloat) -> Bool {
-        guard AppSettings.shared.isOn(BoolSetting.swipeThumbnail), !player.isGuest else { return false }
-        return x < 0 ? player.hasNext : player.hasPrevious
-    }
-
-    private func endSwipe(_ value: DragGesture.Value) {
-        let x: CGFloat = value.translation.width
-        let predicted: CGFloat = value.predictedEndTranslation.width
-        let far: Bool = abs(x) > NowPlayingMetrics.swipeCommit
-        let flick: Bool = abs(predicted) > 300 && predicted * x > 0
-        if (far || flick) && canSkip(x) {
-            backwards = x > 0
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            if x > 0 {
-                // Not `previous()`, which restarts the track once it is a few seconds in.
-                IosPlayer.shared.jumpTo(index: player.state.index - 1)
-            } else {
-                player.next()
-            }
-        }
-        withAnimation(.spring(duration: 0.4, bounce: 0.1)) {
-            dragX = 0
-        }
+        .animation(.easeInOut(duration: 0.3), value: player.current?.artworkUrl ?? player.currentID)
     }
 }
 
-/// Narrow or portrait iPad windows: the cover edge to edge at the top, its lower part dissolving into the background.
-struct NowPlayingFullBleedArt: View {
+extension View {
+    /// A sideways drag here skips tracks through `NowPlayingSession.pager`; a downward one is left to the drag to close.
+    func nowPlayingTrackSwipe() -> some View {
+        modifier(NowPlayingTrackSwipe())
+    }
+}
+
+private struct NowPlayingTrackSwipe: ViewModifier {
     @Environment(PlayerModel.self) private var player: PlayerModel
+    /// Decided by the first movement of a drag and kept until the finger lifts.
+    @State private var horizontal: Bool?
+    /// The translation when the swipe was decided: the title follows from there, without a jump.
+    @State private var startX: CGFloat = 0
+    /// Also reset by a cancelled drag, which never reaches `onEnded`.
+    @GestureState private var dragging: Bool = false
 
-    var body: some View {
-        GeometryReader { full in
-            let slot: CGSize = CGSize(width: full.size.width, height: NowPlayingFullBleedArt.height(in: full.size))
-            let video: Bool = player.currentHasVideoFrame
-            let art: CGSize = video ? NowPlayingFullBleedArt.videoSize(in: slot) : slot
-            RemoteImage(url: player.current?.artworkUrl, pixels: NowPlayingMetrics.coverPixels, video: video)
-                .frame(width: art.width, height: art.height)
-                .clipped()
-                .morphAnchor(MorphID.nowPlaying, role: MorphRole.cover, style: MorphStyle(fade: MorphFade.bottom(from: 0.82)))
-                .mask {
-                    LinearGradient(
-                        stops: [
-                            Gradient.Stop(color: Color.black, location: 0),
-                            Gradient.Stop(color: Color.black, location: 0.82),
-                            Gradient.Stop(color: Color.clear, location: 1)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                }
-                .frame(width: slot.width, height: slot.height)
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
-    /// Leaves room for the title, the control stack and the bottom bar below the artwork.
-    static func height(in size: CGSize) -> CGFloat {
-        min(size.width, max(200, size.height - 390))
-    }
-
-    /// The largest 16:9 frame inside `slot`.
-    static func videoSize(in slot: CGSize) -> CGSize {
-        let width: CGFloat = min(slot.width, slot.height * 16.0 / 9.0)
-        return CGSize(width: width, height: width * 9.0 / 16.0)
+    func body(content: Content) -> some View {
+        content
+            .gesture(
+                // Global: the whole player moves while it is dragged closed.
+                DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                    .updating($dragging) { (_: DragGesture.Value, state: inout Bool, _: inout Transaction) in
+                        state = true
+                    }
+                    .onChanged { (value: DragGesture.Value) in
+                        if horizontal == nil {
+                            horizontal = AppSettings.shared.isOn(BoolSetting.swipeThumbnail)
+                                && abs(value.translation.width) > abs(value.translation.height) * 1.5
+                            startX = value.translation.width
+                        }
+                        if horizontal == true {
+                            NowPlayingSession.shared.pager.changed(value.translation.width - startX, player: player)
+                        }
+                    }
+                    .onEnded { (value: DragGesture.Value) in
+                        if horizontal == true {
+                            NowPlayingSession.shared.pager.ended(value, player: player)
+                        }
+                    }
+            )
+            .onChange(of: dragging) { (_: Bool, now: Bool) in
+                guard !now else { return }
+                horizontal = nil
+                NowPlayingSession.shared.pager.release()
+            }
     }
 }
 
@@ -1315,13 +1353,9 @@ struct NowPlayingCompactHeader: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            // The anchor is inside the frame, so that the cover itself (16:9 for a music video) is the frame that flies.
-            NowPlayingCoverImage(radius: 8, namespace: namespace)
-                .morphAnchor(
-                    MorphID.nowPlaying,
-                    role: MorphRole.cover,
-                    style: MorphStyle(radius: 8, shadow: MorphShadow(color: Color.black.opacity(0.25), radius: 8, y: 4))
-                )
+            // The reporter is inside the frame, so that the cover itself (16:9 for a music video) is where the moving cover lands.
+            NowPlayingCoverImage(radius: 8, namespace: namespace, pixels: NowPlayingMetrics.thumbnailPixels)
+                .modifier(NowPlayingCoverReporter(radius: 8, shadow: 8, artworkPanel: false))
                 .shadow(color: Color.black.opacity(0.25), radius: 8, x: 0, y: 4)
                 .frame(
                     width: Theme.Size.nowPlayingThumbnail * (player.currentHasVideoFrame ? 16.0 / 9.0 : 1),
@@ -1367,48 +1401,37 @@ struct NowPlayingTitleMenu: View {
     @Environment(PlayerModel.self) private var player: PlayerModel
 
     var body: some View {
-        if let track: PlayerTrack = player.current, track.albumId != nil || track.artistId != nil {
-            // The menu's label is an empty area over the text: a menu hides the label it opens from.
-            // Over the visible text only, so the menu opens beside the words and not mid-row.
-            labels.overlay {
-                Menu {
-                    destinations(track)
-                } label: {
-                    Color.clear.contentShape(.rect)
+        let pager: TrackPager = NowPlayingSession.shared.pager
+        Group {
+            if let track: PlayerTrack = player.current, track.albumId != nil || track.artistId != nil {
+                // The menu's label is an empty area over the text: a menu hides the label it opens from.
+                // Over the visible text only, so the menu opens beside the words and not mid-row.
+                NowPlayingTitleLabels(dimsArtist: dimsArtist, large: large).overlay {
+                    Menu {
+                        destinations(track)
+                    } label: {
+                        Color.clear.contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(verbatim: [track.title, track.artist].compactMap { $0 }.joined(separator: ", ")))
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text(verbatim: [track.title, track.artist].compactMap { $0 }.joined(separator: ", ")))
+            } else {
+                NowPlayingTitleLabels(dimsArtist: dimsArtist, large: large)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            labels
-                .frame(maxWidth: .infinity, alignment: .leading)
         }
-    }
-
-    private var labels: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(verbatim: player.current?.title ?? "")
-                .font(titleFont)
-                .foregroundStyle(Color.white)
-                .lineLimit(1)
-                .contentTransition(.opacity)
-            Text(verbatim: player.current?.artist ?? "")
-                .font(large ? Font.title3 : Theme.Fonts.rowTitle)
-                .foregroundStyle(Color.white.opacity(large ? 0.65 : (dimsArtist ? 0.5 : 1.0)))
-                .lineLimit(1)
-                .contentTransition(.opacity)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // Only sideways: accents and descenders may still reach past the line.
+        .padding(.vertical, 8)
+        .clipped()
+        .padding(.vertical, -8)
+        .onGeometryChange(
+            for: CGFloat.self,
+            of: { (proxy: GeometryProxy) -> CGFloat in proxy.size.width },
+            action: { (width: CGFloat) in pager.width = width }
+        )
+        .onChange(of: player.currentID) {
+            pager.settle()
         }
-        // Only a label whose text differs fades.
-        .animation(.snappy(duration: 0.3), value: player.currentID)
-        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-    }
-
-    private var titleFont: Font {
-        if !large {
-            return Theme.Fonts.headline
-        }
-        return NowPlayingMetrics.isPad ? Theme.Fonts.sectionHeader : Font.title3.bold()
     }
 
     @ViewBuilder
@@ -1423,6 +1446,62 @@ struct NowPlayingTitleMenu: View {
             }
         }
         ArtistLinks(artists: PlaybackKt.itemOf(track: track).artists, fallbackId: track.artistId, fallbackName: track.artist, app: app)
+    }
+}
+
+/// The title and artist, apart from the menu over them: a swipe's samples re-render these only.
+private struct NowPlayingTitleLabels: View {
+    let dimsArtist: Bool
+    let large: Bool
+
+    @Environment(PlayerModel.self) private var player: PlayerModel
+
+    var body: some View {
+        labels(NowPlayingSession.shared.pager)
+    }
+
+    /// While the cover is swiped the labels slide as the mini player's do, the neighbour's following; only the
+    /// title moves when the neighbour is by the same artist.
+    private func labels(_ pager: TrackPager) -> some View {
+        let offset: CGFloat = pager.offset
+        let neighbour: PlayerTrack? = offset > 0 ? player.previousTrack : (offset < 0 ? player.nextTrack : nil)
+        let side: CGFloat = offset > 0 ? -pager.width : pager.width
+        let sameArtist: Bool = neighbour != nil && neighbour?.artist == player.current?.artist
+        return ZStack(alignment: .leading) {
+            lines(player.current, shift: offset, artistShift: sameArtist ? 0 : offset)
+            if let neighbour {
+                lines(neighbour, shift: offset + side, artistShift: sameArtist ? nil : offset + side)
+            }
+        }
+        // Only a label whose text differs fades; after a swipe the neighbour is already in place.
+        .animation(pager.committing ? nil : Animation.snappy(duration: 0.3), value: player.currentID)
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+    }
+
+    /// `artistShift` nil: the artist line is left to the current track's.
+    private func lines(_ track: PlayerTrack?, shift: CGFloat, artistShift: CGFloat?) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(verbatim: track?.title ?? "")
+                .font(titleFont)
+                .foregroundStyle(Color.white)
+                .lineLimit(1)
+                .contentTransition(.opacity)
+                .offset(x: shift)
+            Text(verbatim: track?.artist ?? "")
+                .font(large ? Font.title3 : Theme.Fonts.rowTitle)
+                .foregroundStyle(Color.white.opacity(large ? 0.65 : (dimsArtist ? 0.5 : 1.0)))
+                .lineLimit(1)
+                .contentTransition(.opacity)
+                .offset(x: artistShift ?? 0)
+                .opacity(artistShift == nil ? 0 : 1)
+        }
+    }
+
+    private var titleFont: Font {
+        if !large {
+            return Theme.Fonts.headline
+        }
+        return NowPlayingMetrics.isPad ? Theme.Fonts.sectionHeader : Font.title3.bold()
     }
 }
 
@@ -1471,9 +1550,7 @@ struct NowPlayingMoreMenu: View {
             ItemMenu(item: item, app: app, player: player, inNowPlaying: true)
             Section {
                 Button {
-                    withAnimation(.spring(duration: 0.45, bounce: 0.15)) {
-                        app.nowPlayingPanel = NowPlayingPanel.lyrics
-                    }
+                    NowPlayingSession.shared.showPanel(NowPlayingPanel.lyrics, app: app)
                 } label: {
                     Label("lyrics", systemImage: "quote.bubble")
                 }
@@ -1540,7 +1617,8 @@ struct NowPlayingMoreMenu: View {
 
     private var sleepPopover: Binding<Bool> {
         Binding<Bool>(
-            get: { NowPlayingMetrics.isPad && NowPlayingSession.shared.showSleepTimer },
+            // Built while closed too: the iPad mini player's own popover shows the timer then.
+            get: { app.showNowPlaying && NowPlayingMetrics.isPad && NowPlayingSession.shared.showSleepTimer },
             set: { NowPlayingSession.shared.showSleepTimer = $0 }
         )
     }
@@ -1976,9 +2054,7 @@ struct NowPlayingPanelToggle: View {
         let isOn: Bool = app.nowPlayingPanel == panel
         let session: NowPlayingSession = NowPlayingSession.shared
         Button {
-            withAnimation(.spring(duration: 0.45, bounce: 0.15)) {
-                app.nowPlayingPanel = isOn ? NowPlayingPanel.artwork : panel
-            }
+            session.showPanel(isOn ? NowPlayingPanel.artwork : panel, app: app)
         } label: {
             Image(systemName: isOn ? activeImage : systemImage)
                 .font(.system(size: 21, weight: .medium))
@@ -2857,7 +2933,7 @@ extension View {
         .onGeometryChange(for: CGRect.self) { (proxy: GeometryProxy) -> CGRect in
             proxy.frame(in: .global)
         } action: { (frame: CGRect) in
-            NowPlayingDismissDrag.panelListFrame = frame
+            NowPlayingSession.shared.panelListFrame = frame
         }
     }
 }

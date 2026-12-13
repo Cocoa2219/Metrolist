@@ -1,13 +1,12 @@
 import SwiftUI
 import UIKit
 
-// Artwork morphs: the artwork flies between the mini player and the Now Playing cover, and between a
-// tile and the cover of the page it opens, as one copy drawn above everything. Both real ones are hidden
-// while it flies. The page itself is revealed around the flight by `PageReveal`.
+// Artwork morphs: the artwork flies between a tile and the cover of the page it opens, as one copy drawn
+// above everything. Both real ones are hidden while it flies. The page itself is revealed around the flight
+// by `PageReveal`. (Now Playing's cover is moved by `NowPlayingSurface` instead.)
 
 enum MorphID: Hashable {
     case item(String)
-    case nowPlaying
 
     /// The item a page shows.
     init?(_ route: Route) {
@@ -21,12 +20,13 @@ enum MorphID: Hashable {
 }
 
 enum MorphRole {
-    case mini
-    case cover
     /// A tile's artwork, inside an opener.
     case link
     /// The cover (or artist picture) at the top of an item's page.
     case header
+    /// The mini player's and Now Playing's covers: nothing flies from them; they keep their last picture for
+    /// the cover `NowPlayingSurface` moves and for a remount of the same URL.
+    case keeper
 }
 
 struct MorphShadow: Equatable {
@@ -70,7 +70,7 @@ final class MorphAnchor {
     /// The only observed property; read by the anchor's own view.
     var isHidden: Bool = false
     @ObservationIgnored var id: MorphID?
-    @ObservationIgnored var role: MorphRole = MorphRole.mini
+    @ObservationIgnored var role: MorphRole = MorphRole.link
     @ObservationIgnored var style: MorphStyle = MorphStyle()
     @ObservationIgnored var isActive: Bool = true
     /// Global.
@@ -95,6 +95,9 @@ final class MorphAnchor {
     }
 
     var placeholder: Image? {
+        if role == MorphRole.keeper {
+            return imageURL == url ? image : nil
+        }
         // A tile always shows its own image.
         guard role != MorphRole.link, let id: MorphID = id else { return nil }
         return morph?.heldImage(for: id)
@@ -106,6 +109,12 @@ final class MorphAnchor {
             morph?.dropHeld(id)
         }
         self.url = url
+    }
+
+    static func keeper() -> MorphAnchor {
+        let anchor: MorphAnchor = MorphAnchor()
+        anchor.role = MorphRole.keeper
+        return anchor
     }
 
     func loaded(_ image: Image, url: String?) {
@@ -139,23 +148,20 @@ final class MorphPage {
 @MainActor
 @Observable
 final class MorphCoordinator {
-    /// A curve, not a spring: it is exactly at its end when the completion runs, so the swap cannot jump.
-    static let animation: Animation = Animation.timingCurve(0.3, 0.0, 0.1, 1.0, duration: 0.5)
-    /// Album, playlist and artist pages: their reveal and cover flights.
+    /// Album, playlist and artist pages: their reveal and cover flights. A curve, not a spring: it is exactly at
+    /// its end when the completion runs, so the swap cannot jump.
     static let pageAnimation: Animation = Animation.timingCurve(0.3, 0.0, 0.1, 1.0, duration: 0.35)
 
     /// Read by `MorphLayer` only.
     private(set) var flight: MorphFlight?
-    /// Read by mini and cover anchors: hides them from their first body.
+    /// Read by header anchors: hides them from their first body.
     private(set) var hiddenID: MorphID?
 
     /// The overlay's global frame.
     @ObservationIgnored var bounds: CGRect = CGRect.zero
-    @ObservationIgnored private weak var mini: MorphAnchor?
-    @ObservationIgnored private weak var cover: MorphAnchor?
     @ObservationIgnored private var start: MorphAnchor?
     @ObservationIgnored private var landing: MorphAnchor?
-    @ObservationIgnored private var landingRole: MorphRole = MorphRole.cover
+    @ObservationIgnored private var landingRole: MorphRole = MorphRole.header
     /// Close: the landing element is known and fixed.
     @ObservationIgnored private var reverse: Bool = false
     /// The end a reverse flight left; hidden until its overlay is gone.
@@ -171,18 +177,6 @@ final class MorphCoordinator {
     // MARK: Anchors
 
     func register(_ anchor: MorphAnchor) {
-        switch anchor.role {
-        case .mini:
-            if anchor.isActive {
-                mini = anchor
-            } else if mini === anchor {
-                mini = nil
-            }
-        case .cover:
-            cover = anchor
-        case .link, .header:
-            break
-        }
         moved(anchor)
     }
 
@@ -221,7 +215,7 @@ final class MorphCoordinator {
     }
 
     func imageLoaded(_ anchor: MorphAnchor) {
-        if anchor.role == MorphRole.cover || anchor.role == MorphRole.header, let id: MorphID = anchor.id {
+        if anchor.role == MorphRole.header, let id: MorphID = anchor.id {
             dropHeld(id)
         }
         guard var next: MorphFlight = flight, let image: Image = anchor.picture else { return }
@@ -232,25 +226,7 @@ final class MorphCoordinator {
         }
     }
 
-    /// Without a flight: lends the mini player's picture to the Now Playing cover until its own size has loaded.
-    func lendMiniPicture() {
-        guard let picture: Image = mini?.picture else { return }
-        held = (id: MorphID.nowPlaying, image: picture)
-    }
-
     // MARK: Flights
-
-    func beginOpen() {
-        finishNow()
-        guard let from: MorphAnchor = mini, from.isActive else { return }
-        begin(MorphID.nowPlaying, from: from, to: nil, landingRole: MorphRole.cover)
-    }
-
-    func beginClose() {
-        finishNow()
-        guard let from: MorphAnchor = cover, let to: MorphAnchor = mini, to.isActive else { return }
-        begin(MorphID.nowPlaying, from: from, to: to, landingRole: MorphRole.mini)
-    }
 
     /// A tile's artwork flies to the cover of the page it opened. False when nothing flies.
     @discardableResult
@@ -390,8 +366,6 @@ extension EnvironmentValues {
     @Entry var morphHeaderID: MorphID? = nil
     /// Set by `RouteView` on album, playlist and artist pages; their header anchor registers with it.
     @Entry var morphPage: MorphPage? = nil
-    /// Set on the mini player's neighbour rows: they are never the element that flies.
-    @Entry var morphDisabled: Bool = false
 }
 
 extension View {
@@ -413,10 +387,9 @@ private struct MorphAnchorModifier: ViewModifier {
     let active: Bool
 
     @Environment(AppModel.self) private var app: AppModel?
-    @Environment(\.morphDisabled) private var disabled: Bool
 
     func body(content: Content) -> some View {
-        if !disabled, let id, let morph: MorphCoordinator = app?.morph {
+        if let id, let morph: MorphCoordinator = app?.morph {
             content.modifier(MorphAnchored(id: id, role: role, style: style, active: active, morph: morph))
         } else {
             content
@@ -431,10 +404,9 @@ private struct MorphLinkModifier: ViewModifier {
 
     @Environment(AppModel.self) private var app: AppModel?
     @Environment(\.morphSlot) private var slot: MorphSlot?
-    @Environment(\.morphDisabled) private var disabled: Bool
 
     func body(content: Content) -> some View {
-        if let id, !disabled, let slot, let app {
+        if let id, let slot, let app {
             // A radius past half the size clamps to a circle.
             content.modifier(TileSource(slot: slot, id: id, style: MorphStyle(radius: circular ? 10_000 : radius), app: app))
         } else {
@@ -658,8 +630,7 @@ private struct MorphCopy: View {
         guard let target else { return }
         runs += 1
         let run: Int = runs
-        let curve: Animation = flight.id == MorphID.nowPlaying ? MorphCoordinator.animation : MorphCoordinator.pageAnimation
-        withAnimation(curve) {
+        withAnimation(MorphCoordinator.pageAnimation) {
             shown = target
         } completion: {
             if run == runs {

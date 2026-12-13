@@ -1,5 +1,6 @@
 import Shared
 import SwiftUI
+import UIKit
 
 /// The mini player inside the tab bar's bottom accessory (compact width). The system draws the glass
 /// capsule; this is its content, which drops the skip button when the tab bar is minimized.
@@ -21,13 +22,8 @@ struct MiniPlayer: View {
                     .id(track?.artworkUrl)
                     .transition(.opacity)
                     .miniPlayerSharedPart()
-                    .morphAnchor(
-                        MorphID.nowPlaying,
-                        role: MorphRole.mini,
-                        style: MorphStyle(radius: Theme.Radius.miniPlayerArtwork),
-                        // The pager's neighbours carry other tracks.
-                        active: track != nil && track?.id == player.currentID
-                    )
+                    // The pager's neighbours carry other tracks.
+                    .modifier(MiniPlayerCoverReporter(radius: Theme.Radius.miniPlayerArtwork, active: track != nil && track?.id == player.currentID))
                     MiniPlayerLabels(track: track, titleFont: Theme.Fonts.miniPlayerTitle, subtitleFont: Theme.Fonts.miniPlayerSubtitle)
                     Spacer(minLength: 0)
                 }
@@ -260,12 +256,7 @@ struct PadMiniPlayer: View {
                     .id(track?.artworkUrl)
                     .transition(.opacity)
                     .miniPlayerSharedPart()
-                    .morphAnchor(
-                        MorphID.nowPlaying,
-                        role: MorphRole.mini,
-                        style: MorphStyle(radius: 5),
-                        active: track != nil && track?.id == player.currentID
-                    )
+                    .modifier(MiniPlayerCoverReporter(radius: 5, active: track != nil && track?.id == player.currentID))
                 MiniPlayerLabels(track: track, titleFont: Font.subheadline.weight(.semibold), subtitleFont: Font.subheadline)
                 Spacer(minLength: 0)
             }
@@ -369,6 +360,31 @@ private struct MiniPlayerFrameReporter: ViewModifier {
     }
 }
 
+/// The current track's cover in the bar: where Now Playing's moving cover starts and lands, with the picture it
+/// shows until Now Playing's own has loaded. Hidden while that flies.
+private struct MiniPlayerCoverReporter: ViewModifier {
+    let radius: CGFloat
+    let active: Bool
+
+    @Environment(AppModel.self) private var app: AppModel
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.morphAnchor, active ? NowPlayingSession.shared.miniPicture : nil)
+            .opacity(active && app.nowPlayingFlight ? 0 : 1)
+            .animation(nil, value: app.nowPlayingFlight)
+            .onGeometryChange(
+                for: CGRect.self,
+                of: { (proxy: GeometryProxy) -> CGRect in proxy.frame(in: .global) },
+                action: { (frame: CGRect) in
+                    if active {
+                        NowPlayingSession.shared.miniCover = NowPlayingCoverSlot(frame: frame, radius: radius)
+                    }
+                }
+            )
+    }
+}
+
 private struct MiniPlayerBarDrag: ViewModifier {
     @Environment(PlayerModel.self) private var player: PlayerModel
     @Environment(AppModel.self) private var app: AppModel
@@ -416,21 +432,18 @@ struct MiniPlayerPager<Row: View>: View {
     @Environment(PlayerModel.self) private var player: PlayerModel
     @Environment(AppModel.self) private var app: AppModel
     @GestureState private var dragging: Bool = false
-    @State private var offset: CGFloat = 0
+    @State private var pager: TrackPager = TrackPager()
     /// The axis the running drag started on.
     @State private var horizontal: Bool?
-    /// True from the moment a swipe settles on a neighbour until the player reports the new track.
-    @State private var committing: Bool = false
-    @State private var width: CGFloat = 0
-    @State private var skips: Int = 0
 
     var body: some View {
+        let offset: CGFloat = pager.offset
         let neighbour: PlayerTrack? = offset > 0 ? player.previousTrack : (offset < 0 ? player.nextTrack : nil)
         // The neighbour shares the artwork and artist (the same album): those stay put and only the title slides.
         let titleOnly: Bool = neighbour.map { (track: PlayerTrack) -> Bool in
             MiniPlayerPager.sharesLook(player.current, track)
         } ?? false
-        let side: CGFloat = offset > 0 ? -width : width
+        let side: CGFloat = offset > 0 ? -pager.width : pager.width
         ZStack {
             // Not keyed by the track: the artwork and each label change on their own, only when they differ.
             row(player.current)
@@ -440,20 +453,19 @@ struct MiniPlayerPager<Row: View>: View {
                     .offset(x: titleOnly ? 0 : side)
                     .environment(\.miniPlayerTitleShift, titleOnly ? offset + side : nil)
                     .environment(\.miniPlayerSharedHidden, titleOnly)
-                    .environment(\.morphDisabled, true)
             }
         }
         .offset(x: titleOnly ? 0 : offset)
         // A change that is not a swipe (the skip button, the track ending) cross-fades; after a
         // swipe the neighbour is already in place, so nothing may animate.
-        .animation(committing ? nil : Animation.snappy(duration: 0.3), value: player.currentID)
+        .animation(pager.committing ? nil : Animation.snappy(duration: 0.3), value: player.currentID)
         .frame(maxHeight: .infinity)
         .clipped()
         .contentShape(.rect)
         .onGeometryChange(
             for: CGFloat.self,
             of: { (proxy: GeometryProxy) -> CGFloat in proxy.size.width },
-            action: { (new: CGFloat) in width = new }
+            action: { (new: CGFloat) in pager.width = new }
         )
         .onTapGesture {
             if player.hasTrack {
@@ -464,31 +476,14 @@ struct MiniPlayerPager<Row: View>: View {
         .onChange(of: dragging) { (_: Bool, now: Bool) in
             guard !now else { return }
             horizontal = nil
-            if !committing && offset != 0 {
-                withAnimation(.snappy(duration: 0.3)) {
-                    offset = 0
-                }
-            }
+            pager.release()
         }
         .onChange(of: player.currentID) {
-            settle()
+            pager.settle()
         }
-        .onChange(of: offset != 0 || committing) { (_: Bool, now: Bool) in
+        .onChange(of: offset != 0 || pager.committing) { (_: Bool, now: Bool) in
             app.miniPlayerSliding = now
-            if now {
-                // A cover in flight is drawn above the bar and would follow the artwork out of its clip.
-                app.morph.finishNow()
-            }
         }
-        // The track may not change (repeat one, a failed skip): do not stay on the neighbour.
-        .task(id: committing) {
-            guard committing else { return }
-            try? await Task.sleep(for: .milliseconds(1200))
-            if !Task.isCancelled {
-                settle()
-            }
-        }
-        .sensoryFeedback(.impact(weight: .light), trigger: skips)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction {
@@ -532,22 +527,48 @@ struct MiniPlayerPager<Row: View>: View {
                 dragging = true
             }
             .onChanged { (value: DragGesture.Value) in
-                guard player.hasTrack, !committing else { return }
                 let translation: CGSize = value.translation
                 let isHorizontal: Bool = horizontal ?? (abs(translation.width) > abs(translation.height))
                 horizontal = isHorizontal
-                guard isHorizontal else { return }
-                let neighbour: PlayerTrack? = player.isGuest ? nil : (translation.width < 0 ? player.nextTrack : player.previousTrack)
-                // Rubber band where the queue ends, and for a Listen Together guest, who may not skip.
-                offset = neighbour != nil ? translation.width : translation.width / 4
+                if isHorizontal {
+                    pager.changed(translation.width, player: player)
+                }
             }
             .onEnded { (value: DragGesture.Value) in
-                ended(value)
+                if horizontal == true {
+                    pager.ended(value, player: player)
+                }
             }
     }
 
-    private func ended(_ value: DragGesture.Value) {
-        guard player.hasTrack, !player.isGuest, !committing, horizontal == true, width > 0 else { return }
+    static func sharesLook(_ a: PlayerTrack?, _ b: PlayerTrack) -> Bool {
+        guard let a, let artwork: String = a.artworkUrl else { return false }
+        return artwork == b.artworkUrl && a.artist == b.artist
+    }
+}
+
+/// A sideways swipe between the current track and its neighbours, shared by the mini player's pager and Now
+/// Playing's cover: `offset` follows the finger, and letting go past a third of `width` (or a flick) settles on the
+/// neighbour and skips to it. The views slide their labels by `offset` and call `settle` when the track changes.
+@MainActor
+@Observable
+final class TrackPager {
+    var offset: CGFloat = 0
+    /// True from the moment a swipe settles on a neighbour until the player reports the new track.
+    private(set) var committing: Bool = false
+    /// How far a neighbour sits beside the current track.
+    var width: CGFloat = 0
+    @ObservationIgnored private var timeout: Task<Void, Never>?
+
+    func changed(_ x: CGFloat, player: PlayerModel) {
+        guard player.hasTrack, !committing else { return }
+        let neighbour: PlayerTrack? = player.isGuest ? nil : (x < 0 ? player.nextTrack : player.previousTrack)
+        // Rubber band where the queue ends, and for a Listen Together guest, who may not skip.
+        offset = neighbour != nil ? x : x / 4
+    }
+
+    func ended(_ value: DragGesture.Value, player: PlayerModel) {
+        guard player.hasTrack, !player.isGuest, !committing, width > 0 else { return }
         let x: CGFloat = value.translation.width
         let predicted: CGFloat = value.predictedEndTranslation.width
         let far: Bool = abs(x) > width / 3
@@ -556,26 +577,40 @@ struct MiniPlayerPager<Row: View>: View {
         let forward: Bool = x < 0
         guard (forward ? player.nextTrack : player.previousTrack) != nil else { return }
         committing = true
-        skips += 1
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         withAnimation(.snappy(duration: 0.25)) {
             offset = forward ? -width : width
         } completion: {
-            guard committing else { return }
+            guard self.committing else { return }
             if forward {
                 player.next()
             } else {
+                // Not `previous()`, which restarts the track once it is a few seconds in.
                 player.skipToPrevious()
+            }
+        }
+        // The track may not change (repeat one, a failed skip): do not stay on the neighbour.
+        timeout?.cancel()
+        timeout = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            if !Task.isCancelled {
+                self?.settle()
             }
         }
     }
 
-    static func sharesLook(_ a: PlayerTrack?, _ b: PlayerTrack) -> Bool {
-        guard let a, let artwork: String = a.artworkUrl else { return false }
-        return artwork == b.artworkUrl && a.artist == b.artist
+    /// Back to rest after a drag that did not skip, or one the system cancelled.
+    func release() {
+        guard !committing, offset != 0 else { return }
+        withAnimation(.snappy(duration: 0.3)) {
+            offset = 0
+        }
     }
 
-    private func settle() {
+    /// The skip has landed: the neighbour's labels are now the current track's, in the same place.
+    func settle() {
         guard committing else { return }
+        timeout?.cancel()
         var transaction: Transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {

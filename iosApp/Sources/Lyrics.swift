@@ -4,10 +4,11 @@ import UIKit
 
 /// Lyrics of the current track, embedded in Now Playing (white on the artwork colours).
 struct LyricsView: View {
-    var margin: CGFloat = Theme.Spacing.nowPlayingMargin
+    var margin: CGFloat
 
     @Environment(PlayerModel.self) private var player: PlayerModel
     @Environment(\.systemColorScheme) private var systemColorScheme: ColorScheme
+    @Environment(\.nowPlayingShown) private var shown: Bool
     @State private var lines: [LyricLine] = []
     @State private var synced: Bool = true
     @State private var status: LyricsStatus = LyricsStatus.loading
@@ -18,6 +19,17 @@ struct LyricsView: View {
     @State private var sheet: LyricsSheet?
     @AppStorage("lyrics.showsTranslation") private var showsTranslation: Bool = true
     @AppStorage("lyrics.showsRomanization") private var showsRomanization: Bool = true
+
+    /// Opens on the lyrics last shown for this track, if any, rather than on the loading state.
+    init(margin: CGFloat = Theme.Spacing.nowPlayingMargin) {
+        self.margin = margin
+        if let cached = NowPlayingSession.shared.lyrics, cached.id == IosPlayer.shared.state.value.current?.id {
+            _lines = State(initialValue: cached.lines)
+            _synced = State(initialValue: cached.synced)
+            _status = State(initialValue: cached.status)
+            _offset = State(initialValue: cached.offset)
+        }
+    }
 
     var body: some View {
         Group {
@@ -42,18 +54,41 @@ struct LyricsView: View {
         .overlay(alignment: .topTrailing) {
             buttons
         }
-        .task(id: LyricsRequest(track: player.currentID, attempt: attempt)) {
-            status = LyricsStatus.loading
-            lines = []
+        // Kept subscribed while closed once this track's lyrics are cached, so a reopen does not look them up again.
+        .task(id: LyricsRequest(track: player.currentID, attempt: attempt, shown: shown || NowPlayingSession.shared.lyrics?.id == player.currentID)) {
+            let session: NowPlayingSession = NowPlayingSession.shared
+            // Closed on a track not loaded yet: nothing is looked up, and the previous track's lines are not shown on opening.
+            guard shown || session.lyrics?.id == player.currentID else {
+                if !lines.isEmpty {
+                    lines = []
+                    status = LyricsStatus.loading
+                }
+                return
+            }
             guard let id: String = player.currentID else {
+                lines = []
                 status = LyricsStatus.notFound
                 return
             }
+            if session.lyrics?.id != id {
+                status = LyricsStatus.loading
+                lines = []
+            }
+            // Only what changed, so an equal emission does not diff the lines again.
             for await state in LyricsKt.lyrics(trackId: id) {
-                lines = state.lines
-                synced = state.isSynced
-                status = state.status
-                offset = Int(state.offsetMs)
+                if state.lines != lines {
+                    lines = state.lines
+                }
+                if state.isSynced != synced {
+                    synced = state.isSynced
+                }
+                if state.status != status {
+                    status = state.status
+                }
+                if Int(state.offsetMs) != offset {
+                    offset = Int(state.offsetMs)
+                }
+                session.lyrics = (id: id, lines: lines, synced: synced, status: status, offset: offset)
             }
         }
         .sheet(item: $sheet) { (sheet: LyricsSheet) in
@@ -190,6 +225,7 @@ struct LyricsView: View {
     }
 
     private func retry() {
+        status = LyricsStatus.loading
         attempt += 1
     }
 
@@ -217,6 +253,7 @@ struct LyricsView: View {
 private struct LyricsRequest: Equatable {
     let track: String?
     let attempt: Int
+    let shown: Bool
 }
 
 /// A round toggle in the lyrics' corner, filled while on.
@@ -312,17 +349,27 @@ private struct LyricsStatusView: View {
 /// its CJK, keeping kana and kanji at one weight; Hiragino is kept off Chinese-only lines so their
 /// Han keeps Chinese glyph shapes.
 enum LyricsFont {
+    /// By size and cascade: a lyrics layout asks for the same few fonts once per line. Only used on the main thread.
+    nonisolated(unsafe) private static var fonts: [String: UIFont] = [:]
+
     static func uiFont(size: CGFloat, text: String) -> UIFont {
-        let font: UIFont = UIFont.systemFont(ofSize: size, weight: UIFont.Weight.heavy)
         let names: [String] = cascadeNames(text)
+        let key: String = "\(size)|" + names.joined(separator: ",")
+        if let cached: UIFont = fonts[key] {
+            return cached
+        }
+        let font: UIFont = UIFont.systemFont(ofSize: size, weight: UIFont.Weight.heavy)
         guard !names.isEmpty else {
+            fonts[key] = font
             return font
         }
         let cascade: [UIFontDescriptor] = names.map { (name: String) -> UIFontDescriptor in
             UIFontDescriptor(name: name, size: size)
         }
         let descriptor: UIFontDescriptor = font.fontDescriptor.addingAttributes([UIFontDescriptor.AttributeName.cascadeList: cascade])
-        return UIFont(descriptor: descriptor, size: size)
+        let made: UIFont = UIFont(descriptor: descriptor, size: size)
+        fonts[key] = made
+        return made
     }
 
     /// Each script lists its heaviest weight first and a lighter one the system may have instead.
@@ -370,12 +417,31 @@ struct LyricsLines: View {
     var onShare: ((LyricLine) -> Void)?
 
     @Environment(PlayerModel.self) private var player: PlayerModel
-    @State private var active: Int = -1
+    @Environment(\.nowPlayingShown) private var shown: Bool
+    @State private var active: Int
     /// True while the user scrolls by hand: lines sharpen and the view stops following playback.
     @State private var browsing: Bool = false
     @State private var clock: LyricsClock = LyricsClock()
 
     private static let anchor: UnitPoint = UnitPoint(x: 0.5, y: 0.22)
+
+    /// Starts on the line playing now, so that the list opens there rather than scrolling to it a report later.
+    init(
+        lines: [LyricLine],
+        synced: Bool = true,
+        margin: CGFloat = Theme.Spacing.nowPlayingMargin,
+        showsTranslation: Bool = true,
+        showsRomanization: Bool = true,
+        onShare: ((LyricLine) -> Void)? = nil
+    ) {
+        self.lines = lines
+        self.synced = synced
+        self.margin = margin
+        self.showsTranslation = showsTranslation
+        self.showsRomanization = showsRomanization
+        self.onShare = onShare
+        _active = State(initialValue: synced ? LyricsLines.activeIndex(in: lines, at: IosPlayer.shared.state.value.positionSeconds) : -1)
+    }
     /// The line spacing setting is a multiple of the line height; at this one the lines sit as designed.
     private static let designSpacing: CGFloat = 1.3
 
@@ -393,7 +459,7 @@ struct LyricsLines: View {
         let tapToSeek: Bool = AppSettings.shared.isOn(BoolSetting.lyricsClick)
         let wordStyle: LyricsWordStyle = LyricsWordStyle(rawValue: AppSettings.shared.text(TextSetting.lyricsAnimationStyle)) ?? LyricsWordStyle.apple
         let glow: Bool = AppSettings.shared.isOn(BoolSetting.lyricsGlow)
-        let running: Bool = player.isPlaying
+        let running: Bool = player.isPlaying && shown
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 28 * spacing / LyricsLines.designSpacing) {
@@ -461,8 +527,9 @@ struct LyricsLines: View {
                 endPoint: .bottom
             )
         }
-        .task(id: lines) {
-            guard synced else { return }
+        // Not while Now Playing is closed: nothing on screen follows playback then.
+        .task(id: shown ? lines : nil) {
+            guard synced, shown else { return }
             for await state in IosPlayer.shared.state {
                 clock.report(position: state.positionSeconds, running: state.isPlaying && !state.isLoading)
                 let index: Int = LyricsLines.activeIndex(in: lines, at: state.positionSeconds)

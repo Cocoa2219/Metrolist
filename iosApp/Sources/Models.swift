@@ -363,17 +363,31 @@ final class AppModel {
     /// A text field or view is being edited: Space then types rather than playing or pausing.
     private(set) var isEditingText: Bool = false
 
-    var showNowPlaying: Bool = false
-    /// Now Playing's open animation has finished; cleared when it opens again.
-    var nowPlayingOpened: Bool = false
-    /// Bumped by each open and close, so that a stale open animation's completion is ignored.
+    /// Also set directly (a page opened from inside Now Playing): what follows from it is derived here.
+    var showNowPlaying: Bool = false {
+        didSet {
+            if !showNowPlaying {
+                nowPlayingOpened = false
+            }
+        }
+    }
+    /// Now Playing is open and at rest: its open animation has finished and no close has started.
+    var nowPlayingOpened: Bool = false {
+        didSet {
+            if nowPlayingOpened != oldValue {
+                NowPlayingStatusBar.update(covers: nowPlayingOpened)
+            }
+        }
+    }
+    /// The cover is drawn by `NowPlayingSurface` between the mini player and Now Playing; both real ones are hidden.
+    var nowPlayingFlight: Bool = false
+    /// Bumped by each open and close, so that a stale animation's completion is ignored.
     @ObservationIgnored private var nowPlayingOpenRun: Int = 0
-    /// Now Playing covers the window at rest, which is made dark meanwhile (`NowPlayingStatusBar`).
-    var nowPlayingCovers: Bool = false
-    /// Read only by Now Playing's card modifiers, which exist only while it shows.
+    /// Read only by `NowPlayingSurface`.
     var nowPlayingStage: NowPlayingStage = NowPlayingStage()
-    /// The mini player bar's global frame, which Now Playing grows out of and shrinks into.
-    var miniPlayerFrame: CGRect = CGRect.zero
+    /// The mini player bar's global frame, which Now Playing grows out of and shrinks into. Read by
+    /// `NowPlayingSurface` on its animation frames only, so not observed.
+    @ObservationIgnored var miniPlayerFrame: CGRect = CGRect.zero
     /// Set by `observeNetwork`, which starts once the shared dependencies are up.
     private(set) var isOnline: Bool = true
     /// True while the mini player's pager is off its resting place.
@@ -734,39 +748,58 @@ final class AppModel {
             nowPlayingPanel = panel
         }
         guard !showNowPlaying else { return }
-        // A drag-to-close leaves its offset behind; the card grows to its resting place.
-        NowPlayingSession.shared.dragOffset = 0
-        NowPlayingSession.shared.lifted = false
-        // The cover shows the bar's picture until its own size has loaded.
-        morph.lendMiniPicture()
-        // The bar's artwork flies to the big cover while the card grows around it.
-        if !miniPlayerSliding && !miniPlayerLifted {
-            morph.beginOpen()
-        }
         nowPlayingOpenRun += 1
         let run: Int = nowPlayingOpenRun
-        nowPlayingOpened = false
-        withAnimation(.spring(duration: 0.5, bounce: 0.12)) {
+        nowPlayingFlight = coverFlies
+        // One transaction for the size and a drag-to-close's offset: a reopen mid-close retargets both.
+        withAnimation(UIAccessibility.isReduceMotionEnabled ? Animation.easeInOut(duration: 0.25) : Animation.spring(duration: 0.5, bounce: 0.12)) {
             showNowPlaying = true
+            NowPlayingSession.shared.dragOffset = 0
         } completion: {
             if run == self.nowPlayingOpenRun {
+                self.nowPlayingFlight = false
                 self.nowPlayingOpened = self.showNowPlaying
             }
         }
     }
 
-    func closeNowPlaying() {
+    /// `velocity`: a drag's downward speed in points per second, carried into the spring.
+    func closeNowPlaying(velocity: CGFloat = 0) {
         guard showNowPlaying else { return }
-        if !miniPlayerSliding {
-            morph.beginClose()
-        }
         nowPlayingOpenRun += 1
-        // Pauses the Dynamic background for the shrink.
-        nowPlayingOpened = false
-        // No bounce: an undershoot would shrink the card past the bar.
-        withAnimation(.spring(duration: 0.45, bounce: 0)) {
-            showNowPlaying = false
+        let run: Int = nowPlayingOpenRun
+        nowPlayingFlight = coverFlies
+        let animation: Animation
+        if UIAccessibility.isReduceMotionEnabled {
+            animation = .easeInOut(duration: 0.25)
+        } else {
+            // The speed as a share of the way left to the bar per second, which is what the spring takes.
+            let top: CGFloat = nowPlayingStage.window.minY + NowPlayingSession.shared.dragOffset
+            let distance: CGFloat = max(miniPlayerFrame.minY - top, 1)
+            animation = .interpolatingSpring(duration: 0.45, bounce: 0.15, initialVelocity: Double(min(max(velocity / distance, 0), 6)))
         }
+        // The drag's offset is left as it is: the card goes straight from where it was let go into the bar.
+        // Removed, not logically complete: the flight ends only once the spring's rebound has stopped.
+        withAnimation(animation, completionCriteria: .removed) {
+            showNowPlaying = false
+        } completion: {
+            if run == self.nowPlayingOpenRun {
+                self.nowPlayingFlight = false
+                var transaction: Transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    NowPlayingSession.shared.dragOffset = 0
+                }
+            }
+        }
+    }
+
+    /// Whether the cover can travel between the bar and Now Playing: both are laid out and the bar is at rest.
+    private var coverFlies: Bool {
+        let session: NowPlayingSession = NowPlayingSession.shared
+        return !UIAccessibility.isReduceMotionEnabled && !miniPlayerSliding && !miniPlayerLifted
+            && NowPlayingStage.source(miniPlayerFrame, in: nowPlayingStage) != nil
+            && !session.miniCover.frame.isEmpty && !session.bigCover.frame.isEmpty
     }
 }
 
@@ -828,10 +861,13 @@ final class PlayerModel {
         if new.currentHasVideoFrame != currentHasVideoFrame {
             currentHasVideoFrame = new.currentHasVideoFrame
         }
+        // Each read of a Kotlin list bridges it again: once per report.
+        let queue: [PlayerTrack] = new.queue
+        let autoplayQueue: [PlayerTrack] = new.autoplayQueue
         let next: Bool = track != nil && (
-            Int(new.index) + 1 < new.queue.count
+            Int(new.index) + 1 < queue.count
                 || new.repeatMode != RepeatMode.off
-                || (new.autoplay && !new.autoplayQueue.isEmpty)
+                || (new.autoplay && !autoplayQueue.isEmpty)
         )
         if next != hasNext {
             hasNext = next
@@ -843,18 +879,18 @@ final class PlayerModel {
         let index: Int = Int(new.index)
         var upcoming: PlayerTrack?
         if track != nil {
-            if index + 1 < new.queue.count {
-                upcoming = new.queue[index + 1]
+            if index + 1 < queue.count {
+                upcoming = queue[index + 1]
             } else if new.repeatMode != RepeatMode.off {
-                upcoming = new.queue.first
+                upcoming = queue.first
             } else if new.autoplay {
-                upcoming = new.autoplayQueue.first
+                upcoming = autoplayQueue.first
             }
         }
         if upcoming != nextTrack {
             nextTrack = upcoming
         }
-        let before: PlayerTrack? = index > 0 && index - 1 < new.queue.count ? new.queue[index - 1] : nil
+        let before: PlayerTrack? = index > 0 && index - 1 < queue.count ? queue[index - 1] : nil
         if before != previousTrack {
             previousTrack = before
         }

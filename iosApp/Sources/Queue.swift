@@ -11,6 +11,7 @@ struct QueueView: View {
 
     @Environment(AppModel.self) private var app: AppModel
     @Environment(PlayerModel.self) private var player: PlayerModel
+    @Environment(\.nowPlayingShown) private var shown: Bool
     // Snapshots of the queue, refreshed only when it changes; `player.state` itself changes twice a
     // second, which would rebuild the list under a drag.
     @State private var history: [PlayerTrack] = IosPlayer.shared.state.value.history
@@ -21,7 +22,9 @@ struct QueueView: View {
 
     var body: some View {
         list
-        .task {
+        // Not while Now Playing is closed (it stays built): the queue is read again when it opens.
+        .task(id: shown) {
+            guard shown else { return }
             for await state in IosPlayer.shared.state {
                 let newHistory: [PlayerTrack] = state.history
                 if newHistory != history {
@@ -63,12 +66,18 @@ struct QueueView: View {
                 }
             }
             .task {
-                // The list opens on "Next up"; history is above it.
-                try? await Task.sleep(for: .milliseconds(60))
+                // The list opens on "Next up"; history is above it. One turn of the run loop, once the list is laid out.
+                await Task.yield()
                 proxy.scrollTo(QueueView.nextID, anchor: .top)
             }
             .onChange(of: history.count) { _, _ in
                 proxy.scrollTo(QueueView.nextID, anchor: .top)
+            }
+            // The list stays built while Now Playing is closed: each open lands on "Next up" again.
+            .onChange(of: shown) { _, now in
+                if now {
+                    proxy.scrollTo(QueueView.nextID, anchor: .top)
+                }
             }
         }
     }

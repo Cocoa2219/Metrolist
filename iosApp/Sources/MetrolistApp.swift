@@ -54,14 +54,7 @@ struct RootView: View {
         .environment(player)
         .focusedSceneValue(\.appModel, app)
         .focusedSceneValue(\.playerModel, player)
-        // In AUTO the window override that NowPlayingStatusBar sets does the work alone; a chosen theme is
-        // switched to dark meanwhile so that it does not undo that override. The preference never goes from a
-        // value back to nil, which SwiftUI may not clear.
-        .preferredColorScheme(app.nowPlayingCovers && AppSettings.shared.colorScheme != nil ? ColorScheme.dark : AppSettings.shared.colorScheme)
-        // Not while the card is dragged: the app behind shows.
-        .onChange(of: app.showNowPlaying && app.nowPlayingOpened && !NowPlayingSession.shared.lifted) { (_: Bool, covers: Bool) in
-            NowPlayingStatusBar.update(app, covers: covers)
-        }
+        .preferredColorScheme(AppSettings.shared.colorScheme)
         // Here rather than on the tabs, which wait for the session: a link that launched the app is kept in the model.
         .onOpenURL { (url: URL) in
             app.openURL(url)
@@ -131,7 +124,6 @@ struct MainTabs: View {
     @Environment(AppModel.self) private var app: AppModel
     @Environment(PlayerModel.self) private var player: PlayerModel
     @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion: Bool
     @AppStorage("tabs.customization") private var customization: TabViewCustomization
 
     var body: some View {
@@ -153,34 +145,9 @@ struct MainTabs: View {
     private var sheets: some View {
         @Bindable var app: AppModel = app
         return layout
-            // Now Playing is an overlay, not a cover: a card that grows out of the mini player and shrinks back into it.
+            // Now Playing is an overlay, not a cover: it grows out of the mini player and shrinks back into it.
             .overlay {
-                ZStack {
-                    if app.showNowPlaying {
-                        NowPlayingView()
-                            .contentShape(.rect)
-                            .accessibilityAddTraits(.isModal)
-                            .transition(AnyTransition.nowPlayingCard(reduceMotion: reduceMotion))
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                // Outside the card's transforms, and measured before the first open.
-                .onGeometryChange(
-                    for: CGRect.self,
-                    of: { (proxy: GeometryProxy) -> CGRect in proxy.frame(in: .global) },
-                    action: { (frame: CGRect) in app.nowPlayingStage.bounds = frame }
-                )
-                .background {
-                    // Measured inside the ignore, as `MorphLayer` does: outside it the frame is still the safe area's.
-                    Color.clear
-                        .onGeometryChange(
-                            for: CGRect.self,
-                            of: { (proxy: GeometryProxy) -> CGRect in proxy.frame(in: .global) },
-                            action: { (frame: CGRect) in app.nowPlayingStage.window = frame }
-                        )
-                        .ignoresSafeArea()
-                        .allowsHitTesting(false)
-                }
+                NowPlayingHost()
             }
             .overlay {
                 MorphLayer()
@@ -202,7 +169,6 @@ struct MainTabs: View {
                 // An expired session can ask while Now Playing is up.
                 LoginView()
                     .environment(app)
-                    .preferredColorScheme(NowPlayingStatusBar.sheetScheme(app))
             }
             .sheet(isPresented: $app.showNewPlaylist) {
                 // The New Playlist command works over Now Playing too.
@@ -211,7 +177,6 @@ struct MainTabs: View {
                 })
                 .environment(app)
                 .environment(player)
-                .preferredColorScheme(NowPlayingStatusBar.sheetScheme(app))
             }
             .sheet(isPresented: Binding<Bool>(
                 get: { app.editingPlaylist != nil },

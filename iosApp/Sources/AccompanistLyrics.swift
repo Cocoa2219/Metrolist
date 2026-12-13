@@ -955,6 +955,7 @@ struct AccompanistLyricsLines: View {
     var onShare: ((LyricLine) -> Void)?
 
     @Environment(PlayerModel.self) private var player: PlayerModel
+    @Environment(\.nowPlayingShown) private var shown: Bool
     @State private var clock: AccompanistClock = AccompanistClock()
     @State private var scroller: AccompanistScroller = AccompanistScroller()
     @State private var position: ScrollPosition = ScrollPosition(edge: .top)
@@ -970,6 +971,8 @@ struct AccompanistLyricsLines: View {
     @State private var seekRevision: Int = 0
 
     private static let clickTimeout: TimeInterval = 1.5
+    /// The last layout: measuring every word again is what made reopening the lyrics slow.
+    nonisolated(unsafe) private static var laidOut: (key: AccompanistLayoutKey, items: [AccompanistItem])?
 
     private var request: AccompanistRequest {
         let end: Int = clickTarget ?? focus.focused.last ?? focus.target
@@ -1031,7 +1034,12 @@ struct AccompanistLyricsLines: View {
             }
         }
         .onChange(of: request) { (_: AccompanistRequest, next: AccompanistRequest) in
-            scroller.follow(index: next.index, end: next.end)
+            // Hidden in a closed Now Playing: placed at once, without running the display link.
+            if shown {
+                scroller.follow(index: next.index, end: next.end)
+            } else {
+                scroller.jump(index: next.index, end: next.end)
+            }
         }
         .onChange(of: AccompanistPlacement(revision: revision, height: size.height, focus: style.focus, spacing: style.spacing, duration: style.scrollSeconds)) {
             scroller.configure(viewport: size.height, anchor: anchorY, spacing: style.spacing, duration: style.scrollSeconds)
@@ -1089,12 +1097,18 @@ struct AccompanistLyricsLines: View {
         }
         .onChange(of: AccompanistLayoutKey(lines: lines, width: size.width - 32, fontSize: style.fontSize, lineHeight: style.lineHeight, agents: style.agents), initial: true) { (_: AccompanistLayoutKey, key: AccompanistLayoutKey) in
             guard key.width > 0 else { return }
-            items = AccompanistLayout.items(lines: key.lines, width: key.width, fontSize: key.fontSize, lineHeight: key.lineHeight, agents: key.agents)
+            if let laidOut = AccompanistLyricsLines.laidOut, laidOut.key == key {
+                items = laidOut.items
+            } else {
+                items = AccompanistLayout.items(lines: key.lines, width: key.width, fontSize: key.fontSize, lineHeight: key.lineHeight, agents: key.agents)
+                AccompanistLyricsLines.laidOut = (key: key, items: items)
+            }
             scroller.reset(count: items.count)
             focus = AccompanistFocus(items: items, time: clock.ms(at: Date.now))
             revision += 1
         }
-        .task {
+        .task(id: shown) {
+            guard shown else { return }
             var discontinuities: Int32 = IosPlayer.shared.discontinuities
             var track: String? = nil
             for await state in IosPlayer.shared.state {
@@ -1107,10 +1121,10 @@ struct AccompanistLyricsLines: View {
                 tick()
             }
         }
-        .task(id: AccompanistWatch(revision: revision, playing: player.isPlaying)) {
+        .task(id: AccompanistWatch(revision: revision, playing: player.isPlaying && shown)) {
             // While paused the focus only moves when the player reports, which ticks above.
             tick()
-            while player.isPlaying && !Task.isCancelled {
+            while player.isPlaying && shown && !Task.isCancelled {
                 let time: Double = clock.ms(at: Date.now)
                 let boundary: Double = AccompanistFocus.nextBoundary(of: items, after: time)
                 try? await Task.sleep(for: .seconds(min(0.25, max(0.004, (boundary - time) / 1000))))
@@ -1139,7 +1153,7 @@ struct AccompanistLyricsLines: View {
             distance: max(0, first - item.id, item.id - last),
             dots: dots,
             near: near,
-            running: (focused || dots != nil) && player.isPlaying,
+            running: (focused || dots != nil) && player.isPlaying && shown,
             manual: manual,
             revision: focused ? seekRevision : 0,
             style: style,
