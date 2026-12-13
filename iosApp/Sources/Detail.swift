@@ -629,20 +629,23 @@ struct DetailPage: View {
     private func list(_ tint: DetailTint) -> some View {
         let shown: [(offset: Int, element: Item)] = shownTracks
         let tracks: [Item] = shown.map { (row: (offset: Int, element: Item)) -> Item in row.element }
-        // Rows are checked only in edit mode; without a selection the List cannot start editing by itself.
-        let picked: Binding<Set<String>>? = editMode.isEditing ? $selection : nil
-        return List(selection: picked) {
+        // A selection only in edit mode: outside it a plain List, like the Library lists, whose rows swipe.
+        return Group {
             if editMode.isEditing {
-                editRowsList
-            } else {
-                Group {
-                    DetailHeader(detail: detail, tracks: tracks, tint: tint, wide: isWide, showsAbout: $showsAbout)
-                    trackList(tint, shown: shown, tracks: tracks)
-                    footer
-                    shelves(tint)
+                List(selection: $selection) {
+                    editRowsList
                 }
-                .foregroundStyle(Color.primary, tint.secondary, tint.secondary.opacity(0.6))
-                .plainListRow()
+            } else {
+                List {
+                    Group {
+                        DetailHeader(detail: detail, tracks: tracks, tint: tint, wide: isWide, showsAbout: $showsAbout)
+                        trackList(tint, shown: shown, tracks: tracks)
+                        footer
+                        shelves(tint)
+                    }
+                    .foregroundStyle(Color.primary, tint.secondary, tint.secondary.opacity(0.6))
+                    .plainListRow()
+                }
             }
         }
         .plainList()
