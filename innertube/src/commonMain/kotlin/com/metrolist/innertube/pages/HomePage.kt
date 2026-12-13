@@ -162,7 +162,8 @@ data class HomePage(
                     explicit = renderer.badges?.find {
                         it.musicInlineBadgeRenderer?.icon?.iconType == "MUSIC_EXPLICIT_BADGE"
                     } != null,
-                    isEpisode = renderer.isEpisode
+                    isEpisode = renderer.isEpisode,
+                    musicVideoType = renderer.musicVideoType,
                 )
             }
 
@@ -216,7 +217,8 @@ data class HomePage(
                                 ?: return null,
                             explicit = renderer.subtitleBadges?.any {
                                 it.musicInlineBadgeRenderer?.icon?.iconType == "MUSIC_EXPLICIT_BADGE"
-                            } == true
+                            } == true,
+                            musicVideoType = renderer.musicVideoType,
                         )
                     }
                     renderer.isAlbum -> {
