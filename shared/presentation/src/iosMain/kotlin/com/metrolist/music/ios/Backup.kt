@@ -131,7 +131,7 @@ private suspend fun writeSettings(target: Path, includeAccount: Boolean) {
 
 // Stored (uncompressed) entries with their sizes and CRC in the local header, which Android's
 // ZipInputStream needs for an entry that is not deflated.
-private fun writeStoredZip(target: Path, entries: List<Pair<String, ByteArray>>) {
+internal fun writeStoredZip(target: Path, entries: List<Pair<String, ByteArray>>) {
     val dosDate = 0x21 // 1980-01-01
     files.write(target) {
         val central = okio.Buffer()
@@ -246,6 +246,11 @@ fun discardRestore() {
  * the database or the settings. The replaced files are kept in Application Support/restore_safety.
  */
 fun applyPendingRestore() {
+    // Runs at every launch before anything else: nothing may escape into Swift, where it would end the app.
+    runCatching { applyRestoreIfReady() }.onFailure { Logger.e(it, "Backup") { "Checking for a pending restore failed" } }
+}
+
+private fun applyRestoreIfReady() {
     if (!files.exists(pendingDirectory / READY_MARKER)) {
         runCatching { discardRestore() }
         return
