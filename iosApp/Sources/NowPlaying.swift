@@ -97,12 +97,18 @@ final class NowPlayingSession {
     @ObservationIgnored var panelAtTop: Bool = true
     /// Where the lyrics or queue list is on screen.
     @ObservationIgnored var panelListFrame: CGRect = CGRect.zero
-    /// The mini player's cover (global) and Now Playing's (in `NowPlayingSurface.space`), which the moving cover
-    /// travels between; and the pictures they last loaded, which it shows.
-    @ObservationIgnored var miniCover: NowPlayingCoverSlot = NowPlayingCoverSlot()
+    /// The mini players' covers (global; phone and iPad apart, as `AppModel.miniPlayerFrame`) and Now Playing's
+    /// (in `NowPlayingSurface.space`), which the moving cover travels between; and the pictures they last loaded.
+    @ObservationIgnored var phoneMiniCover: NowPlayingCoverSlot = NowPlayingCoverSlot()
+    @ObservationIgnored var padMiniCover: NowPlayingCoverSlot = NowPlayingCoverSlot()
     @ObservationIgnored var bigCover: NowPlayingCoverSlot = NowPlayingCoverSlot()
     @ObservationIgnored let miniPicture: MorphAnchor = MorphAnchor.keeper()
     @ObservationIgnored let coverPicture: MorphAnchor = MorphAnchor.keeper()
+
+    func miniCover(pad: Bool) -> NowPlayingCoverSlot {
+        pad ? padMiniCover : phoneMiniCover
+    }
+
     /// The sideways swipe on the big cover; it slides the title as the mini player's pager does.
     let pager: TrackPager = TrackPager()
     /// The last lyrics shown, so that reopening the panel on the same track shows them at once.
@@ -487,12 +493,16 @@ struct NowPlayingCoverSlot {
 }
 
 /// Now Playing between the mini player (0) and the window (1), plus a drag to close (`lift`). The player is laid
-/// out once at full size and only scaled, moved and clipped here, so no frame relays it out. The backdrop shows
-/// early and the controls late, over a glass card that grows out of the bar's; the cover is one picture that
-/// travels between the bar's and Now Playing's while both real ones are hidden. Geometry is read per frame, so a
-/// close after a rotation, or with the tab bar changing size, lands on the bar where it is.
+/// out once at full size and only scaled, moved and clipped here, so no frame relays it out. The card starts as
+/// the bar's own rect and is transparent there, so the real bar shows through and darkens into the player as the
+/// backdrop fades in; the controls come late. The cover is one picture that travels between the bar's and Now
+/// Playing's while both real ones are hidden. The spring's overshoot shows: an open lifts the player a few points
+/// past the window, a close carries the bar a few points below its place (`bulge`). Geometry is read per frame,
+/// so a close after a rotation, or with the tab bar changing size, lands on the bar where it is.
 struct NowPlayingSurface: ViewModifier, Animatable {
     static let space: String = "nowPlaying"
+    /// The most either overshoot may reach, approached softly.
+    static let overshootLimit: CGFloat = 28
 
     var progress: CGFloat
     var lift: CGFloat
@@ -516,10 +526,10 @@ struct NowPlayingSurface: ViewModifier, Animatable {
         let mini: CGRect? = reduceMotion ? nil : NowPlayingStage.source(app.miniPlayerFrame, in: stage)
         // Under Reduce Motion it fades in place; without a bar it slides up from below at full size.
         let start: CGRect = mini ?? (reduceMotion ? resting : resting.offsetBy(dx: 0, dy: window.height))
-        // An open's overshoot grows past the window, which is fine; a close's is held at the bar.
-        let card: CGRect = NowPlayingSurface.lerp(start, resting, mini == nil ? settled : max(progress, 0))
+        let card: CGRect = NowPlayingSurface.card(from: start, to: resting, progress: progress)
         let measured: Bool = !stage.window.isEmpty
-        let scale: CGFloat = measured && mini != nil ? card.width / window.width : 1
+        // Not below 0.85: smaller, the player read as a tiny copy of itself. The card clips what is wider.
+        let scale: CGFloat = measured && mini != nil ? max(card.width / window.width, 0.85) : 1
         let moving: Bool = progress != 1 || lift != 0
         let cardRadius: CGFloat = NowPlayingMetrics.cardRadius
         let radius: CGFloat = min(
@@ -527,10 +537,12 @@ struct NowPlayingSurface: ViewModifier, Animatable {
             min(card.width, card.height) / 2
         )
         let fades: Bool = mini == nil && reduceMotion
-        let backdrop: Double = mini == nil ? (fades ? Double(settled) : 1) : NowPlayingSurface.smoothstep(0.02, 0.35, settled)
-        let foreground: Double = mini == nil ? (fades ? Double(settled) : 1) : NowPlayingSurface.smoothstep(0.45, 0.9, settled)
+        let backdrop: Double = mini == nil ? (fades ? Double(settled) : 1) : NowPlayingSurface.smoothstep(0, 0.2, settled)
+        let foreground: Double = mini == nil ? (fades ? Double(settled) : 1) : NowPlayingSurface.smoothstep(0.3, 0.8, settled)
         return ZStack {
             NowPlayingBackdrop()
+                // Past the window's foot, under the player that an open's overshoot lifts.
+                .padding(.bottom, -NowPlayingSurface.overshootLimit)
                 .ignoresSafeArea()
                 .environment(\.colorScheme, ColorScheme.dark)
                 .opacity(backdrop)
@@ -539,25 +551,13 @@ struct NowPlayingSurface: ViewModifier, Animatable {
         }
         .contentShape(.rect)
         .modifier(NowPlayingDrag())
+        // Top-anchored and centred on the card.
         .scaleEffect(scale, anchor: .topLeading)
-        .offset(x: card.minX - scale * window.minX, y: card.minY - scale * window.minY)
+        .offset(x: card.midX - scale * window.midX, y: card.minY - scale * window.minY)
         // At rest nothing is clipped, whatever the measurements say: the player is edge to edge.
         .clipShape(NowPlayingCardShape(rect: moving && measured ? card : NowPlayingStage.unclipped, radius: moving ? radius : 0))
-        .background(alignment: .topLeading) {
-            // Over the bar's own glass at first, then under the backdrop as that fades in: the bar seems to grow.
-            if mini != nil && settled > 0.01 && settled < 0.4 {
-                Color.clear
-                    .frame(width: card.width, height: card.height)
-                    // A plain fill, not glass: glass inserted over the tab bar's own glass made the bar flash.
-                    .background(Color(uiColor: UIColor.secondarySystemBackground), in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-                    .offset(x: card.minX, y: card.minY)
-                    .opacity(NowPlayingSurface.smoothstep(0.01, 0.08, settled) * (1 - NowPlayingSurface.smoothstep(0.3, 0.4, settled)))
-                    .transition(.identity)
-                    .allowsHitTesting(false)
-            }
-        }
         .overlay(alignment: .topLeading) {
-            cover(settled: settled, stage: stage)
+            cover(settled: settled, stage: stage, bulge: app.padLayout ? NowPlayingSurface.bulge(progress: progress, travel: start.minY - resting.minY) : 0)
         }
         .opacity(progress <= 0 && !app.nowPlayingFlight ? 0 : 1)
         // A closing player lets taps through to the bar, which reopens it.
@@ -573,11 +573,13 @@ struct NowPlayingSurface: ViewModifier, Animatable {
     }
 
     /// The one cover between the bar's and Now Playing's; mounted throughout so that it never starts empty.
-    private func cover(settled: CGFloat, stage: NowPlayingStage) -> some View {
+    /// `bulge`: how far the iPad bar, which `MiniPlayerBulge` moves with the card, is below its place.
+    private func cover(settled: CGFloat, stage: NowPlayingStage, bulge: CGFloat) -> some View {
         let session: NowPlayingSession = NowPlayingSession.shared
-        let from: NowPlayingCoverSlot = session.miniCover
+        let from: NowPlayingCoverSlot = session.miniCover(pad: app.padLayout)
         let to: NowPlayingCoverSlot = session.bigCover
         let frame: CGRect = NowPlayingSurface.lerp(stage.local(from.frame), to.frame.offsetBy(dx: 0, dy: lift), settled)
+            .offsetBy(dx: 0, dy: bulge)
         let picture: Image? = session.coverPicture.picture ?? session.miniPicture.picture
         return ZStack {
             if let picture {
@@ -593,6 +595,33 @@ struct NowPlayingSurface: ViewModifier, Animatable {
         .opacity(app.nowPlayingFlight ? 1 : 0)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    /// The card from the bar (`start`) to the window (`rest`). The top leads and the other edges trail a little;
+    /// every edge only moves outwards, so the card always covers the bar. Past 1 the top rises with the foot held,
+    /// so the page never shows below the player; under 0 the bar's rect only moves down (`bulge`).
+    static func card(from start: CGRect, to rest: CGRect, progress: CGFloat) -> CGRect {
+        let t: CGFloat = min(max(progress, 0), 1)
+        let grow: CGFloat = t * (0.8 + 0.2 * t)
+        let travel: CGFloat = start.minY - rest.minY
+        let down: CGFloat = bulge(progress: progress, travel: travel)
+        let over: CGFloat = softened(max(progress - 1, 0) * max(travel, 0))
+        let minX: CGFloat = lerp(start.minX, rest.minX, grow)
+        let maxX: CGFloat = lerp(start.maxX, rest.maxX, grow)
+        let minY: CGFloat = lerp(start.minY, rest.minY, t) + down - over
+        let maxY: CGFloat = lerp(start.maxY, rest.maxY, grow) + down
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    /// How far below the bar's place a close's rebound (progress under 0) carries it; `travel` is the card's way
+    /// from the window's top to the bar. The iPad bar moves by as much, so it seems to land with the player's speed.
+    static func bulge(progress: CGFloat, travel: CGFloat) -> CGFloat {
+        softened(max(-progress, 0) * max(travel, 0))
+    }
+
+    /// `distance` up to `overshootLimit`: nearly itself when small, never past the limit, with no hard stop.
+    private static func softened(_ distance: CGFloat) -> CGFloat {
+        distance / (1 + distance / overshootLimit)
     }
 
     private static func lerp(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat {
@@ -763,8 +792,9 @@ extension EnvironmentValues {
 }
 
 /// Now Playing is dark in light mode too, but a SwiftUI scheme does not reach the status bar. While its card is
-/// under the status bar, a window above the app's that takes no touches asks for a light one; the change
-/// crossfades from the app's own style, and the window hides again once back on it.
+/// under the status bar, a window above the app's that takes no touches asks for a light one, crossfading from
+/// the app's own style. Installed on the first open and then kept shown on the app's style: showing and hiding
+/// it with each open and close made the home indicator flash.
 @MainActor
 enum NowPlayingStatusBar {
     private static var window: UIWindow?
@@ -781,24 +811,23 @@ enum NowPlayingStatusBar {
             overlay.isUserInteractionEnabled = false
             overlay.accessibilityElementsHidden = true
             overlay.rootViewController = NowPlayingStatusController()
+            // Shown on the app's style first, so that appearing changes nothing and only the crossfade is seen.
+            overlay.isHidden = false
+            overlay.rootViewController?.setNeedsStatusBarAppearanceUpdate()
             window = overlay
         }
-        guard let window: UIWindow = window, let controller: NowPlayingStatusController = window.rootViewController as? NowPlayingStatusController else { return }
-        if covers {
-            // Shown on the app's style first, so that appearing changes nothing and only the crossfade is seen.
-            controller.light = false
-            window.isHidden = false
-            controller.setNeedsStatusBarAppearanceUpdate()
-        }
-        UIView.animate(withDuration: 0.2, animations: {
+        guard let controller: NowPlayingStatusController = window?.rootViewController as? NowPlayingStatusController else { return }
+        UIView.animate(withDuration: 0.2) {
             controller.light = covers
             controller.setNeedsStatusBarAppearanceUpdate()
-        }, completion: { (_: Bool) in
-            // Hidden rather than kept on the app's style, so that it never decides the style of the app's own pages.
-            if !NowPlayingStatusBar.covers {
-                window.isHidden = true
-            }
-        })
+        }
+    }
+
+    /// The app's theme changed: the window, which follows it, is not told.
+    static func refresh() {
+        Task { @MainActor in
+            window?.rootViewController?.setNeedsStatusBarAppearanceUpdate()
+        }
     }
 
     /// For sheets inside Now Playing; nothing overrides the app's scheme any more.
@@ -829,6 +858,14 @@ private final class NowPlayingStatusController: UIViewController {
         view = UIView()
         view.backgroundColor = UIColor.clear
         view.isUserInteractionEnabled = false
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        // The system's appearance, which the app follows unless a theme is chosen.
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (controller: NowPlayingStatusController, _: UITraitCollection) in
+            controller.setNeedsStatusBarAppearanceUpdate()
+        }
     }
 }
 

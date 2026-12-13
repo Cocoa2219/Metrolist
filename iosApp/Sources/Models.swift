@@ -379,9 +379,14 @@ final class AppModel {
     @ObservationIgnored private var nowPlayingOpenRun: Int = 0
     /// Read only by `NowPlayingSurface`.
     var nowPlayingStage: NowPlayingStage = NowPlayingStage()
-    /// The mini player bar's global frame, which Now Playing grows out of and shrinks into. Read by
-    /// `NowPlayingSurface` on its animation frames only, so not observed.
-    @ObservationIgnored var miniPlayerFrame: CGRect = CGRect.zero
+    /// The phone and iPad mini player bars' global frames. Kept apart: on iOS 26.1 the phone bar stays built, out
+    /// of sight, in the iPad layout. Read by `NowPlayingSurface` on its animation frames only, so not observed.
+    @ObservationIgnored var phoneMiniPlayerFrame: CGRect = CGRect.zero
+    @ObservationIgnored var padMiniPlayerFrame: CGRect = CGRect.zero
+    /// The bar on screen, which Now Playing grows out of and shrinks into.
+    var miniPlayerFrame: CGRect {
+        padLayout ? padMiniPlayerFrame : phoneMiniPlayerFrame
+    }
     /// Set by `observeNetwork`, which starts once the shared dependencies are up.
     private(set) var isOnline: Bool = true
     /// True while the mini player's pager is off its resting place.
@@ -517,6 +522,13 @@ final class AppModel {
         showNowPlaying = false
         BrowseKt.setSampleMode(enabled: enabled)
         sampleMode = enabled
+    }
+
+    /// Only on a change: the tab placement and the sidebar's own row both report, on every layout of the row.
+    func setSidebarShown(_ shown: Bool) {
+        if sidebarShown != shown {
+            sidebarShown = shown
+        }
     }
 
     /// Phone has only the fixed tabs, so a sidebar destination moves onto the Library tab's stack.
@@ -747,7 +759,7 @@ final class AppModel {
         let run: Int = nowPlayingOpenRun
         nowPlayingFlight = coverFlies
         // One transaction for the size and a drag-to-close's offset: a reopen mid-close retargets both.
-        withAnimation(UIAccessibility.isReduceMotionEnabled ? Animation.easeInOut(duration: 0.25) : Animation.spring(duration: 0.5, bounce: 0.12)) {
+        withAnimation(UIAccessibility.isReduceMotionEnabled ? Animation.easeInOut(duration: 0.25) : Animation.spring(duration: 0.45, bounce: 0.18)) {
             showNowPlaying = true
             NowPlayingSession.shared.dragOffset = 0
         } completion: {
@@ -771,7 +783,8 @@ final class AppModel {
             // The speed as a share of the way left to the bar per second, which is what the spring takes.
             let top: CGFloat = nowPlayingStage.window.minY + NowPlayingSession.shared.dragOffset
             let distance: CGFloat = max(miniPlayerFrame.minY - top, 1)
-            animation = .interpolatingSpring(duration: 0.45, bounce: 0.15, initialVelocity: Double(min(max(velocity / distance, 0), 6)))
+            // Bouncy enough to carry the bar a little past its place (`NowPlayingSurface.bulge`) and back.
+            animation = .interpolatingSpring(duration: 0.45, bounce: 0.2, initialVelocity: Double(min(max(velocity / distance, 0), 6)))
         }
         // The drag's offset is left as it is: the card goes straight from where it was let go into the bar.
         // Removed, not logically complete: the flight ends only once the spring's rebound has stopped.
@@ -794,7 +807,7 @@ final class AppModel {
         let session: NowPlayingSession = NowPlayingSession.shared
         return !UIAccessibility.isReduceMotionEnabled && !miniPlayerSliding && !miniPlayerLifted
             && NowPlayingStage.source(miniPlayerFrame, in: nowPlayingStage) != nil
-            && !session.miniCover.frame.isEmpty && !session.bigCover.frame.isEmpty
+            && !session.miniCover(pad: padLayout).frame.isEmpty && !session.bigCover.frame.isEmpty
     }
 }
 

@@ -23,7 +23,7 @@ struct MiniPlayer: View {
                     .transition(.opacity)
                     .miniPlayerSharedPart()
                     // The pager's neighbours carry other tracks.
-                    .modifier(MiniPlayerCoverReporter(radius: Theme.Radius.miniPlayerArtwork, active: track != nil && track?.id == player.currentID))
+                    .modifier(MiniPlayerCoverReporter(radius: Theme.Radius.miniPlayerArtwork, active: track != nil && track?.id == player.currentID, pad: false))
                     MiniPlayerLabels(track: track, titleFont: Theme.Fonts.miniPlayerTitle, subtitleFont: Theme.Fonts.miniPlayerSubtitle)
                     Spacer(minLength: 0)
                 }
@@ -51,7 +51,7 @@ struct MiniPlayer: View {
         .padding(.trailing, isInline ? 8 : 10)
         .queueDrop()
         .miniPlayerBarDrag()
-        .reportsMiniPlayerFrame()
+        .reportsMiniPlayerFrame(pad: false)
         .accessibilityElement(children: .contain)
     }
 
@@ -214,7 +214,8 @@ struct PadMiniPlayer: View {
                 .padding(.trailing, 19 + 2 * (40 + 14))
         }
         .miniPlayerBarDrag()
-        .reportsMiniPlayerFrame()
+        .modifier(MiniPlayerBulge(progress: app.showNowPlaying ? 1 : 0))
+        .reportsMiniPlayerFrame(pad: true)
     }
 
     private var transport: some View {
@@ -256,7 +257,7 @@ struct PadMiniPlayer: View {
                     .id(track?.artworkUrl)
                     .transition(.opacity)
                     .miniPlayerSharedPart()
-                    .modifier(MiniPlayerCoverReporter(radius: 5, active: track != nil && track?.id == player.currentID))
+                    .modifier(MiniPlayerCoverReporter(radius: 5, active: track != nil && track?.id == player.currentID, pad: true))
                 MiniPlayerLabels(track: track, titleFont: Font.subheadline.weight(.semibold), subtitleFont: Font.subheadline)
                 Spacer(minLength: 0)
             }
@@ -342,21 +343,52 @@ extension View {
         modifier(MiniPlayerBarDrag())
     }
 
-    /// The whole bar's frame, which Now Playing grows out of. Outside `miniPlayerBarDrag`'s offset.
-    func reportsMiniPlayerFrame() -> some View {
-        modifier(MiniPlayerFrameReporter())
+    /// The whole bar's frame, which Now Playing grows out of. Outside `miniPlayerBarDrag`'s and `MiniPlayerBulge`'s
+    /// offsets. `pad`: the iPad bar rather than the phone's.
+    func reportsMiniPlayerFrame(pad: Bool) -> some View {
+        modifier(MiniPlayerFrameReporter(pad: pad))
     }
 }
 
 private struct MiniPlayerFrameReporter: ViewModifier {
+    let pad: Bool
+
     @Environment(AppModel.self) private var app: AppModel
 
     func body(content: Content) -> some View {
         content.onGeometryChange(
             for: CGRect.self,
             of: { (proxy: GeometryProxy) -> CGRect in proxy.frame(in: .global) },
-            action: { (frame: CGRect) in app.miniPlayerFrame = frame }
+            action: { (frame: CGRect) in
+                if pad {
+                    app.padMiniPlayerFrame = frame
+                } else {
+                    app.phoneMiniPlayerFrame = frame
+                }
+            }
         )
+    }
+}
+
+/// Carries the iPad bar below its place and back with a close's rebound, by as much as `NowPlayingSurface` carries
+/// the card, so that the bar seems to land with the player's speed. The phone bar's capsule is the system's and
+/// cannot move.
+private struct MiniPlayerBulge: ViewModifier, Animatable {
+    var progress: CGFloat
+
+    @Environment(AppModel.self) private var app: AppModel
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        // The drag's offset is read only during the rebound, so that a drag does not update the bar.
+        let travel: CGFloat = progress < 0 && app.nowPlayingFlight
+            ? app.padMiniPlayerFrame.minY - app.nowPlayingStage.window.minY - NowPlayingSession.shared.dragOffset
+            : 0
+        return content.offset(y: NowPlayingSurface.bulge(progress: progress, travel: travel))
     }
 }
 
@@ -365,20 +397,27 @@ private struct MiniPlayerFrameReporter: ViewModifier {
 private struct MiniPlayerCoverReporter: ViewModifier {
     let radius: CGFloat
     let active: Bool
+    /// The iPad bar's cover rather than the phone's; only the bar of the layout on screen lends its picture.
+    let pad: Bool
 
     @Environment(AppModel.self) private var app: AppModel
 
     func body(content: Content) -> some View {
-        content
-            .environment(\.morphAnchor, active ? NowPlayingSession.shared.miniPicture : nil)
-            .opacity(active && app.nowPlayingFlight ? 0 : 1)
+        let current: Bool = active && pad == app.padLayout
+        return content
+            .environment(\.morphAnchor, current ? NowPlayingSession.shared.miniPicture : nil)
+            .opacity(current && app.nowPlayingFlight ? 0 : 1)
             .animation(nil, value: app.nowPlayingFlight)
             .onGeometryChange(
                 for: CGRect.self,
                 of: { (proxy: GeometryProxy) -> CGRect in proxy.frame(in: .global) },
                 action: { (frame: CGRect) in
-                    if active {
-                        NowPlayingSession.shared.miniCover = NowPlayingCoverSlot(frame: frame, radius: radius)
+                    // Not while the cover flies: the iPad bar's rebound moves it, and the flying cover adds that itself.
+                    guard active, !app.nowPlayingFlight else { return }
+                    if pad {
+                        NowPlayingSession.shared.padMiniCover = NowPlayingCoverSlot(frame: frame, radius: radius)
+                    } else {
+                        NowPlayingSession.shared.phoneMiniCover = NowPlayingCoverSlot(frame: frame, radius: radius)
                     }
                 }
             )

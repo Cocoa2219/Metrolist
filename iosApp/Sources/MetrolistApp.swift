@@ -55,6 +55,9 @@ struct RootView: View {
         .focusedSceneValue(\.appModel, app)
         .focusedSceneValue(\.playerModel, player)
         .preferredColorScheme(AppSettings.shared.colorScheme)
+        .onChange(of: AppSettings.shared.colorScheme) {
+            NowPlayingStatusBar.refresh()
+        }
         // Here rather than on the tabs, which wait for the session: a link that launched the app is kept in the model.
         .onOpenURL { (url: URL) in
             app.openURL(url)
@@ -377,8 +380,9 @@ struct MainTabs: View {
     }
 }
 
-/// Reports whether the sidebar is shown, from the tab on screen only. A view of its own so that tab
-/// switches, which it observes, do not re-evaluate the whole tab.
+/// Reports the sidebar shown or hidden when the tab on screen sees its placement change. In a Mid window, where
+/// the sidebar is laid over the page, the placement may not change: `SidebarAccountRow` reports too, and the
+/// latest report wins. Not on a tab switch, which changes nothing about the sidebar.
 private struct SidebarReporter: View {
     let tab: AppTab
 
@@ -386,9 +390,9 @@ private struct SidebarReporter: View {
     @Environment(\.tabBarPlacement) private var placement: TabBarPlacement?
 
     var body: some View {
-        Color.clear.onChange(of: app.selectedTab == tab ? placement == TabBarPlacement.sidebar : nil, initial: true) { (_: Bool?, shown: Bool?) in
-            if let shown {
-                app.sidebarShown = shown
+        Color.clear.onChange(of: placement == TabBarPlacement.sidebar) { (_: Bool, shown: Bool) in
+            if app.selectedTab == tab {
+                app.setSidebarShown(shown)
             }
         }
     }
@@ -482,6 +486,8 @@ struct TabRoot: View {
 /// The account entry pinned to the foot of the iPad sidebar.
 struct SidebarAccountRow: View {
     @Environment(AppModel.self) private var app: AppModel
+    /// Whether the row was last measured inside the window.
+    @State private var onScreen: Bool = false
 
     var body: some View {
         Button {
@@ -503,11 +509,26 @@ struct SidebarAccountRow: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        // The row spans the sidebar: its trailing edge is where the iPad mini player may start.
+        // The row spans the sidebar: its trailing edge is where the iPad mini player may start. Its coming and
+        // going, and its moving off the window, also say whether the sidebar is shown.
         .onGeometryChange(
             for: CGFloat.self,
             of: { (proxy: GeometryProxy) -> CGFloat in max(0, proxy.frame(in: .global).maxX) },
-            action: { (trailing: CGFloat) in app.sidebarTrailing = trailing }
+            action: { (trailing: CGFloat) in
+                if trailing > 0 {
+                    app.sidebarTrailing = trailing
+                }
+                let shown: Bool = trailing > 0
+                onScreen = shown
+                app.setSidebarShown(shown)
+            }
         )
+        // Put back where it was, the row may not be measured again.
+        .onAppear {
+            app.setSidebarShown(onScreen)
+        }
+        .onDisappear {
+            app.setSidebarShown(false)
+        }
     }
 }
