@@ -1505,9 +1505,11 @@ private struct ItemContextMenuModifier: ViewModifier {
             .contentShape([.contextMenuPreview, .dragPreview], RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
         if item.kind == ItemKind.song {
             shaped
-                // The row itself moves: a card drawn for the drag asks for its artwork at another size, which is
-                // not loaded yet when the drag takes its picture, so it showed an empty square.
-                .draggable(ItemDrag(item))
+                .draggable(ItemDrag(item)) {
+                    // The card the hold shrank the row to is what moves, not the row.
+                    SongPreviewCard(item: item, showsAlbumArrow: false)
+                        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                }
                 .contextMenu {
                     ItemMenu(item: item, app: app, player: player, removal: removal)
                 } preview: {
