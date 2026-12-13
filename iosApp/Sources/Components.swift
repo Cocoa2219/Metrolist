@@ -2739,14 +2739,67 @@ extension View {
 }
 
 /// The leading safe area becomes padding: the same place on screen, but the List's frame no longer under it.
-/// The reader keeps the safe area, which is what makes it report the inset (one that ignores it reads 0);
-/// only the List inside reaches back to the edge, and is padded past the inset.
+/// SwiftUI's geometry reports no inset for the iPad sidebar, though UIKit gives the List one; so a UIKit view
+/// behind the List, which the padding does not move, reports its own.
 private struct SidebarClearance: ViewModifier {
+    @State private var leading: CGFloat = 0
+
     func body(content: Content) -> some View {
-        GeometryReader { (proxy: GeometryProxy) in
-            content
-                .padding(.leading, proxy.safeAreaInsets.leading)
+        content
+            .padding(.leading, leading)
+            .ignoresSafeArea(.container, edges: .leading)
+            .background {
+                LeadingSafeAreaProbe { (inset: CGFloat) in
+                    if inset != leading {
+                        leading = inset
+                    }
+                }
                 .ignoresSafeArea(.container, edges: .leading)
+            }
+    }
+}
+
+private struct LeadingSafeAreaProbe: UIViewRepresentable {
+    let changed: (CGFloat) -> Void
+
+    func makeUIView(context: Context) -> LeadingSafeAreaProbeView {
+        let view: LeadingSafeAreaProbeView = LeadingSafeAreaProbeView()
+        view.changed = changed
+        return view
+    }
+
+    func updateUIView(_ view: LeadingSafeAreaProbeView, context: Context) {
+        view.changed = changed
+    }
+}
+
+final class LeadingSafeAreaProbeView: UIView {
+    var changed: ((CGFloat) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        report()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        report()
+    }
+
+    /// Outside the layout pass that changed it.
+    private func report() {
+        let inset: CGFloat = window == nil ? 0 : safeAreaInsets.left
+        DispatchQueue.main.async { [weak self] in
+            self?.changed?(inset)
         }
     }
 }
