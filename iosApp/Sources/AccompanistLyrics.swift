@@ -284,7 +284,7 @@ enum AccompanistLayout {
                 groups[groups.count - 1].append(index)
             }
         }
-        // A caption wider than its word widens the word's place, the word centred over it, as on Android.
+        // A caption wider than its word widens the word's place; word and caption start at its reading edge, as on Android.
         var textInks: [CGFloat] = pieces.map { (piece: Piece) -> CGFloat in measure(trimmed(piece.text), font) }
         var advances: [CGFloat] = pieces.indices.map { (index: Int) -> CGFloat in
             let advance: CGFloat = measure(pieces[index].text, font)
@@ -388,7 +388,7 @@ enum AccompanistLayout {
                         }
                     } else {
                         let x: CGFloat = rtl ? rowWidth - cursor - inks[index] : cursor
-                        let inset: CGFloat = (inks[index] - textInks[index]) / 2
+                        let inset: CGFloat = rtl ? inks[index] - textInks[index] : 0
                         parts.append((
                             text: trimmed(piece.text),
                             start: piece.start,
@@ -398,7 +398,7 @@ enum AccompanistLayout {
                             width: textInks[index],
                             rubies: rubies[index] ?? [],
                             caption: piece.phonetic,
-                            captionX: (inks[index] - captionWidths[index]) / 2 - inset,
+                            captionX: (rtl ? inks[index] - captionWidths[index] : 0) - inset,
                             shaped: shaped.contains(index)
                         ))
                     }
