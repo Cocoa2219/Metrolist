@@ -131,7 +131,8 @@ fun addablePlaylists(): Flow<List<Item>> =
 fun libraryOverview(): Flow<LibraryOverview> =
     holderFlow(LibraryOverview(emptyList(), emptyList())) { scope ->
         val holder = LibraryMixStateHolder(scope, PlatformContext.INSTANCE, SharedDependencies.database, SharedDependencies.syncUtils)
-        combine(holder.playlists, holder.albums, holder.artists, autoPlaylists()) { all, albums, artists, auto ->
+        // Settled, or a list still loading shows the others alone for a frame when the tab comes back.
+        combine(holder.playlists.settled(), holder.albums.settled(), holder.artists.settled(), autoPlaylists()) { all, albums, artists, auto ->
             val playlists = all.filterNot { it.playlist.browseId == YOUTUBE_LIKED_ID }
             // The dates Android's library mix sorts by.
             val dated =
