@@ -73,6 +73,7 @@ struct AccompanistUnit {
     /// Its pronunciation under it while romanization is shown, from the unit's own left edge.
     let caption: String?
     let captionX: CGFloat
+    let captionWidth: CGFloat
     /// A joined script's whole word, drawn from `shapedOffset` and cut to the unit, so its letters keep their joined shapes.
     let shaped: String?
     let shapedOffset: CGFloat
@@ -355,7 +356,7 @@ enum AccompanistLayout {
                 // CJK syllables rise character by character, as Android's CjkProfile has them.
                 let perLetter: Bool = animated && (latin || cjk) && !rtl && group.allSatisfy { pieces[$0].phonetic == nil }
                 let shapedText: String = trimmed(group.map { pieces[$0].text }.joined())
-                var parts: [(text: String, start: Double, end: Double, rise: Double, x: CGFloat, width: CGFloat, rubies: [AccompanistRuby], caption: String?, captionX: CGFloat, shaped: Bool)] = []
+                var parts: [(text: String, start: Double, end: Double, rise: Double, x: CGFloat, width: CGFloat, rubies: [AccompanistRuby], caption: String?, captionX: CGFloat, captionWidth: CGFloat, shaped: Bool)] = []
                 for index in group {
                     let piece: Piece = pieces[index]
                     let end: Double = max(piece.end, piece.start)
@@ -383,6 +384,7 @@ enum AccompanistLayout {
                                 rubies: readings,
                                 caption: nil,
                                 captionX: 0,
+                                captionWidth: 0,
                                 shaped: false
                             ))
                         }
@@ -399,6 +401,7 @@ enum AccompanistLayout {
                             rubies: rubies[index] ?? [],
                             caption: piece.phonetic,
                             captionX: (rtl ? inks[index] - captionWidths[index] : 0) - inset,
+                            captionWidth: captionWidths[index],
                             shaped: shaped.contains(index)
                         ))
                     }
@@ -424,6 +427,7 @@ enum AccompanistLayout {
                             rubies: part.rubies,
                             caption: part.caption,
                             captionX: part.captionX,
+                            captionWidth: part.captionWidth,
                             shaped: part.shaped ? shapedText : nil,
                             shapedOffset: groupLeft - part.x
                         )
@@ -530,6 +534,22 @@ enum AccompanistLayout {
         let direction: CGFloat = rtl ? -1 : 1
         let from: CGFloat = (rtl ? unit.x + unit.width : unit.x) - (index == 0 ? direction * fade / 2 : 0)
         let to: CGFloat = (rtl ? unit.x : unit.x + unit.width) + (index == units.count - 1 ? direction * fade / 2 : 0)
+        return from + (to - from) * CGFloat(progress)
+    }
+
+    /// As Android's captionSweep: each caption fills across its own width over its word's time.
+    static func captionSweepCentre(of row: AccompanistRow, at time: Double, fade: CGFloat, rtl: Bool) -> CGFloat {
+        let units: [AccompanistUnit] = row.units.filter { (unit: AccompanistUnit) -> Bool in unit.caption != nil }
+        guard !units.isEmpty else { return sweepCentre(of: row, at: time, fade: fade, rtl: rtl) }
+        let index: Int = units.lastIndex { (unit: AccompanistUnit) -> Bool in unit.start <= time } ?? 0
+        let unit: AccompanistUnit = units[index]
+        let progress: Double = unit.end <= unit.start
+            ? (time >= unit.start ? 1 : 0)
+            : min(1, max(0, (time - unit.start) / (unit.end - unit.start)))
+        let left: CGFloat = unit.x + unit.captionX
+        let direction: CGFloat = rtl ? -1 : 1
+        let from: CGFloat = (rtl ? left + unit.captionWidth : left) - (index == 0 ? direction * fade / 2 : 0)
+        let to: CGFloat = (rtl ? left : left + unit.captionWidth) + (index == units.count - 1 ? direction * fade / 2 : 0)
         return from + (to - from) * CGFloat(progress)
     }
 
@@ -903,9 +923,11 @@ final class AccompanistScroller {
         let delta: Double = Double(height - heights[index])
         let measured: Bool = heights[index] > 0
         heights[index] = height
-        // As Android's layoutAt: a line at or under the focus growing or shrinking leaves the lines below it
+        // As Android's layoutAt: a line growing or shrinking leaves the lines below it
         // where they were on screen, and they spring to their new places.
-        if measured && !snapping && index >= (target ?? 0) && index + 1 < positions.count {
+        // Above the focus during a hold the list itself moves by the change, which keeps them in place already.
+        let held: Bool = index < (target ?? 0) && CACurrentMediaTime() < holdUntil
+        if measured && !snapping && !held && index + 1 < positions.count {
             let limit: Double = Double(viewport)
             for row in (index + 1)..<positions.count {
                 positions[row] = base - min(limit, max(-limit, base - positions[row] - delta))
@@ -1819,15 +1841,21 @@ private struct AccompanistTextView: View, Animatable {
             words
                 .padding(AccompanistTextView.margin)
                 .mask {
-                    sweep(row)
+                    // The captions under the words fill on their own track, timed as their words.
+                    VStack(spacing: 0) {
+                        sweep(row, centre: AccompanistLayout.sweepCentre(of: row, at: time, fade: text.fade, rtl: text.rtl))
+                            .frame(height: row.captioned ? AccompanistTextView.margin + top + text.rowHeight : nil)
+                        if row.captioned {
+                            sweep(row, centre: AccompanistLayout.captionSweepCentre(of: row, at: time, fade: text.fade, rtl: text.rtl))
+                        }
+                    }
                 }
                 .padding(-AccompanistTextView.margin)
         }
     }
 
     /// Lit up to the fill's centre, unlit (0.2) past it, with a soft edge one "M" wide.
-    private func sweep(_ row: AccompanistRow) -> LinearGradient {
-        let centre: CGFloat = AccompanistLayout.sweepCentre(of: row, at: time, fade: text.fade, rtl: text.rtl)
+    private func sweep(_ row: AccompanistRow, centre: CGFloat) -> LinearGradient {
         let total: CGFloat = max(1, row.width + 2 * AccompanistTextView.margin)
         let from: CGFloat = (centre - text.fade / 2 + AccompanistTextView.margin) / total
         let to: CGFloat = (centre + text.fade / 2 + AccompanistTextView.margin) / total
