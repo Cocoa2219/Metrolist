@@ -44,6 +44,10 @@ jobs:
 
       - name: Set Up Gradle
         uses: gradle/actions/setup-gradle@v5
+        with:
+          # kmp-ios is not the default branch, where the cache is otherwise read only: every run compiled
+          # all of Kotlin/Native again.
+          cache-read-only: false
 
       - name: Cache Kotlin/Native
         uses: actions/cache@v5
