@@ -1558,7 +1558,7 @@ extension View {
 
 /// The card a held song shrinks to: cover, title, artist and album. The arrow only marks the way to
 /// the album (the menu's "View album"); a context menu preview takes no taps of its own.
-private struct SongPreviewCard: View {
+struct SongPreviewCard: View {
     let item: Item
     let showsAlbumArrow: Bool
 

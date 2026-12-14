@@ -103,9 +103,9 @@ struct QueueView: View {
                             IosPlayer.shared.jumpTo(index: Int32(entry.index))
                         }
                     }
-                    .contextMenu {
+                    .modifier(QueueRowCard(track: entry.track) {
                         historyMenu(entry)
-                    }
+                    })
                     .modifier(chrome(separator: wide, vertical: rowPadding))
             }
         }
@@ -142,9 +142,9 @@ struct QueueView: View {
                 .onTapGesture {
                     player.jump(toUpcoming: entry.index)
                 }
-                .contextMenu {
+                .modifier(QueueRowCard(track: entry.track) {
                     upcomingMenu(entry)
-                }
+                })
                 // An icon, unlike the list's own delete action, which always reads "Delete".
                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                     if !player.isGuest {
@@ -253,9 +253,9 @@ struct QueueView: View {
                             IosPlayer.shared.playAutoplayItem(offset: Int32(entry.index))
                         }
                     }
-                    .contextMenu {
+                    .modifier(QueueRowCard(track: entry.track) {
                         ItemMenu(item: PlaybackKt.itemOf(track: entry.track), app: app, player: player, showsAddToQueue: false)
-                    }
+                    })
                     .modifier(chrome(separator: wide, vertical: rowPadding))
             }
             .onMove { source, destination in
@@ -286,6 +286,22 @@ struct QueueEntry: Identifiable {
             result.append(QueueEntry(id: track.id + "#" + String(occurrence), index: index, track: track))
         }
         return result
+    }
+}
+
+/// A held queue row shrinks to its song's card, as songs do everywhere else.
+struct QueueRowCard<Menu: View>: ViewModifier {
+    let track: PlayerTrack
+    @ViewBuilder let menu: () -> Menu
+
+    func body(content: Content) -> some View {
+        content
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+            .contextMenu {
+                menu()
+            } preview: {
+                SongPreviewCard(item: PlaybackKt.itemOf(track: track), showsAlbumArrow: false)
+            }
     }
 }
 
