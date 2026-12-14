@@ -845,6 +845,10 @@ extension EnvironmentValues {
     @Entry var systemColorScheme: ColorScheme = ColorScheme.dark
     /// False while Now Playing is closed (it stays built): lyrics and the queue stop following playback.
     @Entry var nowPlayingShown: Bool = true
+    /// The height of the controls under the lyrics, which Accompanist's lines run on under: hiding the controls
+    /// shows those lines without moving the focus line.
+    @Entry var nowPlayingControlsInset: CGFloat = 0
+    @Entry var nowPlayingControlsShown: Bool = true
 }
 
 /// Now Playing is dark in light mode too, but a SwiftUI scheme does not reach the status bar. While its card is
@@ -1077,6 +1081,7 @@ struct NowPlayingStackedLayout: View {
 
     @Environment(AppModel.self) private var app: AppModel
     @Environment(PlayerModel.self) private var player: PlayerModel
+    @State private var controlsHeight: CGFloat = 0
 
     var body: some View {
         let session: NowPlayingSession = NowPlayingSession.shared
@@ -1087,6 +1092,8 @@ struct NowPlayingStackedLayout: View {
             // The cover stays under the grabber; the spare height goes between it and the title.
             top
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .environment(\.nowPlayingControlsInset, controlsHeight)
+                .environment(\.nowPlayingControlsShown, !(lyrics && session.controlsHidden))
             if showsArtwork {
                 NowPlayingTitleRow(dimsArtist: false, showsCircles: isPad, large: true)
                     .padding(.horizontal, columnMargin)
@@ -1105,6 +1112,11 @@ struct NowPlayingStackedLayout: View {
                     .padding(.horizontal, margin)
                     .padding(.top, isPad ? 16 : 10)
                     .padding(.bottom, isPad ? 14 : 4)
+            }
+            .onGeometryChange(for: CGFloat.self) { (proxy: GeometryProxy) -> CGFloat in
+                proxy.size.height
+            } action: { (height: CGFloat) in
+                controlsHeight = height
             }
             // Faded, not removed: the lyrics keep their height, so their focus line stays where it is.
             .opacity(lyrics && session.controlsHidden ? 0 : 1)

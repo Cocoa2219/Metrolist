@@ -31,6 +31,8 @@ struct LyricsView: View {
         }
     }
 
+    @Environment(\.nowPlayingControlsInset) private var controlsInset: CGFloat
+
     var body: some View {
         Group {
             if lines.isEmpty {
@@ -39,6 +41,8 @@ struct LyricsView: View {
                 }
             } else if synced && AppSettings.shared.isOn(BoolSetting.accompanistLyrics) {
                 AccompanistLyricsLines(lines: lines, showsTranslation: showsTranslation, showsRomanization: showsRomanization, margin: max(margin, 16), onShare: { (line: LyricLine) in share(from: line) })
+                    // On under the controls, which are drawn over it.
+                    .padding(.bottom, -controlsInset)
             } else {
                 LyricsLines(
                     lines: LyricsView.flattened(lines),

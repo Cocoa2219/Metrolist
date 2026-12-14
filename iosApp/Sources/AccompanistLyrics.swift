@@ -779,7 +779,7 @@ private final class AccompanistFrames: NSObject {
     }
 
     @objc func step(_ link: CADisplayLink) {
-        tick(link.timestamp)
+        tick(link.targetTimestamp)
     }
 }
 
@@ -1058,6 +1058,8 @@ final class AccompanistScroller {
             self?.frame(at: time)
         }
         let link: CADisplayLink = CADisplayLink(target: frames, selector: #selector(AccompanistFrames.step(_:)))
+        // Without a range a display link runs at 60 Hz on ProMotion screens, which a long scroll shows.
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         link.add(to: RunLoop.main, forMode: RunLoop.Mode.common)
         self.link = link
     }
@@ -1143,6 +1145,8 @@ struct AccompanistLyricsLines: View {
 
     @Environment(PlayerModel.self) private var player: PlayerModel
     @Environment(\.nowPlayingShown) private var shown: Bool
+    @Environment(\.nowPlayingControlsInset) private var controlsInset: CGFloat
+    @Environment(\.nowPlayingControlsShown) private var controlsShown: Bool
     @State private var clock: AccompanistClock = AccompanistClock()
     @State private var scroller: AccompanistScroller = AccompanistScroller()
     @State private var position: ScrollPosition = ScrollPosition(edge: .top)
@@ -1170,7 +1174,9 @@ struct AccompanistLyricsLines: View {
         let style: AccompanistStyle = AccompanistStyle.current
         let background: String = AppSettings.shared.text(TextSetting.playerBackgroundStyle)
         let additive: Bool = style.additive && background != "DEFAULT"
-        let anchorY: CGFloat = size.height * style.focus
+        // The focus is placed in the panel above the controls, whether or not they are shown.
+        let anchorY: CGFloat = max(0, size.height - controlsInset) * style.focus
+        let visible: CGFloat = controlsShown ? max(0, size.height - controlsInset) : size.height
         let near: Range<Int> = scroller.near(clickTarget ?? focus.target)
         ScrollView {
             VStack(alignment: .leading, spacing: style.spacing) {
@@ -1249,7 +1255,8 @@ struct AccompanistLyricsLines: View {
                 }
             }
         }
-        .mask {
+        .mask(alignment: .top) {
+            // Fades out over the lower half of what the controls leave uncovered.
             LinearGradient(
                 stops: [
                     Gradient.Stop(color: Color.black, location: 0.5),
@@ -1258,6 +1265,8 @@ struct AccompanistLyricsLines: View {
                 startPoint: .top,
                 endPoint: .bottom
             )
+            .frame(height: visible)
+            .animation(.smooth(duration: 0.5), value: controlsShown)
         }
         .compositingGroup()
         .blendMode(additive ? BlendMode.plusLighter : BlendMode.normal)
@@ -1272,6 +1281,7 @@ struct AccompanistLyricsLines: View {
                 }
                 .buttonStyle(.glass)
                 .padding(16)
+                .padding(.bottom, size.height - visible)
                 .transition(.opacity)
             }
         }
@@ -1709,7 +1719,9 @@ private struct AccompanistTextView: View {
         .frame(width: unit.width, height: height, alignment: .topLeading)
         .shadow(color: ink.opacity(0.4 * glow), radius: 10 * glow / scale)
         .scaleEffect(1 + 4 * unit.swell * swell * (1 - swell), anchor: UnitPoint(x: unit.pivot / max(1, unit.width), y: (top + text.rowHeight) / max(1, height)))
-        .offset(x: unit.x, y: lift)
+        .offset(x: unit.x)
+        // A render transform, not a layout offset, which would snap the 4 px rise to whole pixels.
+        .transformEffect(CGAffineTransform(translationX: 0, y: lift))
     }
 
     private func progress(from start: Double, over duration: Double) -> Double {
