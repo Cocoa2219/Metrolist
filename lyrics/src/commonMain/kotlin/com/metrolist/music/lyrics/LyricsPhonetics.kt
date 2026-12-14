@@ -208,15 +208,30 @@ object LyricsPhonetics : PhoneticProvider {
         val ranges = request.projectionRanges.map { TextRange(it.start, it.end) }
         val complete = ranges.firstOrNull()?.start == 0 && ranges.lastOrNull()?.end == request.text.length &&
             ranges.zipWithNext().all { (a, b) -> a.end == b.start }
+        // Read apart: a syllable that cuts one of the engine's words ("躊躇" of "躊躇った") is read together
+        // with the ones after it, the reading on the first. One unaligned syllable would drop the whole line.
+        fun readApart(): List<PhoneticProjection> {
+            val projections = ArrayList<PhoneticProjection>(ranges.size)
+            var i = 0
+            while (i < ranges.size) {
+                var j = i
+                var latin = syllableFormatter.formatRange(parsed, ranges[i])
+                while (latin == null && j + 1 < ranges.size && ranges[j].end == ranges[j + 1].start) {
+                    j++
+                    latin = syllableFormatter.formatRange(parsed, TextRange(ranges[i].start, ranges[j].end))
+                }
+                projections += PhoneticProjection(latin?.ifBlank { null })
+                repeat(j - i) { projections += PhoneticProjection(null) }
+                i = j + 1
+            }
+            return projections
+        }
         val projections = when {
             ranges.isEmpty() -> emptyList()
             complete -> syllableFormatter.formatRanges(parsed, ranges)
                 ?.map { PhoneticProjection(it.latin.ifBlank { null }, separatorBefore = it.separatorBefore) }
-                ?: ranges.map { PhoneticProjection(null, aligned = false) }
-            else -> ranges.map {
-                val latin = syllableFormatter.formatRange(parsed, it)
-                PhoneticProjection(latin?.ifBlank { null }, aligned = latin != null)
-            }
+                ?: readApart()
+            else -> readApart()
         }
         return PhoneticResponse(syllableFormatter.format(parsed).latin.ifBlank { null }, projections)
     }

@@ -2,6 +2,9 @@ package com.metrolist.music.lyrics
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.mocharealm.accompanist.lyrics.core.utils.PhoneticLanguageHint
+import com.mocharealm.accompanist.lyrics.core.utils.PhoneticRequest
+import com.mocharealm.accompanist.lyrics.core.utils.PhoneticTextRange
 import com.mocharealm.accompanist.lyrics.phonetics.ArrayByteSource
 import com.mocharealm.accompanist.lyrics.phonetics.data.JapaneseData
 import org.junit.Assert.assertEquals
@@ -49,5 +52,18 @@ class LyricsPhoneticsWordRangesTest {
     fun partsRejoinIntoTheWholeText() {
         val text = "本当に大切なものは目に見えないみたいなんだ"
         assertEquals(text, words(text)!!.joinToString(""))
+    }
+
+    @Test
+    fun aSyllableCuttingAWordIsReadWithTheNext() {
+        val text = "躊躇った"
+        val request = PhoneticRequest(
+            text,
+            listOf(PhoneticLanguageHint(PhoneticTextRange(0, text.length), LyricsPhonetics.JAPANESE)),
+            listOf(PhoneticTextRange(0, 2), PhoneticTextRange(2, 4)),
+        )
+        val projections = LyricsPhonetics.resolve(request).projections
+        assertEquals(listOf("tameratta", null), projections.map { it.phonetic })
+        assertEquals(listOf(true, true), projections.map { it.aligned })
     }
 }
