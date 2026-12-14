@@ -68,6 +68,9 @@ struct AccompanistUnit {
     /// Its pronunciation under it while romanization is shown, from the unit's own left edge.
     let caption: String?
     let captionX: CGFloat
+    /// A joined script's whole word, drawn from `shapedOffset` and cut to the unit, so its letters keep their joined shapes.
+    let shaped: String?
+    let shapedOffset: CGFloat
 }
 
 /// Furigana: `x` from its unit's left edge, centred over `base` points of text.
@@ -250,8 +253,12 @@ enum AccompanistLayout {
             }
         } else {
             for token in tokens(of: line.text) {
-                pieces.append(Piece(text: token, start: lineStart, end: line.endSeconds * 1000, phonetic: nil, source: source))
-                source += token.utf16.count
+                // A word wider than the row is cut between its characters, as Android's breakShapedUnit does.
+                let parts: [String] = measure(trimmed(token), font) > layoutWidth ? token.map { String($0) } : [token]
+                for part in parts {
+                    pieces.append(Piece(text: part, start: lineStart, end: line.endSeconds * 1000, phonetic: nil, source: source))
+                    source += part.utf16.count
+                }
             }
         }
         let rtl: Bool = isRTL(line.text)
@@ -260,21 +267,52 @@ enum AccompanistLayout {
         let captionGap: CGFloat = measure(" ", captionFont)
         let captionWidths: [CGFloat] = pieces.map { (piece: Piece) -> CGFloat in piece.phonetic.map { measure($0, captionFont) } ?? 0 }
         // Words, as runs of pieces between the places a row may break.
+        let breaks: Set<Int> = breakOffsets(pieces.map { (piece: Piece) -> String in piece.text }.joined())
         var groups: [[Int]] = []
         for index in pieces.indices {
-            if groups.isEmpty || breaks(after: pieces[index - 1].text, before: pieces[index].text) {
+            if groups.isEmpty || breaks.contains(pieces[index].source - lead) {
                 groups.append([index])
             } else {
                 groups[groups.count - 1].append(index)
             }
         }
         // A caption wider than its word widens the word's place, the word centred over it, as on Android.
-        let textInks: [CGFloat] = pieces.map { (piece: Piece) -> CGFloat in measure(trimmed(piece.text), font) }
-        let advances: [CGFloat] = pieces.indices.map { (index: Int) -> CGFloat in
+        var textInks: [CGFloat] = pieces.map { (piece: Piece) -> CGFloat in measure(trimmed(piece.text), font) }
+        var advances: [CGFloat] = pieces.indices.map { (index: Int) -> CGFloat in
             let advance: CGFloat = measure(pieces[index].text, font)
             return pieces[index].phonetic == nil ? advance : max(advance, captionWidths[index] + captionGap)
         }
-        let inks: [CGFloat] = pieces.indices.map { (index: Int) -> CGFloat in max(textInks[index], captionWidths[index]) }
+        var inks: [CGFloat] = pieces.indices.map { (index: Int) -> CGFloat in max(textInks[index], captionWidths[index]) }
+        // A word wider than the row goes over several, cut between its pieces.
+        groups = groups.flatMap { (group: [Int]) -> [[Int]] in
+            var parts: [[Int]] = [[]]
+            var width: CGFloat = 0
+            for index in group {
+                if !parts[parts.count - 1].isEmpty && width + inks[index] > layoutWidth {
+                    parts.append([])
+                    width = 0
+                }
+                parts[parts.count - 1].append(index)
+                width += advances[index]
+            }
+            return parts
+        }
+        // Joined scripts are measured as the whole word, where their letters take their joined shapes;
+        // each piece then shows its slice of the word.
+        var shaped: Set<Int> = []
+        for group in groups where group.count > 1 && joins(group.map { pieces[$0].text }.joined()) && group.allSatisfy({ pieces[$0].phonetic == nil }) {
+            var prefix: String = ""
+            var before: CGFloat = 0
+            for index in group {
+                prefix += pieces[index].text
+                let through: CGFloat = measure(prefix, font)
+                advances[index] = through - before
+                textInks[index] = index == group[group.count - 1] ? measure(trimmed(prefix), font) - before : through - before
+                inks[index] = textInks[index]
+                before = through
+                shaped.insert(index)
+            }
+        }
         let groupAdvances: [CGFloat] = groups.map { (group: [Int]) -> CGFloat in group.reduce(0) { $0 + advances[$1] } }
         let groupInks: [CGFloat] = groups.indices.map { (g: Int) -> CGFloat in
             let last: Int = groups[g][groups[g].count - 1]
@@ -306,8 +344,10 @@ enum AccompanistLayout {
                 let groupWidth: CGFloat = groupInks[g]
                 let groupLeft: CGFloat = rtl ? rowWidth - groupX - groupWidth : groupX
                 // Latin words are drawn letter by letter, each letter sung in an even share of its syllable's time.
-                let perLetter: Bool = animated && latin && !rtl && group.allSatisfy { pieces[$0].phonetic == nil && rubies[$0] == nil }
-                var parts: [(text: String, start: Double, end: Double, rise: Double, x: CGFloat, width: CGFloat, rubies: [AccompanistRuby], caption: String?, captionX: CGFloat)] = []
+                // CJK syllables rise character by character, as Android's CjkProfile has them.
+                let perLetter: Bool = animated && (latin || cjk) && !rtl && group.allSatisfy { pieces[$0].phonetic == nil }
+                let shapedText: String = trimmed(group.map { pieces[$0].text }.joined())
+                var parts: [(text: String, start: Double, end: Double, rise: Double, x: CGFloat, width: CGFloat, rubies: [AccompanistRuby], caption: String?, captionX: CGFloat, shaped: Bool)] = []
                 for index in group {
                     let piece: Piece = pieces[index]
                     let end: Double = max(piece.end, piece.start)
@@ -318,16 +358,23 @@ enum AccompanistLayout {
                             // From prefix widths, so that kerning stays as the whole word has it.
                             let before: CGFloat = measure(String(letters[..<k]), font)
                             let through: CGFloat = measure(String(letters[...k]), font)
+                            let letterStart: Double = piece.start + (share * Double(k) / Double(letters.count)).rounded(.down)
+                            let readings: [AccompanistRuby] = (rubies[index] ?? []).filter { (ruby: AccompanistRuby) -> Bool in
+                                before <= ruby.x + 0.5 && ruby.x + 0.5 < through
+                            }.map { (ruby: AccompanistRuby) -> AccompanistRuby in
+                                AccompanistRuby(text: ruby.text, x: ruby.x - before, base: ruby.base, width: ruby.width)
+                            }
                             parts.append((
                                 text: String(letter),
-                                start: piece.start + (share * Double(k) / Double(letters.count)).rounded(.down),
+                                start: letterStart,
                                 end: piece.start + (share * Double(k + 1) / Double(letters.count)).rounded(.down),
-                                rise: piece.start,
+                                rise: cjk ? letterStart : piece.start,
                                 x: cursor + before,
                                 width: through - before,
-                                rubies: [],
+                                rubies: readings,
                                 caption: nil,
-                                captionX: 0
+                                captionX: 0,
+                                shaped: false
                             ))
                         }
                     } else {
@@ -342,7 +389,8 @@ enum AccompanistLayout {
                             width: textInks[index],
                             rubies: rubies[index] ?? [],
                             caption: piece.phonetic,
-                            captionX: (inks[index] - captionWidths[index]) / 2 - inset
+                            captionX: (inks[index] - captionWidths[index]) / 2 - inset,
+                            shaped: shaped.contains(index)
                         ))
                     }
                     cursor += advances[index]
@@ -366,7 +414,9 @@ enum AccompanistLayout {
                             pivot: groupLeft + groupWidth / 2 - part.x,
                             rubies: part.rubies,
                             caption: part.caption,
-                            captionX: part.captionX
+                            captionX: part.captionX,
+                            shaped: part.shaped ? shapedText : nil,
+                            shapedOffset: groupLeft - part.x
                         )
                     )
                 }
@@ -473,26 +523,38 @@ enum AccompanistLayout {
         return from + (to - from) * CGFloat(progress)
     }
 
-    /// Words with the spaces after them; CJK characters each on their own.
+    /// The pieces of a line without word times: the text between the places a row may break.
     private static func tokens(of text: String) -> [String] {
-        var tokens: [String] = []
-        var current: String = ""
-        for character in text {
-            if !character.isWhitespace, let last = current.last, last.isWhitespace || isCJK(last) || isCJK(character) {
-                tokens.append(current)
-                current = ""
-            }
-            current.append(character)
+        let utf16: [UInt16] = Array(text.utf16)
+        let cuts: [Int] = ([0, utf16.count] + breakOffsets(text).filter { (offset: Int) -> Bool in offset > 0 && offset < utf16.count }).sorted()
+        return zip(cuts, cuts.dropFirst()).compactMap { (from: Int, to: Int) -> String? in
+            to > from ? String(utf16CodeUnits: Array(utf16[from..<to]), count: to - from) : nil
         }
-        if !current.isEmpty {
-            tokens.append(current)
-        }
-        return tokens
     }
 
-    private static func breaks(after previous: String, before next: String) -> Bool {
-        guard let last = previous.last, let first = next.first else { return true }
-        return last.isWhitespace || isCJK(last) || isCJK(first)
+    /// Where a row may break, in UTF-16 units: ICU's line breaking, as Android's LineBreakBoundaries has
+    /// it, which knows CJK punctuation and the scripts written without spaces (Thai, Lao, Khmer, Myanmar).
+    private static func breakOffsets(_ text: String) -> Set<Int> {
+        let string: CFString = text as CFString
+        guard let tokenizer = CFStringTokenizerCreate(nil, string, CFRangeMake(0, CFStringGetLength(string)), kCFStringTokenizerUnitLineBreak, nil) else {
+            return []
+        }
+        var offsets: Set<Int> = []
+        while !CFStringTokenizerAdvanceToNextToken(tokenizer).isEmpty {
+            offsets.insert(CFStringTokenizerGetCurrentTokenRange(tokenizer).location)
+        }
+        return offsets
+    }
+
+    /// Scripts whose letters change shape with their neighbours: Arabic, the Indic and Southeast Asian
+    /// scripts, Tibetan and Hangul jamo.
+    private static func joins(_ text: String) -> Bool {
+        text.unicodeScalars.contains { (scalar: Unicode.Scalar) -> Bool in
+            let value: UInt32 = scalar.value
+            return (0x0600...0x08FF).contains(value) || (0xFB50...0xFDFF).contains(value) || (0xFE70...0xFEFF).contains(value)
+                || (0x0900...0x0DFF).contains(value) || (0x0E00...0x0FFF).contains(value) || (0x1000...0x109F).contains(value)
+                || (0x1100...0x11FF).contains(value) || (0x1780...0x17FF).contains(value)
+        }
     }
 
     /// Han, kana and CJK punctuation, which may break anywhere. Hangul keeps its words whole.
@@ -1598,12 +1660,24 @@ private struct AccompanistTextView: View {
                     .fixedSize()
                     .offset(x: ruby.x + (ruby.base - ruby.width) / 2)
             }
-            Text(verbatim: unit.text)
-                .font(text.font)
-                .foregroundStyle(ink)
-                .fixedSize()
-                .frame(width: unit.width, height: text.rowHeight, alignment: .leading)
-                .offset(y: top)
+            Group {
+                if let shaped = unit.shaped {
+                    Text(verbatim: shaped)
+                        .font(text.font)
+                        .foregroundStyle(ink)
+                        .fixedSize()
+                        .offset(x: unit.shapedOffset)
+                        .frame(width: unit.width, height: text.rowHeight, alignment: .leading)
+                        .clipped()
+                } else {
+                    Text(verbatim: unit.text)
+                        .font(text.font)
+                        .foregroundStyle(ink)
+                        .fixedSize()
+                        .frame(width: unit.width, height: text.rowHeight, alignment: .leading)
+                }
+            }
+            .offset(y: top)
             if let caption = unit.caption {
                 Text(verbatim: caption)
                     .font(text.captionFont)
