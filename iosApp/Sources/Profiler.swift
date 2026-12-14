@@ -165,6 +165,8 @@ final class PerfMonitor {
     private(set) var recording: Bool = false
     private(set) var saving: Bool = false
     private(set) var recorded: URL?
+    /// Where the overlay's box is on screen: its window takes touches there only.
+    @ObservationIgnored var overlayFrame: CGRect = CGRect.zero
 
     @ObservationIgnored private var window: UIWindow?
     @ObservationIgnored private var timer: Timer?
@@ -290,11 +292,12 @@ final class PerfMonitor {
     }
 }
 
-/// Lets touches through everywhere but on the overlay itself.
+/// Lets touches through everywhere but on the overlay's box. SwiftUI takes its touches on the hosting view
+/// itself, so the box's frame, not the view hit, decides.
 private final class PerfWindow: UIWindow {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        let view: UIView? = super.hitTest(point, with: event)
-        return view === rootViewController?.view ? nil : view
+        guard PerfMonitor.shared.overlayFrame.contains(point) else { return nil }
+        return super.hitTest(point, with: event)
     }
 }
 
@@ -329,6 +332,11 @@ private struct PerfOverlay: View {
         .padding(8)
         .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .offset(x: offset.width + drag.width, y: offset.height + drag.height)
+        .onGeometryChange(for: CGRect.self) { (geometry: GeometryProxy) -> CGRect in
+            geometry.frame(in: .global)
+        } action: { (frame: CGRect) in
+            monitor.overlayFrame = frame
+        }
         .gesture(
             DragGesture()
                 .updating($drag) { (value: DragGesture.Value, state: inout CGSize, _: inout Transaction) in
