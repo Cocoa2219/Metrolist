@@ -895,6 +895,7 @@ struct TrackRow: View {
 struct SongAccessibilityActions: ViewModifier {
     let item: Item
     var onRemove: (() -> Void)? = nil
+    var removeTitle: LocalizedStringKey = "remove_from_playlist"
 
     func body(content: Content) -> some View {
         if item.kind != ItemKind.other {
@@ -902,7 +903,7 @@ struct SongAccessibilityActions: ViewModifier {
                 .accessibilityAction(named: Text("play_next")) {
                     ItemActions.playNext(item)
                 }
-                .accessibilityAction(named: onRemove != nil ? Text("remove_from_playlist") : Text("add_to_queue")) {
+                .accessibilityAction(named: onRemove != nil ? Text(removeTitle) : Text("add_to_queue")) {
                     if let onRemove {
                         onRemove()
                     } else {
@@ -921,6 +922,7 @@ struct ItemSwipeActions: ViewModifier {
     let item: Item
     var onRemove: (() -> Void)? = nil
     var removeTitle: LocalizedStringKey = "remove_from_playlist"
+    var removeSymbol: String = "trash"
 
     @Environment(PlayerModel.self) private var player: PlayerModel
 
@@ -957,7 +959,7 @@ struct ItemSwipeActions: ViewModifier {
                     Button {
                         onRemove()
                     } label: {
-                        Label(removeTitle, systemImage: "trash")
+                        Label(removeTitle, systemImage: removeSymbol)
                             .labelStyle(.iconOnly)
                     }
                     .tint(Color.red)
@@ -994,8 +996,13 @@ struct ItemSwipeActions: ViewModifier {
 }
 
 extension View {
-    func songSwipeActions(_ item: Item, onRemove: (() -> Void)? = nil, removeTitle: LocalizedStringKey = "remove_from_playlist") -> some View {
-        modifier(ItemSwipeActions(item: item, onRemove: onRemove, removeTitle: removeTitle))
+    func songSwipeActions(
+        _ item: Item,
+        onRemove: (() -> Void)? = nil,
+        removeTitle: LocalizedStringKey = "remove_from_playlist",
+        removeSymbol: String = "trash"
+    ) -> some View {
+        modifier(ItemSwipeActions(item: item, onRemove: onRemove, removeTitle: removeTitle, removeSymbol: removeSymbol))
     }
 
     /// A List row that draws itself: no inset, background or separator of the List's own.
@@ -1012,8 +1019,8 @@ extension View {
             .environment(\.defaultMinListRowHeight, 1)
     }
 
-    func songAccessibilityActions(_ item: Item, onRemove: (() -> Void)? = nil) -> some View {
-        modifier(SongAccessibilityActions(item: item, onRemove: onRemove))
+    func songAccessibilityActions(_ item: Item, onRemove: (() -> Void)? = nil, removeTitle: LocalizedStringKey = "remove_from_playlist") -> some View {
+        modifier(SongAccessibilityActions(item: item, onRemove: onRemove, removeTitle: removeTitle))
     }
 }
 

@@ -597,8 +597,26 @@ struct DetailPage: View {
         }
     }
 
-    /// Only a playlist of the user's own can lose a song.
+    private var removeTitle: LocalizedStringKey {
+        switch detail.id {
+        case likedSongsID: return "unlike"
+        case downloadedSongsID: return "remove_download"
+        default: return "remove_from_playlist"
+        }
+    }
+
+    private var removeSymbol: String {
+        detail.id == likedSongsID ? "heart.slash" : "trash"
+    }
+
+    /// Only a playlist of the user's own can lose a song; Liked songs unlikes it, Downloaded drops its download.
     private func removal(of track: Item) -> (() -> Void)? {
+        if detail.id == likedSongsID {
+            return { player.toggleFavourite(track) }
+        }
+        if detail.id == downloadedSongsID {
+            return { _ = LibraryActionsKt.removeFromLibrary(kind: LibraryKind.downloaded, item: track) }
+        }
         guard detail.isEditable else { return nil }
         let playlistId: String = detail.id
         return {
@@ -892,7 +910,10 @@ struct DetailPage: View {
                 leadingInset: inset,
                 fullSeparator: index == tracks.count - 1,
                 showsDuration: isWide,
-                onRemove: removal(of: track)
+                onRemove: removal(of: track),
+                removeTitle: removeTitle,
+                removeSymbol: removeSymbol,
+                removalInMenu: !isBuiltIn
             ) {
                 ItemActions.play(tracks, at: index)
             }
@@ -1403,6 +1424,10 @@ struct DetailTrackRow: View {
     var showsDuration: Bool = false
     /// Set where a swipe can take the row out of its playlist.
     var onRemove: (() -> Void)? = nil
+    /// Liked songs unlike and Downloaded removes the download instead; their menus have those already.
+    var removeTitle: LocalizedStringKey = "remove_from_playlist"
+    var removeSymbol: String = "trash"
+    var removalInMenu: Bool = true
     let action: @MainActor () -> Void
 
     @Environment(AppModel.self) private var app: AppModel
@@ -1422,7 +1447,7 @@ struct DetailTrackRow: View {
                 // Only album pages number their rows.
                 .itemContextMenu(item, removal: removal, onAlbumPage: isNumbered)
                 .accessibilityValue(SongRowState.value(item, isCurrent: isCurrent, player: player))
-                .songAccessibilityActions(item, onRemove: onRemove)
+                .songAccessibilityActions(item, onRemove: onRemove, removeTitle: removeTitle)
                 menu
             }
             .padding(.leading, leadingInset)
@@ -1435,12 +1460,12 @@ struct DetailTrackRow: View {
         .buttonStyle(.borderless)
         .offlineDimmed(item)
         // Only in a List (playlist and album pages), not in the artist page's carousel.
-        .songSwipeActions(item, onRemove: onRemove)
+        .songSwipeActions(item, onRemove: onRemove, removeTitle: removeTitle, removeSymbol: removeSymbol)
     }
 
     private var removal: ItemRemoval? {
-        guard let onRemove else { return nil }
-        return ItemRemoval(title: "remove_from_playlist", action: onRemove)
+        guard let onRemove, removalInMenu else { return nil }
+        return ItemRemoval(title: removeTitle, action: onRemove)
     }
 
     private var isNumbered: Bool { number != nil }
