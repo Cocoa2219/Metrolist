@@ -1319,7 +1319,9 @@ struct AccompanistLyricsLines: View {
             while player.isPlaying && shown && !Task.isCancelled {
                 let time: Double = clock.ms(at: Date.now)
                 let boundary: Double = AccompanistFocus.nextBoundary(of: items, after: time)
-                try? await Task.sleep(for: .seconds(min(0.25, max(0.004, (boundary - time) / 1000))))
+                // At 2x a boundary 1 s of song away comes in half a second.
+                let speed: Double = max(0.1, Double(player.speed))
+                try? await Task.sleep(for: .seconds(min(0.25, max(0.004, (boundary - time) / 1000 / speed))))
                 tick()
             }
         }
