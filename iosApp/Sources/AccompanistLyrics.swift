@@ -361,14 +361,14 @@ enum AccompanistLayout {
         let captionGap: CGFloat = measure(" ", captionFont)
         let captionWidths: [CGFloat] = pieces.map { (piece: Piece) -> CGFloat in piece.phonetic.map { measure($0, captionFont) } ?? 0 }
         // Words, as runs of pieces between the places a row may break. A captioned line's words are its captions'
-        // (Android's caption per group): a caption starts one, and CJK text without its own caption, the rest of
-        // that word, stays in it, so a word is never split across its reading.
+        // (Android's caption per group): a caption or a space starts one, and the rest of that word stays in it,
+        // Hangul included, so a word is never split across its reading.
         let breaks: Set<Int> = breakOffsets(pieces.map { (piece: Piece) -> String in piece.text }.joined())
         let captionedLine: Bool = pieces.contains { (piece: Piece) -> Bool in piece.phonetic != nil }
         var groups: [[Int]] = []
         for index in pieces.indices {
             let starts: Bool = captionedLine
-                ? pieces[index].phonetic != nil || (breaks.contains(pieces[index].source - lead) && !pieces[index].text.contains(where: isCJK))
+                ? pieces[index].phonetic != nil || (index > 0 && pieces[index - 1].text.last?.isWhitespace == true)
                 : breaks.contains(pieces[index].source - lead)
             if groups.isEmpty || starts {
                 groups.append([index])
