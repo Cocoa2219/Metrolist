@@ -397,8 +397,18 @@ private struct MiniPlayerFrameReporter: ViewModifier {
     let pad: Bool
 
     @Environment(AppModel.self) private var app: AppModel
+    @Environment(\.miniPlayerStandIn) private var standIn: Bool
 
+    @ViewBuilder
     func body(content: Content) -> some View {
+        if standIn {
+            content
+        } else {
+            reporting(content)
+        }
+    }
+
+    private func reporting(_ content: Content) -> some View {
         content.onGeometryChange(
             for: CGRect.self,
             of: { (proxy: GeometryProxy) -> CGRect in proxy.frame(in: .global) },
@@ -475,12 +485,14 @@ private struct MiniPlayerCoverReporter: ViewModifier {
     let pad: Bool
 
     @Environment(AppModel.self) private var app: AppModel
+    @Environment(\.miniPlayerStandIn) private var standIn: Bool
 
     func body(content: Content) -> some View {
-        let current: Bool = active && pad == app.padLayout
+        let current: Bool = active && pad == app.padLayout && !standIn
         return content
             .environment(\.morphAnchor, current ? NowPlayingSession.shared.miniPicture : nil)
-            .opacity(current && app.nowPlayingFlight ? 0 : 1)
+            // The stand-in only exists while the cover flies, which takes its place.
+            .opacity(standIn || (current && app.nowPlayingFlight) ? 0 : 1)
             .animation(nil, value: app.nowPlayingFlight)
             .onGeometryChange(
                 for: CGRect.self,
@@ -792,6 +804,8 @@ extension EnvironmentValues {
     @Entry var miniPlayerTitleShift: CGFloat? = nil
     /// The paged-in neighbour's artwork and artist, drawn by the current track's row instead.
     @Entry var miniPlayerSharedHidden: Bool = false
+    /// The copy of the phone bar that Now Playing's close draws over the system's capsule: it reports nothing.
+    @Entry var miniPlayerStandIn: Bool = false
 }
 
 private struct MiniPlayerSharedPart: ViewModifier {

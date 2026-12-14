@@ -583,8 +583,9 @@ struct NowPlayingSurface: ViewModifier, Animatable {
         .clipShape(NowPlayingCardShape(rect: moving && measured ? card : NowPlayingStage.unclipped, radius: moving ? radius : 0))
         .overlay(alignment: .topLeading) {
             // The iPad bar's own glass reaches down instead (`MiniPlayerGlass`).
-            if let mini, !app.padLayout {
-                connector(card: card, bar: mini, radius: radius, shown: (1 - backdrop) * min(1, Double(foot) * 4))
+            if let mini, !app.padLayout, !app.showNowPlaying, app.nowPlayingFlight {
+                phoneBar(card: card, bar: mini)
+                    .opacity(1 - backdrop)
             }
         }
         .overlay(alignment: .topLeading) {
@@ -603,27 +604,24 @@ struct NowPlayingSurface: ViewModifier, Animatable {
         }
     }
 
-    /// The card's body under the bar while its foot is still held on the window's: glass like the bar's, from the
-    /// bar's lower half down, so the bar seems to reach the window's foot until it springs free.
-    @ViewBuilder
-    private func connector(card: CGRect, bar: CGRect, radius: CGFloat, shown: Double) -> some View {
-        let top: CGFloat = bar.midY
-        if shown > 0.001, card.maxY > bar.maxY + 1 {
-            let shape: UnevenRoundedRectangle = UnevenRoundedRectangle(
-                topLeadingRadius: 0,
-                bottomLeadingRadius: radius,
-                bottomTrailingRadius: radius,
-                topTrailingRadius: 0,
-                style: .continuous
-            )
+    /// The phone bar's capsule is the system's and cannot reach down, so a close draws a copy of the bar over it as
+    /// `MiniPlayerGlass` draws the iPad's: one glass shape from the bar's top to the card's foot, the bar's content in
+    /// it, until the foot is home and the copy is the bar. It never lifts above the bar's foot: the real one would show.
+    private func phoneBar(card: CGRect, bar: CGRect) -> some View {
+        let top: CGFloat = min(card.minY, bar.minY)
+        let bottom: CGFloat = max(card.maxY, bar.maxY)
+        return ZStack(alignment: .topLeading) {
             Color.clear
-                .frame(width: max(card.width, 0), height: max(card.maxY - top, 0))
-                .glassEffect(.regular, in: shape)
-                .offset(x: card.minX, y: top)
-                .opacity(shown)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+                .frame(width: max(card.width, bar.width), height: max(bottom - top, 0))
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: bar.height / 2, style: .continuous))
+                .offset(x: min(card.minX, bar.minX), y: top)
+            MiniPlayer()
+                .environment(\.miniPlayerStandIn, true)
+                .frame(width: bar.width, height: bar.height)
+                .offset(x: bar.minX, y: max(card.minY, bar.minY))
         }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     /// The one cover between the bar's and Now Playing's; mounted throughout so that it never starts empty.
