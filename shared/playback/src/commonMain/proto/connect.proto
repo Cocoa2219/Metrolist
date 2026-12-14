@@ -76,6 +76,13 @@ message Track {
   int64 duration_ms = 5;
   string thumbnail = 6;
   bool is_video = 7;         // a music video: its artwork is 16:9
+  repeated Artist artists = 8; // with their ids, so they can be opened; [artist] stays for older builds
+  string album_id = 9;
+}
+
+message Artist {
+  string id = 1;
+  string name = 2;
 }
 
 enum Repeat {
