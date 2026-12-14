@@ -147,7 +147,7 @@ struct LyricsView: View {
             }
             // Furigana is laid out by Accompanist only.
             if synced && AppSettings.shared.isOn(BoolSetting.accompanistLyrics) && lines.contains(where: { (line: LyricLine) -> Bool in !line.furigana.isEmpty }) {
-                LyricsCircleToggle(isOn: AppSettings.shared.binding(BoolSetting.lyricsFurigana), systemImage: "textformat.characters", label: "lyrics_furigana_chip")
+                LyricsCircleToggle(isOn: AppSettings.shared.binding(BoolSetting.lyricsFurigana), systemImage: "textformat.superscript", label: "lyrics_furigana_chip")
             }
             if lines.contains(where: { (line: LyricLine) -> Bool in line.translation != nil }) {
                 LyricsCircleToggle(isOn: $showsTranslation, systemImage: "translate", label: "lyrics_translation")

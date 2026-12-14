@@ -900,7 +900,22 @@ final class AccompanistScroller {
 
     func setHeight(_ height: CGFloat, of index: Int) {
         guard index < heights.count, heights[index] != height else { return }
+        let delta: Double = Double(height - heights[index])
+        let measured: Bool = heights[index] > 0
         heights[index] = height
+        // As Android's layoutAt: a line at or under the focus growing or shrinking leaves the lines below it
+        // where they were on screen, and they spring to their new places.
+        if measured && !snapping && index >= (target ?? 0) && index + 1 < positions.count {
+            let limit: Double = Double(viewport)
+            for row in (index + 1)..<positions.count {
+                positions[row] = base - min(limit, max(-limit, base - positions[row] - delta))
+                if row < offsets.count {
+                    offsets[row].y = CGFloat(base - positions[row])
+                }
+            }
+            trailing = true
+            run()
+        }
         layoutChanged()
     }
 
