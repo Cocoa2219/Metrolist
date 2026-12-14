@@ -228,9 +228,12 @@ class PlaylistModel(private val playlistId: String) : DetailModel() {
                 scope.launch {
                     try {
                         // Database ids and YouTube ids do not overlap: a row with this id is a library playlist.
-                        val stored = SharedDependencies.database.playlist(playlistId).first()
+                        // Opened by its YouTube id (from Home or Search), one of the user's own is still the library's copy.
+                        val database = SharedDependencies.database
+                        val stored = database.playlist(playlistId).first()
+                            ?: database.playlistByBrowseId(playlistId).first()?.takeIf { it.playlist.isEditable }
                         val onlineId = if (stored == null) playlistId else stored.onlineId()
-                        if (onlineId == null) observeLocal() else observeOnline(onlineId)
+                        if (onlineId == null) observeLocal(stored?.id ?: playlistId) else observeOnline(onlineId)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
@@ -258,8 +261,8 @@ class PlaylistModel(private val playlistId: String) : DetailModel() {
         }
     }
 
-    private fun observeLocal() {
-        val holder = LocalPlaylistStateHolder(scope, PlatformContext.INSTANCE, SharedDependencies.database, playlistId)
+    private fun observeLocal(localId: String) {
+        val holder = LocalPlaylistStateHolder(scope, PlatformContext.INSTANCE, SharedDependencies.database, localId)
         scope.launch {
             // A playlist that was shown and is gone has been deleted elsewhere: no longer loading.
             var loaded = false
@@ -268,7 +271,7 @@ class PlaylistModel(private val playlistId: String) : DetailModel() {
                 if (playlist != null) loaded = true
                 DetailState(
                     detail = playlist?.let {
-                        libraryDetail(it.title, it.thumbnails.firstOrNull(), songs.map { each -> each.song })
+                        libraryDetail(it.title, it.thumbnails.firstOrNull(), songs.map { each -> each.song }, localId)
                             .copy(
                                 isEditable = it.playlist.isEditable,
                                 browseId = it.playlist.browseId,
@@ -297,8 +300,8 @@ class PlaylistModel(private val playlistId: String) : DetailModel() {
         }
     }
 
-    private fun libraryDetail(title: String, thumbnail: String?, songs: List<Song>) =
-        Detail(title, null, thumbnail, songs.map(Song::toItem), emptyList(), playlistId, ItemKind.PLAYLIST)
+    private fun libraryDetail(title: String, thumbnail: String?, songs: List<Song>, id: String = playlistId) =
+        Detail(title, null, thumbnail, songs.map(Song::toItem), emptyList(), id, ItemKind.PLAYLIST)
 
     private fun observeOnline(playlistId: String) {
         val holder = OnlinePlaylistStateHolder(scope, PlatformContext.INSTANCE, SharedDependencies.database, playlistId)
