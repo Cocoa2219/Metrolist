@@ -145,10 +145,36 @@ struct SearchView: View {
     }
 
     /// A List for the system swipe actions on the result rows; every piece of the page is a row of it.
+    /// Wide, the field stays above, and the landing is not in the List: a List row offers one held menu,
+    /// the first in it, so the recent cards side by side in one row could not each have theirs.
+    @ViewBuilder
     private var scroller: some View {
+        if isRegular {
+            VStack(spacing: 0) {
+                controls
+                if request.text.isEmpty {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            page
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .scrollDismissesKeyboard(.interactively)
+                } else {
+                    resultsList(controls: false)
+                }
+            }
+        } else {
+            resultsList(controls: true)
+        }
+    }
+
+    private func resultsList(controls showsControls: Bool) -> some View {
         List {
-            controls
-                .plainListRow()
+            if showsControls {
+                controls
+                    .plainListRow()
+            }
             Group {
                 page
             }
@@ -262,6 +288,7 @@ struct SearchView: View {
                     items: recents,
                     margin: margin,
                     onOpen: { item, siblings, anchor in open(item, among: siblings, from: anchor) },
+                    onForget: { item in forgetRecent(item) },
                     onClear: { clearRecents() }
                 )
             }
@@ -270,6 +297,7 @@ struct SearchView: View {
             SearchRecentsSection(
                 items: recents,
                 onOpen: { item, siblings, anchor in open(item, among: siblings, from: anchor) },
+                onForget: { item in forgetRecent(item) },
                 onClear: { clearRecents() }
             )
         } else {
@@ -545,6 +573,13 @@ struct SearchView: View {
         refreshRecents()
     }
 
+    private func forgetRecent(_ item: Item) {
+        SearchKt.forgetRecent(id: item.id)
+        withAnimation {
+            recents.removeAll { (each: Item) -> Bool in each.id == item.id }
+        }
+    }
+
     private func refreshRecents() {
         Task {
             recents = (try? await SearchKt.recentSearches()) ?? []
@@ -670,13 +705,14 @@ struct SearchChipButton: View {
 struct SearchRecentsSection: View {
     let items: [Item]
     let onOpen: (Item, [Item], MorphAnchor?) -> Void
+    let onForget: (Item) -> Void
     let onClear: () -> Void
 
     /// The header and each item are List rows of their own, for the system swipe actions.
     var body: some View {
         header
             .plainListRow()
-        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+        ForEach(items, id: \.id) { (item: Item) in
             VStack(spacing: 0) {
                 MorphSource { (slot: MorphSlot) in
                     Button {
@@ -688,13 +724,13 @@ struct SearchRecentsSection: View {
                     }
                     .buttonStyle(.plain)
                     .songAccessibilityActions(item)
-                    .itemContextMenu(item)
+                    .itemContextMenu(item, removal: ItemRemoval(title: "remove_from_history") { onForget(item) })
                 }
                 Divider()
                     .padding(.leading, Theme.Spacing.margin + Theme.Size.rowArtwork + Theme.Spacing.rowTextGap)
             }
             .plainListRow()
-            .songSwipeActions(item)
+            .songSwipeActions(item, onRemove: { onForget(item) }, removeTitle: "remove_from_history")
         }
     }
 
@@ -721,6 +757,7 @@ struct SearchRecentCards: View {
     let items: [Item]
     let margin: CGFloat
     let onOpen: (Item, [Item], MorphAnchor?) -> Void
+    let onForget: (Item) -> Void
     let onClear: () -> Void
 
     var body: some View {
@@ -728,7 +765,7 @@ struct SearchRecentCards: View {
             header
             ScrollView(.horizontal) {
                 LazyHStack(spacing: Theme.Spacing.gridGap) {
-                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    ForEach(items, id: \.id) { (item: Item) in
                         MorphSource { (slot: MorphSlot) in
                             Button {
                                 onOpen(item, items, slot.anchor)
@@ -736,7 +773,7 @@ struct SearchRecentCards: View {
                                 SearchRecentCard(item: item)
                             }
                             .buttonStyle(.plain)
-                            .itemContextMenu(item)
+                            .itemContextMenu(item, removal: ItemRemoval(title: "remove_from_history") { onForget(item) })
                         }
                     }
                 }

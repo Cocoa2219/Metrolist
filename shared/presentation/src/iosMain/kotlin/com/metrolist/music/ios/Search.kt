@@ -294,6 +294,16 @@ fun rememberSearch(item: Item) {
     }.onFailure { Logger.e(it, "Search") { "The opened item could not be stored" } }
 }
 
+/** Takes one opened item out of the recent searches. */
+fun forgetRecent(id: String) {
+    runCatching {
+        val items = storedRecents().filter { it.id != id }
+        recents = items
+        @Suppress("CAST_NEVER_SUCCEEDS")
+        (recentsJson.encodeToString(items) as NSString).writeToFile(recentsPath, atomically = true, encoding = NSUTF8StringEncoding, error = null)
+    }.onFailure { Logger.e(it, "Search") { "The recent search could not be forgotten" } }
+}
+
 /** Forgets one earlier query; the completions that list it update by themselves. */
 fun forgetSearch(query: String) {
     runCatching {

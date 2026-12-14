@@ -920,6 +920,7 @@ struct SongAccessibilityActions: ViewModifier {
 struct ItemSwipeActions: ViewModifier {
     let item: Item
     var onRemove: (() -> Void)? = nil
+    var removeTitle: LocalizedStringKey = "remove_from_playlist"
 
     @Environment(PlayerModel.self) private var player: PlayerModel
 
@@ -956,7 +957,7 @@ struct ItemSwipeActions: ViewModifier {
                     Button {
                         onRemove()
                     } label: {
-                        Label("remove_from_playlist", systemImage: "trash")
+                        Label(removeTitle, systemImage: "trash")
                             .labelStyle(.iconOnly)
                     }
                     .tint(Color.red)
@@ -993,8 +994,8 @@ struct ItemSwipeActions: ViewModifier {
 }
 
 extension View {
-    func songSwipeActions(_ item: Item, onRemove: (() -> Void)? = nil) -> some View {
-        modifier(ItemSwipeActions(item: item, onRemove: onRemove))
+    func songSwipeActions(_ item: Item, onRemove: (() -> Void)? = nil, removeTitle: LocalizedStringKey = "remove_from_playlist") -> some View {
+        modifier(ItemSwipeActions(item: item, onRemove: onRemove, removeTitle: removeTitle))
     }
 
     /// A List row that draws itself: no inset, background or separator of the List's own.

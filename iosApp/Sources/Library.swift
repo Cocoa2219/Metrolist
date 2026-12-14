@@ -538,9 +538,16 @@ struct LibraryListView: View {
     /// Bumped by a pull, which reads the local list again.
     @State private var reloads: Int = 0
 
+    /// Each kind's last list: a page opened again shows it at once instead of the skeleton fading into it.
+    @MainActor private static var lastItems: [LibraryKind: [Item]] = [:]
+
     init(kind: LibraryKind, isRoot: Bool = false) {
         self.kind = kind
         self.isRoot = isRoot
+        if let last: [Item] = LibraryListView.lastItems[kind] {
+            _items = State(initialValue: last)
+            _loaded = State(initialValue: true)
+        }
         let key: String = LibraryListView.key(kind)
         _layout = AppStorage(wrappedValue: LibraryListView.defaultLayout(kind), "library.layout." + key)
         _sort = AppStorage(wrappedValue: LibraryListView.defaultSort(kind), "library.sort." + key)
@@ -1257,6 +1264,7 @@ struct LibraryListView: View {
             // Not the first list after coming back, nor a sync's batch: a list that differs in many rows, animated,
             // leaves a ghost row behind.
             let small: Bool = abs(fresh.count - items.count) <= 3
+            LibraryListView.lastItems[kind] = fresh
             withAnimation(loaded && caughtUp && small ? Animation.default : nil) {
                 items = fresh
                 generation += 1
