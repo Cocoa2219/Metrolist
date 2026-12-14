@@ -14,6 +14,7 @@ import com.metrolist.music.connect.proto.GroupLeave
 import com.metrolist.music.connect.proto.GroupState
 import com.metrolist.music.connect.proto.GroupSync
 import com.metrolist.music.connect.proto.Message
+import com.metrolist.music.connect.proto.Repeat
 import com.metrolist.music.connect.proto.Track
 import com.metrolist.music.constants.ConnectSyncOffsetKey
 import com.metrolist.music.constants.ConnectTargetKey
@@ -23,6 +24,7 @@ import com.metrolist.music.core.elapsedRealtimeMillis
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.playback.PlayerController
 import com.metrolist.music.playback.PlayerEvent
+import com.metrolist.music.playback.RepeatMode
 import com.metrolist.music.playback.TransitionReason
 import com.metrolist.music.utils.dataStore
 import com.squareup.wire.ProtoReader
@@ -98,6 +100,9 @@ class ConnectPlayback(
             val playing: Boolean,
             val positionMs: Long,
             val speed: Float,
+            val shuffle: Boolean,
+            val repeat: RepeatMode,
+            val queueTitle: String?,
             val version: Long,
             val author: String,
             /** Who sent it, and when [positionMs] held by that device's clock, so the anchor can follow later clock estimates. */
@@ -148,8 +153,11 @@ class ConnectPlayback(
             eventsJob?.cancel()
             eventsJob =
                 main.launch {
+                    // Shuffle and repeat are no events of the controller's.
+                    launch { controller.shuffleModeEnabled.collect { onPlayerStateChanged(playWhenReadyChanged = false) } }
+                    launch { controller.repeat.collect { onPlayerStateChanged(playWhenReadyChanged = false) } }
                     controller.events.collect { event ->
-                        onPlayerStateChanged(playWhenReadyChanged = event is PlayerEvent.PlayWhenReadyChanged)
+                        // As on Android, where the transition comes before the state: a user's skip is seen as one.
                         when (event) {
                             is PlayerEvent.Seek -> onUserSeek()
                             is PlayerEvent.MediaItemTransition ->
@@ -158,6 +166,7 @@ class ConnectPlayback(
                                 }
                             else -> Unit
                         }
+                        onPlayerStateChanged(playWhenReadyChanged = event is PlayerEvent.PlayWhenReadyChanged)
                     }
                 }
         }
@@ -178,9 +187,47 @@ class ConnectPlayback(
             val player = player ?: return
             // Something started playback here, such as a device moving it here: show this device again.
             if (playWhenReadyChanged && player.playWhenReady && _target.value != null) pick(null)
-            // A pause, a skip or the next track starting here is the group's new playback.
             val timeline = timeline ?: return
-            if (player.playWhenReady != timeline.playing || player.currentMediaId != timeline.queue.firstOrNull()?.id) publishTimeline()
+            val now = elapsedRealtimeMillis()
+            if (publishJob?.isActive == true || now < suppressForwardUntil) return
+            val current = player.currentMediaId
+            if (current != timeline.queue.firstOrNull()?.id && timeline.author != ownId) {
+                // Moved on by itself: the track that made the group's latest change goes on to its own next one, which
+                // with shuffle differs from this device's, so this device takes that one and leaves the change to it.
+                val next = timeline.queue.getOrNull(1)
+                if (next != null) {
+                    this.timeline =
+                        Timeline(
+                            queue = timeline.queue.drop(1),
+                            playing = timeline.playing,
+                            positionMs = 0L,
+                            speed = timeline.speed,
+                            shuffle = timeline.shuffle,
+                            repeat = timeline.repeat,
+                            queueTitle = timeline.queueTitle,
+                            version = timeline.version,
+                            author = timeline.author,
+                            sender = ownId,
+                            senderTime = now,
+                            localAnchor = now,
+                        )
+                    if (current != next.id) followTimeline()
+                    return
+                }
+            }
+            // A pause, a skip, the next track, a mode or (on the device that made the last change) a jump such as a
+            // repeat-one restart is the group's new playback.
+            val drifted =
+                timeline.author == ownId && current == timeline.queue.firstOrNull()?.id &&
+                    abs(player.positionMs - syncOffsetMs - timeline.positionAt(now)) > HARD_SYNC_MS
+            if (player.playWhenReady != timeline.playing ||
+                current != timeline.queue.firstOrNull()?.id ||
+                player.shuffle != timeline.shuffle ||
+                player.repeat != timeline.repeat ||
+                drifted
+            ) {
+                publishTimeline()
+            }
         }
 
         fun onUserSeek() = publishTimeline()
@@ -211,6 +258,10 @@ class ConnectPlayback(
 
         fun setVolume(target: String, volume: Float) = command(target, Command(action = Action.SET_VOLUME, volume = volume))
 
+        fun setShuffle(target: String, shuffle: Boolean) = command(target, Command(action = Action.SET_SHUFFLE, shuffle = shuffle))
+
+        fun setRepeat(target: String, repeat: RepeatMode) = command(target, Command(action = Action.SET_REPEAT, repeat = repeat.toProto()))
+
         fun skipTo(target: String, track: Track) = command(target, Command(action = Action.SKIP_TO, tracks = listOf(track)))
 
         fun setSyncOffset(target: String, offsetMs: Int) =
@@ -227,7 +278,21 @@ class ConnectPlayback(
             val player = player ?: return
             val queue = playableQueue()
             val position = if (queue.firstOrNull()?.id == player.currentMediaId) player.positionMs else 0L
-            manager.send(to, Message(command = Command(action = Action.PLAY_QUEUE, tracks = queue, position_ms = position, play = true)))
+            manager.send(
+                to,
+                Message(
+                    command =
+                        Command(
+                            action = Action.PLAY_QUEUE,
+                            tracks = queue,
+                            position_ms = position,
+                            play = true,
+                            queue_title = player.queueTitle.orEmpty(),
+                        ),
+                ),
+            )
+            setShuffle(to, player.shuffle)
+            setRepeat(to, player.repeat)
         }
 
         fun moveTo(to: String) {
@@ -239,7 +304,14 @@ class ConnectPlayback(
         /** Takes over what [from] is playing and pauses it there. */
         fun moveHere(from: String) {
             val (queue, position) = remoteQueue(from) ?: return
-            main.launch { playTracks(queue, position, play = true) }
+            val state = _remoteStates.value[from]
+            main.launch {
+                playTracks(queue, position, play = true, title = state?.queue_title)
+                state?.let {
+                    player?.shuffle = it.shuffle
+                    player?.repeat = it.repeat.toMode()
+                }
+            }
             pause(from)
             pick(null)
         }
@@ -248,7 +320,17 @@ class ConnectPlayback(
             target: String,
             tracks: List<Track>,
             positionMs: Long,
-        ) = command(target, Command(action = Action.PLAY_QUEUE, tracks = tracks.filter { it.isRemotePlayable() }, position_ms = positionMs, play = true))
+            title: String? = null,
+        ) = command(
+            target,
+            Command(
+                action = Action.PLAY_QUEUE,
+                tracks = tracks.filter { it.isRemotePlayable() },
+                position_ms = positionMs,
+                play = true,
+                queue_title = title.orEmpty(),
+            ),
+        )
 
         fun addToQueue(
             target: String,
@@ -267,7 +349,11 @@ class ConnectPlayback(
                 device == ownId -> if (_remoteStates.value[current]?.playing == true) moveHere(current!!) else pick(null)
                 current != null && _remoteStates.value[current]?.playing == true -> {
                     val (queue, position) = remoteQueue(current) ?: return pick(device)
-                    playQueue(device, queue, position)
+                    playQueue(device, queue, position, _remoteStates.value[current]?.queue_title)
+                    _remoteStates.value[current]?.let {
+                        setShuffle(device, it.shuffle)
+                        setRepeat(device, it.repeat.toMode())
+                    }
                     pause(current)
                     pick(device)
                 }
@@ -367,7 +453,9 @@ class ConnectPlayback(
                 Action.NEXT -> player.seekToNext()
                 Action.PREVIOUS -> player.seekToPrevious()
                 Action.SET_VOLUME -> player.setVolume(command.volume.coerceIn(0f, 1f))
-                Action.PLAY_QUEUE -> playTracks(command.tracks.filter { it.isRemotePlayable() }, command.position_ms, command.play)
+                Action.SET_SHUFFLE -> player.shuffle = command.shuffle
+                Action.SET_REPEAT -> player.repeat = command.repeat.toMode()
+                Action.PLAY_QUEUE -> playTracks(command.tracks.filter { it.isRemotePlayable() }, command.position_ms, command.play, command.queue_title)
                 Action.ADD_TO_QUEUE -> {
                     val items = command.tracks.filter { it.isRemotePlayable() }.map { it.toMediaMetadata() }
                     if (command.play_next) player.playNext(items) else player.addToQueue(items)
@@ -390,9 +478,10 @@ class ConnectPlayback(
             tracks: List<Track>,
             positionMs: Long,
             play: Boolean,
+            title: String?,
         ) {
             if (tracks.isEmpty()) return
-            player?.playQueue(tracks.map { it.toMediaMetadata() }, positionMs, play)
+            player?.playQueue(tracks.map { it.toMediaMetadata() }, positionMs, play, title?.takeIf(String::isNotEmpty))
         }
 
         // region Sync groups
@@ -513,6 +602,9 @@ class ConnectPlayback(
                             // The group's own position: this device's offset only moves where it plays.
                             positionMs = (player.positionMs - syncOffsetMs).coerceAtLeast(0L),
                             speed = speedBeforeGroup ?: player.speed,
+                            shuffle = player.shuffle,
+                            repeat = player.repeat,
+                            queueTitle = player.queueTitle,
                             version = ++lamport,
                             author = ownId,
                             sender = ownId,
@@ -541,6 +633,9 @@ class ConnectPlayback(
                             speed = timeline.speed,
                             version = timeline.version,
                             author = timeline.author,
+                            shuffle = timeline.shuffle,
+                            repeat = timeline.repeat.toProto(),
+                            queue_title = timeline.queueTitle.orEmpty(),
                         ),
                 ),
             )
@@ -560,6 +655,9 @@ class ConnectPlayback(
                     playing = sync.playing,
                     positionMs = sync.position_ms,
                     speed = sync.speed,
+                    shuffle = sync.shuffle,
+                    repeat = sync.repeat.toMode(),
+                    queueTitle = sync.queue_title.takeIf(String::isNotEmpty),
                     version = sync.version,
                     author = sync.author,
                     sender = from,
@@ -596,8 +694,11 @@ class ConnectPlayback(
                 action()
             }
 
+            if (player.repeat != timeline.repeat) change { player.repeat = timeline.repeat }
+            if (timeline.queueTitle != null && player.queueTitle != timeline.queueTitle) player.queueTitle = timeline.queueTitle
+            if (player.shuffle != timeline.shuffle) change { player.shuffle = timeline.shuffle }
             if (player.currentMediaId != first.id) {
-                change { if (!player.seekToItem(first.id, target)) playTracks(timeline.queue, target, timeline.playing) }
+                change { if (!player.seekToItem(first.id, target)) playTracks(timeline.queue, target, timeline.playing, timeline.queueTitle) }
                 setSpeed(timeline.speed)
             } else if (timeline.playing && player.isReady) {
                 val drift = target - player.positionMs
@@ -650,6 +751,9 @@ class ConnectPlayback(
                         group_id = group?.id.orEmpty(),
                         group_members = group?.memberIds.orEmpty(),
                         sync_offset_ms = syncOffsetMs,
+                        shuffle = player.shuffle,
+                        repeat = player.repeat.toProto(),
+                        queue_title = player.queueTitle.orEmpty(),
                     ),
             )
         }
@@ -709,6 +813,7 @@ fun MediaMetadata.toTrack() =
         album = album?.title.orEmpty(),
         duration_ms = duration * 1000L,
         thumbnail = thumbnailUrl.orEmpty(),
+        is_video = isVideoSong,
     )
 
 fun Track.toMediaMetadata() =
@@ -719,4 +824,19 @@ fun Track.toMediaMetadata() =
         duration = (duration_ms / 1000).toInt(),
         thumbnailUrl = thumbnail.takeIf(String::isNotEmpty),
         album = album.takeIf(String::isNotEmpty)?.let { MediaMetadata.Album(id = "", title = it) },
+        musicVideoType = if (is_video) "MUSIC_VIDEO_TYPE_OMV" else null,
     )
+
+fun RepeatMode.toProto() =
+    when (this) {
+        RepeatMode.OFF -> Repeat.REPEAT_OFF
+        RepeatMode.ALL -> Repeat.REPEAT_ALL
+        RepeatMode.ONE -> Repeat.REPEAT_ONE
+    }
+
+fun Repeat.toMode() =
+    when (this) {
+        Repeat.REPEAT_ALL -> RepeatMode.ALL
+        Repeat.REPEAT_ONE -> RepeatMode.ONE
+        else -> RepeatMode.OFF
+    }

@@ -959,14 +959,20 @@ object IosPlayer {
     }
 
     fun toggleShuffle() {
-        if (remote == null) mutate { it.withShuffle(!it.shuffle) }
+        if (remote?.setShuffle(shown?.shuffle != true) == true) return
+        mutate { it.withShuffle(!it.shuffle) }
     }
 
-    fun setRepeatMode(mode: RepeatMode) = mutate { it.copy(repeatMode = mode) }
+    fun setRepeatMode(mode: RepeatMode) {
+        if (remote?.setRepeat(mode) == true) return
+        mutate { it.copy(repeatMode = mode) }
+    }
 
     /** Off, then all, then one. */
-    fun cycleRepeatMode() =
-        if (remote != null) Unit else mutate { it.copy(repeatMode = RepeatMode.entries[(it.repeatMode.ordinal + 1) % RepeatMode.entries.size]) }
+    fun cycleRepeatMode() = setRepeatMode(RepeatMode.entries[((shown ?: mutableState.value).repeatMode.ordinal + 1) % RepeatMode.entries.size])
+
+    /** What the remote device reports while one is played on. */
+    private val shown: PlayerState? get() = remote?.let { IosConnectRemote.state.value }
 
     /** Autoplay is the stored setting, so the settings screen and the queue show the same switch. */
     fun toggleAutoplay() {
@@ -1115,8 +1121,13 @@ object IosPlayer {
 
     /** The sharpest cover there is: a video's frame at 16:9, like the app shows it, anything else as a square. */
     private suspend fun loadArtwork(track: PlayerTrack) {
-        val url = track.artworkUrl ?: return
-        val frame = track.hasFrameArtwork && (mutableState.value.knownVideo[track.id] ?: track.isVideo)
+        artwork = artworkFor(track, track.hasFrameArtwork && (mutableState.value.knownVideo[track.id] ?: track.isVideo)) ?: return
+        publishNowPlaying()
+    }
+
+    /** The lock screen artwork for [track]; [frame] crops it to a video's 16:9 frame. */
+    internal suspend fun artworkFor(track: PlayerTrack, frame: Boolean): MPMediaItemArtwork? {
+        val url = track.artworkUrl ?: return null
         // A video's larger frames may not exist; the URL the track came with always does.
         val candidates = higherResThumbnailCandidates(url) + url.resize(LOCK_SCREEN_ARTWORK_PIXELS, LOCK_SCREEN_ARTWORK_PIXELS)
         val image =
@@ -1128,9 +1139,8 @@ object IosPlayer {
                 } catch (e: Throwable) {
                     null
                 }
-            }?.let { centreCrop(it, if (frame) 16.0 / 9.0 else 1.0) } ?: return
-        artwork = MPMediaItemArtwork(boundsSize = image.size) { _ -> image }
-        publishNowPlaying()
+            }?.let { centreCrop(it, if (frame) 16.0 / 9.0 else 1.0) } ?: return null
+        return MPMediaItemArtwork(boundsSize = image.size) { _ -> image }
     }
 
     /**

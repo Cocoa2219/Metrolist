@@ -18,6 +18,7 @@ import androidx.media3.common.Player.REPEAT_MODE_OFF
 import androidx.media3.common.Player.STATE_ENDED
 import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.ExoPlayer
+import com.metrolist.music.connect.RemoteConnectPlayer
 import com.metrolist.music.constants.SleepTimerCustomDaysKey
 import com.metrolist.music.constants.SleepTimerDayTimesKey
 import com.metrolist.music.constants.SleepTimerDefaultKey
@@ -283,7 +284,7 @@ class PlayerConnection(
         playbackState.value = newPlayer.playbackState
         playWhenReadyFlow.value = newPlayer.playWhenReady
         mediaMetadata.value = newPlayer.currentMetadata
-        queueTitle.value = service.queueTitle
+        queueTitle.value = shownQueueTitle()
         refreshQueue(newPlayer)
         currentMediaItemIndex.value = newPlayer.currentMediaItemIndex
         shuffleModeEnabled.value = newPlayer.shuffleModeEnabled
@@ -747,12 +748,20 @@ class PlayerConnection(
         eventFlow.tryEmit(PlayerEvent.PlaybackParametersChanged(playbackParameters.speed, playbackParameters.pitch))
     }
 
+    override fun onPlaylistMetadataChanged(mediaMetadata: androidx.media3.common.MediaMetadata) {
+        queueTitle.value = shownQueueTitle()
+    }
+
+    /** The controlled device's queue source while one is controlled, else this device's. */
+    private fun shownQueueTitle(): String? =
+        if (attachedPlayer is RemoteConnectPlayer) attachedPlayer?.playlistMetadata?.title?.toString() else service.queueTitle
+
     override fun onTimelineChanged(
         timeline: Timeline,
         reason: Int,
     ) {
         refreshQueue(player)
-        queueTitle.value = service.queueTitle
+        queueTitle.value = shownQueueTitle()
         currentMediaItemIndex.value = player.currentMediaItemIndex
         updateCanSkipPreviousAndNext()
         eventFlow.tryEmit(PlayerEvent.TimelineChanged)

@@ -1898,7 +1898,10 @@ class MusicService :
                 playQueue(queue, playWhenReady)
                 return@launch
             }
-            if (_remotePlayer.value === remote) remote.setMediaItems(items.map { it.toMediaItem() }, 0, status.position)
+            if (_remotePlayer.value === remote) {
+                remote.nextQueueTitle = status.title
+                remote.setMediaItems(items.map { it.toMediaItem() }, 0, status.position)
+            }
         }
     }
 

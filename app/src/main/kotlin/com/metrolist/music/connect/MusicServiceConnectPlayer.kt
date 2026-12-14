@@ -13,6 +13,7 @@ import com.metrolist.music.extensions.metadata
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.playback.MusicService
+import com.metrolist.music.playback.RepeatMode
 import com.metrolist.music.playback.queues.ListQueue
 import kotlinx.coroutines.flow.StateFlow
 
@@ -33,6 +34,31 @@ class MusicServiceConnectPlayer(
     override val currentMetadata: MediaMetadata? get() = player.currentMediaItem?.metadata
     override val speed: Float get() = player.playbackParameters.speed
     override val volume: StateFlow<Float> get() = service.playerVolume
+    override var shuffle: Boolean
+        get() = player.shuffleModeEnabled
+        set(value) {
+            player.shuffleModeEnabled = value
+        }
+    override var queueTitle: String?
+        get() = service.queueTitle
+        set(value) {
+            service.queueTitle = value
+        }
+    override var repeat: RepeatMode
+        get() =
+            when (player.repeatMode) {
+                Player.REPEAT_MODE_ALL -> RepeatMode.ALL
+                Player.REPEAT_MODE_ONE -> RepeatMode.ONE
+                else -> RepeatMode.OFF
+            }
+        set(value) {
+            player.repeatMode =
+                when (value) {
+                    RepeatMode.OFF -> Player.REPEAT_MODE_OFF
+                    RepeatMode.ALL -> Player.REPEAT_MODE_ALL
+                    RepeatMode.ONE -> Player.REPEAT_MODE_ONE
+                }
+        }
 
     override fun queue(limit: Int): List<MediaMetadata> {
         val windows = player.getQueueWindows()
@@ -67,7 +93,8 @@ class MusicServiceConnectPlayer(
         items: List<MediaMetadata>,
         positionMs: Long,
         play: Boolean,
-    ) = service.playQueue(ListQueue(items = items, position = positionMs), playWhenReady = play)
+        title: String?,
+    ) = service.playQueue(ListQueue(title = title, items = items, position = positionMs), playWhenReady = play)
 
     override fun playNext(items: List<MediaMetadata>) = service.playNext(items.map { it.toMediaItem() })
 
@@ -83,6 +110,8 @@ class MusicServiceConnectPlayer(
                 Player.EVENT_POSITION_DISCONTINUITY,
                 Player.EVENT_TIMELINE_CHANGED,
                 Player.EVENT_PLAYBACK_PARAMETERS_CHANGED,
+                Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
+                Player.EVENT_REPEAT_MODE_CHANGED,
             )
     }
 }

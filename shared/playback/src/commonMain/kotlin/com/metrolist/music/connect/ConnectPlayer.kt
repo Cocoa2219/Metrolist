@@ -8,6 +8,7 @@ package com.metrolist.music.connect
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.playback.PlaybackState
 import com.metrolist.music.playback.PlayerController
+import com.metrolist.music.playback.RepeatMode
 import com.metrolist.music.playback.queues.ListQueue
 import kotlinx.coroutines.flow.StateFlow
 
@@ -24,6 +25,11 @@ interface ConnectPlayer {
     val currentMetadata: MediaMetadata?
     val speed: Float
     val volume: StateFlow<Float>
+    var shuffle: Boolean
+    var repeat: RepeatMode
+
+    /** Where the queue came from, such as an album's name. */
+    var queueTitle: String?
 
     /** In playback order, starting at the current item; [limit] counts items before those without metadata are dropped. */
     fun queue(limit: Int): List<MediaMetadata>
@@ -49,6 +55,7 @@ interface ConnectPlayer {
         items: List<MediaMetadata>,
         positionMs: Long,
         play: Boolean,
+        title: String?,
     )
 
     fun playNext(items: List<MediaMetadata>)
@@ -66,6 +73,15 @@ internal class ControllerConnectPlayer(
             controller.playWhenReady = value
         }
     override val isReady: Boolean get() = controller.state.value == PlaybackState.READY
+    override var shuffle: Boolean
+        get() = controller.shuffleModeEnabled.value
+        set(value) = controller.setShuffle(value)
+    override var repeat: RepeatMode
+        get() = controller.repeat.value
+        set(value) = controller.setRepeatMode(value)
+    override var queueTitle: String?
+        get() = controller.queueTitle.value
+        set(value) = controller.setQueueTitle(value)
     override val positionMs: Long get() = controller.positionMs
     override val currentMediaId: String? get() = currentMetadata?.id
     override val currentMetadata: MediaMetadata? get() = controller.mediaMetadata.value
@@ -100,8 +116,9 @@ internal class ControllerConnectPlayer(
         items: List<MediaMetadata>,
         positionMs: Long,
         play: Boolean,
+        title: String?,
     ) {
-        controller.playQueue(ListQueue(items = items, position = positionMs))
+        controller.playQueue(ListQueue(title = title, items = items, position = positionMs))
         if (!play) controller.playWhenReady = false
     }
 

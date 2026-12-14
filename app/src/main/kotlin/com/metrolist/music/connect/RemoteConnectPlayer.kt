@@ -19,6 +19,7 @@ import com.google.common.util.concurrent.SettableFuture
 import com.metrolist.music.connect.proto.DeviceState
 import com.metrolist.music.extensions.metadata
 import com.metrolist.music.extensions.toMediaItem
+import com.metrolist.music.playback.RepeatMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -37,6 +38,9 @@ class RemoteConnectPlayer(
     scope: CoroutineScope,
 ) : SimpleBasePlayer(looper) {
     private var remote: DeviceState? = playback.remoteStates.value[deviceId]
+
+    /** Where the next [setMediaItems] comes from; media items alone do not say. */
+    var nextQueueTitle: String? = null
     private val handler = Handler(looper)
 
     // Commands complete once the device reports back, so the UI does not flick back to the old state meanwhile.
@@ -80,6 +84,21 @@ class RemoteConnectPlayer(
             ).setCurrentMediaItemIndex(0)
             .setPlaybackState(STATE_READY)
             .setPlayWhenReady(state.playing, PLAY_WHEN_READY_CHANGE_REASON_REMOTE)
+            .setPlaylistMetadata(
+                androidx.media3.common.MediaMetadata
+                    .Builder()
+                    .setTitle(state.queue_title.takeIf(String::isNotEmpty))
+                    .build(),
+            )
+            // The queue already comes in the device's playback order, and the playlist's own shuffle order is the identity.
+            .setShuffleModeEnabled(state.shuffle)
+            .setRepeatMode(
+                when (state.repeat.toMode()) {
+                    RepeatMode.ALL -> REPEAT_MODE_ALL
+                    RepeatMode.ONE -> REPEAT_MODE_ONE
+                    RepeatMode.OFF -> REPEAT_MODE_OFF
+                },
+            )
             .setContentPositionMs(PositionSupplier.getExtrapolating(position, if (state.playing) 1f else 0f))
             .build()
     }
@@ -113,6 +132,23 @@ class RemoteConnectPlayer(
         return sent()
     }
 
+    override fun handleSetShuffleModeEnabled(shuffleModeEnabled: Boolean): ListenableFuture<*> {
+        playback.setShuffle(deviceId, shuffleModeEnabled)
+        return sent()
+    }
+
+    override fun handleSetRepeatMode(repeatMode: Int): ListenableFuture<*> {
+        playback.setRepeat(
+            deviceId,
+            when (repeatMode) {
+                REPEAT_MODE_ALL -> RepeatMode.ALL
+                REPEAT_MODE_ONE -> RepeatMode.ONE
+                else -> RepeatMode.OFF
+            },
+        )
+        return sent()
+    }
+
     override fun handleSetDeviceVolume(
         deviceVolume: Int,
         flags: Int,
@@ -131,7 +167,8 @@ class RemoteConnectPlayer(
         startPositionMs: Long,
     ): ListenableFuture<*> {
         val tracks = mediaItems.drop(startIndex.coerceAtLeast(0)).mapNotNull { it.metadata?.toTrack() }
-        playback.playQueue(deviceId, tracks, if (startPositionMs == C.TIME_UNSET) 0L else startPositionMs)
+        playback.playQueue(deviceId, tracks, if (startPositionMs == C.TIME_UNSET) 0L else startPositionMs, nextQueueTitle)
+        nextQueueTitle = null
         return sent()
     }
 
@@ -193,6 +230,8 @@ class RemoteConnectPlayer(
                     COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
                     COMMAND_SEEK_TO_PREVIOUS,
                     COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                    COMMAND_SET_SHUFFLE_MODE,
+                    COMMAND_SET_REPEAT_MODE,
                     COMMAND_SET_MEDIA_ITEM,
                     COMMAND_CHANGE_MEDIA_ITEMS,
                     COMMAND_GET_TIMELINE,

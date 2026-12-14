@@ -75,6 +75,13 @@ message Track {
   string album = 4;
   int64 duration_ms = 5;
   string thumbnail = 6;
+  bool is_video = 7;         // a music video: its artwork is 16:9
+}
+
+enum Repeat {
+  REPEAT_OFF = 0;
+  REPEAT_ALL = 1;
+  REPEAT_ONE = 2;
 }
 
 // What a device is playing. Sent to every linked device whenever it changes.
@@ -89,6 +96,9 @@ message DeviceState {
   reserved 8;                // group_leader: groups have no leader since protocol 2
   repeated string group_members = 9;
   int32 sync_offset_ms = 10;
+  bool shuffle = 11;
+  Repeat repeat = 12;
+  string queue_title = 13;   // where the queue came from, such as an album; empty when unknown
 }
 
 message Command {
@@ -105,6 +115,8 @@ message Command {
     JOIN_GROUP = 9;    // sync with target_device
     LEAVE_GROUP = 10;
     SET_SYNC_OFFSET = 11;
+    SET_SHUFFLE = 12;
+    SET_REPEAT = 13;
   }
   Action action = 1;
   int64 position_ms = 2;
@@ -115,6 +127,9 @@ message Command {
   bool play = 7;
   string target_device = 8;
   int32 offset_ms = 9;
+  bool shuffle = 10;
+  Repeat repeat = 11;
+  string queue_title = 12;   // PLAY_QUEUE: where the tracks came from
 }
 
 // Sync groups have no leader: every member keeps the group's membership and timeline, and any
@@ -144,6 +159,9 @@ message GroupSync {
   float speed = 6;
   int64 version = 7;         // Lamport counter of the change
   string author = 8;         // the member that made the change
+  bool shuffle = 9;
+  Repeat repeat = 10;
+  string queue_title = 11;
 }
 
 message DeviceInfo {

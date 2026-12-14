@@ -11,6 +11,7 @@ import com.metrolist.music.connect.ConnectPlayback
 import com.metrolist.music.connect.isRemotePlayable
 import com.metrolist.music.connect.proto.DeviceState
 import com.metrolist.music.connect.toMediaMetadata
+import com.metrolist.music.connect.toMode
 import com.metrolist.music.connect.toTrack
 import com.metrolist.music.playback.queues.Queue
 import com.metrolist.music.playback.queues.YouTubeQueue
@@ -21,6 +22,7 @@ import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,7 +38,9 @@ import platform.AVFAudio.AVAudioSession
 import platform.AVFAudio.setActive
 import platform.Foundation.NSData
 import platform.Foundation.create
+import platform.MediaPlayer.MPMediaItemArtwork
 import platform.MediaPlayer.MPMediaItemPropertyAlbumTitle
+import platform.MediaPlayer.MPMediaItemPropertyArtwork
 import platform.MediaPlayer.MPMediaItemPropertyArtist
 import platform.MediaPlayer.MPMediaItemPropertyPlaybackDuration
 import platform.MediaPlayer.MPMediaItemPropertyTitle
@@ -72,6 +76,8 @@ internal object IosConnectRemote {
     // Commands show at once and hold until the device answers, so the button does not flick back meanwhile.
     private var pendingPlaying: Pair<Boolean, TimeMark>? = null
     private var pendingPositionMs: Pair<Long, TimeMark>? = null
+    private var pendingShuffle: Pair<Boolean, TimeMark>? = null
+    private var pendingRepeat: Pair<RepeatMode, TimeMark>? = null
 
     fun attach(playback: ConnectPlayback) {
         this.playback = playback
@@ -88,6 +94,8 @@ internal object IosConnectRemote {
                     // A new report from the device answers the commands sent before it.
                     pendingPlaying = null
                     pendingPositionMs = null
+                    pendingShuffle = null
+                    pendingRepeat = null
                     keepAlive(true)
                     // Twice a second while it plays, as the local player ticks.
                     do {
@@ -114,6 +122,8 @@ internal object IosConnectRemote {
             positionSeconds = positionMs / 1000.0,
             durationSeconds = (state.track?.duration_ms ?: 0L) / 1000.0,
             autoplay = false,
+            shuffle = pendingShuffle?.takeIf { it.second.elapsedNow().inWholeMilliseconds < PENDING_MILLIS }?.first ?: state.shuffle,
+            repeatMode = pendingRepeat?.takeIf { it.second.elapsedNow().inWholeMilliseconds < PENDING_MILLIS }?.first ?: state.repeat.toMode(),
         )
     }
 
@@ -135,6 +145,20 @@ internal object IosConnectRemote {
             if (!it) return@also
             pendingPlaying = playing to TimeSource.Monotonic.markNow()
             show { state -> state.copy(isPlaying = playing && state.current != null) }
+        }
+
+    fun setShuffle(shuffle: Boolean) =
+        send { setShuffle(it, shuffle) }.also {
+            if (!it) return@also
+            pendingShuffle = shuffle to TimeSource.Monotonic.markNow()
+            show { state -> state.copy(shuffle = shuffle) }
+        }
+
+    fun setRepeat(mode: RepeatMode) =
+        send { setRepeat(it, mode) }.also {
+            if (!it) return@also
+            pendingRepeat = mode to TimeSource.Monotonic.markNow()
+            show { state -> state.copy(repeatMode = mode) }
         }
 
     fun togglePlayPause() = setPlaying(mutableState.value?.isPlaying != true)
@@ -187,7 +211,7 @@ internal object IosConnectRemote {
                 IosPlayer.playQueue(queue)
                 return@launch
             }
-            if (this@IosConnectRemote.target == target) playback?.playQueue(target, tracks, status.position)
+            if (this@IosConnectRemote.target == target) playback?.playQueue(target, tracks, status.position, status.title)
         }
         return true
     }
@@ -204,9 +228,25 @@ internal object IosConnectRemote {
         return true
     }
 
+    private var artwork: Pair<String, MPMediaItemArtwork?>? = null
+    private var artworkJob: Job? = null
+
     private fun publishNowPlaying() {
         val state = mutableState.value ?: return
         val track = state.current
+        if (track != null && artwork?.first != track.id) {
+            artwork = track.id to null
+            artworkJob?.cancel()
+            artworkJob =
+                scope.launch {
+                    val image = IosPlayer.artworkFor(track, track.hasVideoFrame)
+                    if (artwork?.first == track.id) {
+                        artwork = track.id to image
+                        publishNowPlaying()
+                    }
+                }
+        }
+        val image = artwork?.takeIf { it.first == track?.id }?.second
         MPNowPlayingInfoCenter.defaultCenter().nowPlayingInfo =
             track?.let {
                 mapOf<Any?, Any?>(
@@ -216,7 +256,7 @@ internal object IosConnectRemote {
                     MPMediaItemPropertyPlaybackDuration to state.durationSeconds,
                     MPNowPlayingInfoPropertyElapsedPlaybackTime to state.positionSeconds,
                     MPNowPlayingInfoPropertyPlaybackRate to if (state.isPlaying) 1.0 else 0.0,
-                )
+                ) + listOfNotNull(image?.let { MPMediaItemPropertyArtwork to it })
             }
     }
 
