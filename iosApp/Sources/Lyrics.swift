@@ -762,10 +762,10 @@ struct LyricsLineLabel: View {
         VStack(alignment: position == "CENTER" ? HorizontalAlignment.center : (position == "RIGHT" ? HorizontalAlignment.trailing : HorizontalAlignment.leading), spacing: 4) {
             line
             if let romanization {
-                caption(romanization)
+                caption(romanization, size: 0.62)
             }
             if let translation {
-                caption(translation)
+                caption(translation, size: 0.55)
             }
         }
         .lineSpacing(lineSpacing)
@@ -800,9 +800,9 @@ struct LyricsLineLabel: View {
     }
 
     /// A romanization or translation under the line, dimmed with it.
-    private func caption(_ text: String) -> some View {
+    private func caption(_ text: String, size scale: CGFloat) -> some View {
         Text(verbatim: text)
-            .font(.system(size: size * 0.55, weight: .semibold))
+            .font(.system(size: size * scale, weight: .semibold))
             .foregroundStyle(Color.white.opacity(distance == 0 ? 0.7 : (contrast == ColorSchemeContrast.increased ? 0.55 : 0.3)))
     }
 

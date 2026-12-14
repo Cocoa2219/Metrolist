@@ -237,7 +237,7 @@ enum AccompanistLayout {
     }
 
     /// Android's 18 sp semibold pronunciation captions.
-    private static let captionFont: UIFont = UIFont.systemFont(ofSize: 18, weight: .semibold)
+    private static let captionFont: UIFont = UIFont.systemFont(ofSize: 20, weight: .semibold)
 
     /// `lead`: how many UTF-16 units the first word lost to `withoutParentheses`, which furigana still counts.
     private static func text(of line: LyricLine, words: [LyricWord], lead: Int, size: CGFloat, rowHeight: CGFloat, right: Bool, width: CGFloat, layoutWidth: CGFloat, background: Bool) -> AccompanistText {
@@ -1525,13 +1525,13 @@ private struct AccompanistItemView: View, Equatable {
             VStack(alignment: HorizontalAlignment.leading, spacing: 0) {
                 if let romanization {
                     AccompanistRevealHeight(progress: romanized ? 1 : 0) {
-                        caption(romanization, weight: Font.Weight.semibold, opacity: 1, width: text.width - left, rightAligned: false)
+                        caption(romanization, size: 20, weight: Font.Weight.semibold, opacity: 1, width: text.width - left, rightAligned: false)
                             .modifier(AccompanistReveal(progress: romanized ? 1 : 0, anchor: .center))
                     }
                 }
                 if let translation {
                     AccompanistRevealHeight(progress: translated ? 1 : 0) {
-                        caption(translation, weight: Font.Weight.bold, opacity: 0.6, width: text.width - left, rightAligned: rightAligned)
+                        caption(translation, size: 18, weight: Font.Weight.bold, opacity: 0.6, width: text.width - left, rightAligned: rightAligned)
                             .modifier(AccompanistReveal(progress: translated ? 1 : 0, anchor: .center))
                     }
                 }
@@ -1541,9 +1541,9 @@ private struct AccompanistItemView: View, Equatable {
         }
     }
 
-    private func caption(_ text: String, weight: Font.Weight, opacity: Double, width: CGFloat, rightAligned: Bool) -> some View {
+    private func caption(_ text: String, size: CGFloat, weight: Font.Weight, opacity: Double, width: CGFloat, rightAligned: Bool) -> some View {
         Text(verbatim: text)
-            .font(.system(size: 18, weight: weight))
+            .font(.system(size: size, weight: weight))
             .foregroundStyle(ink.opacity(opacity))
             .multilineTextAlignment(rightAligned ? TextAlignment.trailing : TextAlignment.leading)
             .frame(width: width, alignment: rightAligned ? Alignment.trailing : Alignment.leading)
