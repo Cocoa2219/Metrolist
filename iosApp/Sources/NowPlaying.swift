@@ -2339,7 +2339,7 @@ struct NowPlayingRoutePicker: View {
         }
         if remoteIsNone && player.hasTrack {
             Button {
-                ConnectKt.copyPlaybackTo(deviceId: device.id)
+                ConnectKt.sendPlaybackTo(deviceId: device.id)
             } label: {
                 Label(String(format: String(localized: "connect_copy_to"), device.name), systemImage: "plus.square.on.square")
             }

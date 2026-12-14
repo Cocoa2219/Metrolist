@@ -109,7 +109,7 @@ fun selectDevice(deviceId: String) = playback.select(deviceId)
 fun selectThisDevice() = playback.select(playback.ownId)
 
 /** Starts this device's queue on [deviceId] and keeps playing here. */
-fun copyPlaybackTo(deviceId: String) = playback.copyTo(deviceId)
+fun sendPlaybackTo(deviceId: String) = playback.copyTo(deviceId)
 
 fun togglePlayPauseOn(deviceId: String) =
     if (playback.remoteStates.value[deviceId]?.playing == true) playback.pause(deviceId) else playback.play(deviceId)
