@@ -90,6 +90,18 @@ final class NowPlayingSession {
     var linkFailure: String?
     /// How far a drag to close has moved the player down; read only by `NowPlayingHost`.
     var dragOffset: CGFloat = 0
+    /// Over lyrics the controls fade after a while without a touch, as in Apple Music; a touch or a scroll brings them back.
+    var controlsHidden: Bool = false
+    /// Counts touches and scrolls, each of which restarts the wait before the controls fade.
+    private(set) var inputs: Int = 0
+
+    func wake() {
+        inputs += 1
+        if controlsHidden {
+            withAnimation(.smooth(duration: 0.35)) { controlsHidden = false }
+        }
+    }
+
     /// A drag to close is under way, or the lyrics / queue panel is changing: the Dynamic background holds still.
     var dragging: Bool = false
     var panelChanging: Bool = false
@@ -406,9 +418,9 @@ struct NowPlayingView: View {
     private func layout(in proxy: GeometryProxy) -> some View {
         switch kind(for: proxy.size) {
         case .phonePortrait:
-            NowPlayingStackedLayout(isPad: false, namespace: artworkSpace)
+            NowPlayingStackedLayout(isPad: false, width: proxy.size.width, namespace: artworkSpace)
         case .padPortrait:
-            NowPlayingStackedLayout(isPad: true, namespace: artworkSpace)
+            NowPlayingStackedLayout(isPad: true, width: proxy.size.width, namespace: artworkSpace)
         case .phoneLandscape:
             NowPlayingPhoneLandscapeLayout(size: proxy.size, insets: proxy.safeAreaInsets, namespace: nil)
         case .padLandscape:
@@ -1059,11 +1071,15 @@ struct NowPlayingMesh: View {
 /// Grabber, then artwork or header + lyrics / queue, then the control stack that never moves.
 struct NowPlayingStackedLayout: View {
     let isPad: Bool
+    let width: CGFloat
     let namespace: Namespace.ID
 
     @Environment(AppModel.self) private var app: AppModel
+    @Environment(PlayerModel.self) private var player: PlayerModel
 
     var body: some View {
+        let session: NowPlayingSession = NowPlayingSession.shared
+        let lyrics: Bool = app.nowPlayingPanel == NowPlayingPanel.lyrics
         VStack(spacing: 0) {
             NowPlayingGrabber(width: isPad ? NowPlayingMetrics.padGrabber : NowPlayingMetrics.phoneGrabber)
                 .padding(.top, showsArtwork ? 0 : 7)
@@ -1076,16 +1092,35 @@ struct NowPlayingStackedLayout: View {
                     .padding(.bottom, isPad ? 15.5 : 10)
                     .transition(.opacity)
             }
-            NowPlayingControlStack(
-                showsModes: true,
-                // Tighter on Phone so that shuffle and repeat fit beside the transport.
-                pitch: isPad ? NowPlayingMetrics.padTransportPitch : 76
-            )
-            .padding(.horizontal, showsArtwork ? columnMargin : margin)
-            NowPlayingBottomBar(isPad: isPad, pitch: NowPlayingMetrics.phoneBottomPitch)
-                .padding(.horizontal, margin)
-                .padding(.top, isPad ? 16 : 10)
-                .padding(.bottom, isPad ? 14 : 4)
+            if !(lyrics && session.controlsHidden) {
+                VStack(spacing: 0) {
+                    NowPlayingControlStack(
+                        showsModes: true,
+                        // Tighter on Phone so that shuffle and repeat fit beside the transport; with the modes the row is
+                        // 4.32 pitches wide, and narrow Stage Manager windows shrink it, or it widens the whole stack.
+                        pitch: min(isPad ? NowPlayingMetrics.padTransportPitch : 76, max(0, width - 2 * (showsArtwork ? columnMargin : margin)) / 4.32)
+                    )
+                    .padding(.horizontal, showsArtwork ? columnMargin : margin)
+                    NowPlayingBottomBar(isPad: isPad, pitch: min(NowPlayingMetrics.phoneBottomPitch, max(0, width - 2 * margin) / 3))
+                        .padding(.horizontal, margin)
+                        .padding(.top, isPad ? 16 : 10)
+                        .padding(.bottom, isPad ? 14 : 4)
+                }
+                .transition(.opacity)
+            }
+        }
+        .simultaneousGesture(TapGesture().onEnded { session.wake() })
+        .task(id: [session.inputs, lyrics ? 1 : 0, player.isPlaying ? 1 : 0, app.showNowPlaying ? 1 : 0]) {
+            guard app.showNowPlaying, lyrics, player.isPlaying, !UIAccessibility.isVoiceOverRunning else {
+                if session.controlsHidden {
+                    withAnimation(.smooth(duration: 0.35)) { session.controlsHidden = false }
+                }
+                return
+            }
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled {
+                withAnimation(.smooth(duration: 0.6)) { session.controlsHidden = true }
+            }
         }
     }
 
@@ -3182,6 +3217,11 @@ extension View {
             proxy.frame(in: .global)
         } action: { (frame: CGRect) in
             NowPlayingSession.shared.panelListFrame = frame
+        }
+        .onScrollPhaseChange { (_: ScrollPhase, phase: ScrollPhase) in
+            if phase == ScrollPhase.interacting {
+                NowPlayingSession.shared.wake()
+            }
         }
     }
 }
