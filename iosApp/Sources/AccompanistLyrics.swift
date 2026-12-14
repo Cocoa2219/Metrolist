@@ -920,24 +920,7 @@ final class AccompanistScroller {
 
     func setHeight(_ height: CGFloat, of index: Int) {
         guard index < heights.count, heights[index] != height else { return }
-        let delta: Double = Double(height - heights[index])
-        let measured: Bool = heights[index] > 0
         heights[index] = height
-        // As Android's layoutAt: a line growing or shrinking leaves the lines below it
-        // where they were on screen, and they spring to their new places.
-        // Above the focus during a hold the list itself moves by the change, which keeps them in place already.
-        let held: Bool = index < (target ?? 0) && CACurrentMediaTime() < holdUntil
-        if measured && !snapping && !held && index + 1 < positions.count {
-            let limit: Double = Double(viewport)
-            for row in (index + 1)..<positions.count {
-                positions[row] = base - min(limit, max(-limit, base - positions[row] - delta))
-                if row < offsets.count {
-                    offsets[row].y = CGFloat(base - positions[row])
-                }
-            }
-            trailing = true
-            run()
-        }
         layoutChanged()
     }
 
@@ -1693,19 +1676,19 @@ private struct AccompanistItemView: View, Equatable {
             .frame(width: text.width, alignment: rightAligned ? Alignment.trailing : Alignment.leading)
     }
 
-    @ViewBuilder
+    /// Kept laid out, as the captions are: its height opens and closes on the reveal spring, so the lines
+    /// below move with it, where a view coming or going would leave them to jump.
     private func vocal(_ vocal: AccompanistVocal, time: Double) -> some View {
-        if vocal.visibleFrom <= time && time < vocal.visibleUntil {
-            let anchor: UnitPoint = UnitPoint(x: vocal.rightAligned ? 1 : 0, y: vocal.fromBottom ? 1 : 0)
-            VStack(alignment: vocal.rightAligned ? HorizontalAlignment.trailing : HorizontalAlignment.leading, spacing: 0) {
-                AccompanistTextView(text: vocal.text, time: time, scale: displayScale, captions: showsRomanization ? 1 : 0, furigana: showsFurigana ? 1 : 0, ink: ink)
-                captions(romanization: vocal.text.captioned ? nil : vocal.romanization, translation: vocal.source < vocalTranslations.count ? vocalTranslations[vocal.source] : nil, text: vocal.text, rightAligned: vocal.rightAligned)
-            }
-            .padding(.vertical, 8)
-            .opacity(0.6)
-            // Android's LyricsReveal from the corner it grows out of: its height opens too, so the lines move with it.
-            .transition(.modifier(active: AccompanistRevealing(progress: 0, anchor: anchor), identity: AccompanistRevealing(progress: 1, anchor: anchor)))
+        let shown: Bool = vocal.visibleFrom <= time && time < vocal.visibleUntil
+        let anchor: UnitPoint = UnitPoint(x: vocal.rightAligned ? 1 : 0, y: vocal.fromBottom ? 1 : 0)
+        return VStack(alignment: vocal.rightAligned ? HorizontalAlignment.trailing : HorizontalAlignment.leading, spacing: 0) {
+            AccompanistTextView(text: vocal.text, time: time, scale: displayScale, captions: showsRomanization ? 1 : 0, furigana: showsFurigana ? 1 : 0, ink: ink)
+            captions(romanization: vocal.text.captioned ? nil : vocal.romanization, translation: vocal.source < vocalTranslations.count ? vocalTranslations[vocal.source] : nil, text: vocal.text, rightAligned: vocal.rightAligned)
         }
+        .padding(.vertical, 8)
+        .opacity(0.6)
+        // Android's LyricsReveal from the corner it grows out of.
+        .modifier(AccompanistRevealing(progress: shown ? 1 : 0, anchor: anchor))
     }
 }
 
