@@ -331,12 +331,14 @@ private struct PerfOverlay: View {
         .foregroundStyle(Color.white)
         .padding(8)
         .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .offset(x: offset.width + drag.width, y: offset.height + drag.height)
+        // Measured inside the offset, which moves only what is drawn: outside it, the frame stays where layout put
+        // the box, and the window let taps on the box's buttons through to the app.
         .onGeometryChange(for: CGRect.self) { (geometry: GeometryProxy) -> CGRect in
             geometry.frame(in: .global)
         } action: { (frame: CGRect) in
             monitor.overlayFrame = frame
         }
+        .offset(x: offset.width + drag.width, y: offset.height + drag.height)
         .gesture(
             DragGesture()
                 .updating($drag) { (value: DragGesture.Value, state: inout CGSize, _: inout Transaction) in
