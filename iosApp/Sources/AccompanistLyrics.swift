@@ -1500,7 +1500,7 @@ private struct AccompanistItemView: View, Equatable {
             ForEach(item.before.indices, id: \.self) { (index: Int) in
                 vocal(item.before[index], time: time)
             }
-            AccompanistTextView(text: item.text, time: time, scale: displayScale, showsCaptions: showsRomanization, ink: ink)
+            AccompanistTextView(text: item.text, time: time, scale: displayScale, captions: showsRomanization ? 1 : 0, ink: ink)
             captions(romanization: item.text.captioned ? nil : item.romanization, translation: item.translation, text: item.text, rightAligned: item.rightAligned)
             ForEach(item.after.indices, id: \.self) { (index: Int) in
                 vocal(item.after[index], time: time)
@@ -1520,15 +1520,20 @@ private struct AccompanistItemView: View, Equatable {
         if romanization != nil || translation != nil {
             // Left-aligned under the line's left edge, a right-hand line's too.
             let left: CGFloat = rightAligned ? (text.rows.map { (row: AccompanistRow) -> CGFloat in row.x }.min() ?? 0) : 0
-            let anchor: UnitPoint = UnitPoint(x: 0, y: 0)
+            // Kept laid out, as Android keeps them: each opens its height on the reveal spring, scaled and
+            // faded about its centre, so the line grows smoothly instead of jumping.
             VStack(alignment: HorizontalAlignment.leading, spacing: 0) {
-                if romanized, let romanization {
-                    caption(romanization, weight: Font.Weight.semibold, opacity: 1, width: text.width - left, rightAligned: false)
-                        .transition(.modifier(active: AccompanistReveal(progress: 0, anchor: anchor), identity: AccompanistReveal(progress: 1, anchor: anchor)))
+                if let romanization {
+                    AccompanistRevealHeight(progress: romanized ? 1 : 0) {
+                        caption(romanization, weight: Font.Weight.semibold, opacity: 1, width: text.width - left, rightAligned: false)
+                            .modifier(AccompanistReveal(progress: romanized ? 1 : 0, anchor: .center))
+                    }
                 }
-                if translated, let translation {
-                    caption(translation, weight: Font.Weight.bold, opacity: 0.6, width: text.width - left, rightAligned: rightAligned)
-                        .transition(.modifier(active: AccompanistReveal(progress: 0, anchor: anchor), identity: AccompanistReveal(progress: 1, anchor: anchor)))
+                if let translation {
+                    AccompanistRevealHeight(progress: translated ? 1 : 0) {
+                        caption(translation, weight: Font.Weight.bold, opacity: 0.6, width: text.width - left, rightAligned: rightAligned)
+                            .modifier(AccompanistReveal(progress: translated ? 1 : 0, anchor: .center))
+                    }
                 }
             }
             .padding(.leading, left)
@@ -1549,7 +1554,7 @@ private struct AccompanistItemView: View, Equatable {
         if vocal.visibleFrom <= time && time < vocal.visibleUntil {
             let anchor: UnitPoint = UnitPoint(x: vocal.rightAligned ? 1 : 0, y: vocal.fromBottom ? 1 : 0)
             VStack(alignment: vocal.rightAligned ? HorizontalAlignment.trailing : HorizontalAlignment.leading, spacing: 0) {
-                AccompanistTextView(text: vocal.text, time: time, scale: displayScale, showsCaptions: showsRomanization, ink: ink)
+                AccompanistTextView(text: vocal.text, time: time, scale: displayScale, captions: showsRomanization ? 1 : 0, ink: ink)
                 captions(romanization: vocal.text.captioned ? nil : vocal.romanization, translation: vocal.translation, text: vocal.text, rightAligned: vocal.rightAligned)
             }
             .padding(.vertical, 8)
@@ -1574,7 +1579,30 @@ private struct AccompanistReveal: ViewModifier, Animatable {
         content
             .scaleEffect(0.8 + 0.2 * progress, anchor: anchor)
             .opacity(min(1, max(0, progress / 0.65)))
-            .blur(radius: 8 * max(0, 1 - progress))
+            // None once hidden: a blur is drawn offscreen even when nothing shows.
+            .blur(radius: progress <= 0 ? 0 : 8 * max(0, 1 - progress))
+    }
+}
+
+/// Android's LyricsReveal height: the content's own height times the progress, the content centred in it.
+private struct AccompanistRevealHeight: Layout {
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content: LayoutSubview = subviews.first else { return CGSize.zero }
+        let size: CGSize = content.sizeThatFits(proposal)
+        return CGSize(width: size.width, height: size.height * min(1, max(0, progress)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let content: LayoutSubview = subviews.first else { return }
+        let size: CGSize = content.sizeThatFits(proposal)
+        content.place(at: CGPoint(x: bounds.minX, y: bounds.minY + (bounds.height - size.height) / 2), proposal: ProposedViewSize(size))
     }
 }
 
@@ -1592,14 +1620,20 @@ private struct AccompanistPress: ButtonStyle {
 }
 
 /// The rows of a line, word-synced ones filling as they are sung.
-private struct AccompanistTextView: View {
+private struct AccompanistTextView: View, Animatable {
     let text: AccompanistText
     /// Playback time in ms: infinite for a line that is over, minus infinite for one still to come.
     let time: Double
     let scale: CGFloat
-    /// Word captions take their room under the rows only while shown.
-    let showsCaptions: Bool
+    /// How far the word captions are shown, 0 to 1: their band under each row opens with it, as Android's
+    /// BandCaption does on the reveal spring.
+    var captions: CGFloat
     let ink: Color
+
+    var animatableData: CGFloat {
+        get { captions }
+        set { captions = newValue }
+    }
 
     /// Room around a row for its rising, swelling and glowing words, which its fill mask must not cut.
     private static let margin: CGFloat = 24
@@ -1635,7 +1669,7 @@ private struct AccompanistTextView: View {
     @ViewBuilder
     private func liveRow(_ row: AccompanistRow) -> some View {
         let top: CGFloat = row.ruby ? text.rubyHeight : 0
-        let height: CGFloat = top + text.rowHeight + (row.captioned && showsCaptions ? text.captionHeight : 0)
+        let height: CGFloat = top + text.rowHeight + (row.captioned ? text.captionHeight * min(1, max(0, captions)) : 0)
         let words = ZStack(alignment: .topLeading) {
             ForEach(row.units.indices, id: \.self) { (index: Int) in
                 unit(row.units[index], top: top, height: height)
@@ -1712,8 +1746,9 @@ private struct AccompanistTextView: View {
                     .font(text.captionFont)
                     .foregroundStyle(ink)
                     .fixedSize()
-                    .offset(x: unit.captionX, y: top + text.rowHeight + 2)
-                    .opacity(showsCaptions ? 1 : 0)
+                    .modifier(AccompanistReveal(progress: captions, anchor: .center))
+                    // Centred in its band while the band opens, as Android places it.
+                    .offset(x: unit.captionX, y: top + text.rowHeight + 2 - (1 - min(1, max(0, captions))) * text.captionHeight / 2)
             }
         }
         .frame(width: unit.width, height: height, alignment: .topLeading)
