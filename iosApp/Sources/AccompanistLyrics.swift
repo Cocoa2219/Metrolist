@@ -2106,7 +2106,7 @@ private struct AccompanistLineSchedule: TimelineSchedule {
     let boundaries: [Double]
 
     func entries(from startDate: Date, mode: TimelineScheduleMode) -> Entries {
-        Entries(schedule: self, start: startDate, origin: clock.ms(at: startDate), date: nil)
+        Entries(schedule: self, start: startDate, origin: MainActor.assumeIsolated { clock.ms(at: startDate) }, date: nil)
     }
 
     struct Entries: Sequence, IteratorProtocol {
@@ -2123,7 +2123,7 @@ private struct AccompanistLineSchedule: TimelineSchedule {
             guard !schedule.paused else { return nil }
             let at: Double = origin + date.timeIntervalSince(start) * 1000
             let boundary: Double = schedule.boundaries.filter { (boundary: Double) -> Bool in boundary > at + 1 }.min() ?? Double.infinity
-            let next: Date = date.addingTimeInterval(min(0.5, max(1.0 / 120, (boundary - at) / 1000)))
+            let next: Date = date.addingTimeInterval(Swift.min(0.5, Swift.max(1.0 / 120, (boundary - at) / 1000)))
             self.date = next
             return next
         }
