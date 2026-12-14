@@ -582,7 +582,8 @@ struct NowPlayingSurface: ViewModifier, Animatable {
         // At rest nothing is clipped, whatever the measurements say: the player is edge to edge.
         .clipShape(NowPlayingCardShape(rect: moving && measured ? card : NowPlayingStage.unclipped, radius: moving ? radius : 0))
         .overlay(alignment: .topLeading) {
-            if let mini {
+            // The iPad bar's own glass reaches down instead (`MiniPlayerGlass`).
+            if let mini, !app.padLayout {
                 connector(card: card, bar: mini, radius: radius, shown: (1 - backdrop) * min(1, Double(foot) * 4))
             }
         }

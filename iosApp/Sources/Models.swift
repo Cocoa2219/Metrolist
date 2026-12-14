@@ -788,7 +788,7 @@ final class AppModel {
         // Apple Music's close in two steps: the top lands, dipping past the bar, with the foot held on the window's;
         // then the foot springs up to the bar as the dip springs back. The flight ends once the foot is home.
         let reduced: Bool = UIAccessibility.isReduceMotionEnabled
-        withAnimation(reduced ? Animation.easeInOut(duration: 0.25) : Animation.spring(duration: 0.4, bounce: 0.15).delay(0.22), completionCriteria: .removed) {
+        withAnimation(reduced ? Animation.easeInOut(duration: 0.25) : Animation.spring(duration: 0.45, bounce: 0.3).delay(0.22), completionCriteria: .removed) {
             nowPlayingFoot = 0
         } completion: {
             if run == self.nowPlayingOpenRun {

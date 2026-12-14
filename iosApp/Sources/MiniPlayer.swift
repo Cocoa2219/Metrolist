@@ -248,7 +248,7 @@ struct PadMiniPlayer: View {
             of: { (proxy: GeometryProxy) -> Bool in proxy.size.width < 560 },
             action: { (now: Bool) in narrow = now }
         )
-        .glassEffect(.regular.interactive(), in: .capsule)
+        .modifier(MiniPlayerGlass(foot: app.nowPlayingFoot))
         .queueDrop()
         // The menu button sits over the glass, not in it: a menu opened from inside the capsule
         // morphs the whole bar into the menu and the bar disappears.
@@ -432,6 +432,37 @@ private struct MiniPlayerBulge: ViewModifier, Animatable {
             ? app.padMiniPlayerFrame.minY - app.nowPlayingStage.window.minY - NowPlayingSession.shared.dragOffset
             : 0
         return content.offset(y: NowPlayingSurface.bulge(progress: progress, travel: travel))
+    }
+}
+
+/// The bar's glass, which is also Now Playing's foot as it closes: as in Apple Music it reaches down to the window's
+/// foot and out with the card's sides while the top lands, then springs up to the bar's place, a little past it and back.
+private struct MiniPlayerGlass: ViewModifier, Animatable {
+    var foot: CGFloat
+
+    @Environment(AppModel.self) private var app: AppModel
+
+    var animatableData: CGFloat {
+        get { foot }
+        set { foot = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let height: CGFloat = Theme.Size.padMiniPlayerHeight
+        let bar: CGRect = app.padMiniPlayerFrame
+        let window: CGRect = app.nowPlayingStage.window
+        let reaches: Bool = app.nowPlayingFlight && !bar.isEmpty && !window.isEmpty
+        // The spring's rebound (a foot under 0) lifts the bottom a few points above its place.
+        let down: CGFloat = reaches ? max(foot * (window.maxY - bar.maxY), -6) : 0
+        // As `NowPlayingSurface.card` holds the sides, 6 % of their way out.
+        let out: CGFloat = reaches ? 0.06 * max(foot, 0) : 0
+        return content.background(alignment: .top) {
+            Color.clear
+                .frame(height: max(height + down, height / 2))
+                .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: height / 2, style: .continuous))
+                .padding(.leading, -out * max(bar.minX - window.minX, 0))
+                .padding(.trailing, -out * max(window.maxX - bar.maxX, 0))
+        }
     }
 }
 
