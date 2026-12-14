@@ -412,11 +412,13 @@ enum AccompanistLayout {
         // A caption wider than its word widens the word's place, at its end; word and caption start at its reading
         // edge, as on Android.
         if widen {
-            for group in groups {
+            for (g, group) in groups.enumerated() {
                 guard let caption = group.first.map({ (index: Int) -> CGFloat in captionWidths[index] }), caption > 0 else { continue }
                 let last: Int = group[group.count - 1]
                 let before: CGFloat = group.dropLast().reduce(0) { $0 + advances[$1] }
-                advances[last] = max(advances[last], caption + captionGap - before)
+                // A space between captions only when the next word has one too (Android's phoneticWordGap).
+                let nextCaptioned: Bool = g + 1 < groups.count && captionWidths[groups[g + 1][0]] > 0
+                advances[last] = max(advances[last], caption + (nextCaptioned ? captionGap : 0) - before)
                 inks[last] = max(inks[last], caption - before)
             }
         }
@@ -563,7 +565,7 @@ enum AccompanistLayout {
             rubyFont: Font(rubyFont as CTFont),
             rubyHeight: rubies.isEmpty ? 0 : rubyFont.lineHeight,
             captionFont: Font(captionFont as CTFont),
-            captionHeight: pieces.contains { (piece: Piece) -> Bool in piece.phonetic != nil } ? captionFont.lineHeight + 2 : 0,
+            captionHeight: pieces.contains { (piece: Piece) -> Bool in piece.phonetic != nil } ? captionFont.lineHeight + 4 : 0,
             compactRows: compactRows
         )
     }
@@ -1906,6 +1908,8 @@ private struct AccompanistTextView: View, Animatable {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(rows.indices, id: \.self) { (index: Int) in
                 band(rows[index])
+                    // Android's wrappedRowSpacing: 8 more under a captioned row that another row follows.
+                    .padding(.bottom, rows[index].captioned && index < rows.count - 1 ? 8 * min(1, max(0, captions)) : 0)
             }
         }
         .frame(width: text.width, alignment: .leading)
@@ -2031,7 +2035,7 @@ private struct AccompanistTextView: View, Animatable {
                     .fixedSize()
                     .modifier(AccompanistReveal(progress: captions, anchor: .center))
                     // Centred in its band while the band opens, as Android places it.
-                    .offset(x: unit.captionX, y: top + text.rowHeight + 2 - (1 - min(1, max(0, captions))) * text.captionHeight / 2)
+                    .offset(x: unit.captionX, y: top + text.rowHeight + 4 - (1 - min(1, max(0, captions))) * text.captionHeight / 2)
             }
         }
         .frame(width: unit.width, height: height, alignment: .topLeading)
