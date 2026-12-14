@@ -4,10 +4,21 @@ on:
   workflow_dispatch:
   push:
     branches: ["kmp-ios"]
-    paths-ignore:
-      - "**/*.md"
-      - "fastlane/**"
-      - "assets/**"
+    # Later patterns override earlier ones: app/ is Android-only except the
+    # string resources that pregen.sh turns into Localizable.xcstrings.
+    paths:
+      - "**"
+      - "!app/**"
+      - "app/src/main/res/values*/**"
+      - "!wear/**"
+      - "!wearprobe/**"
+      - "!connect-relay/**"
+      - "!accompanist-lyrics-ui/**"
+      - "!**/*.md"
+      - "!fastlane/**"
+      - "!assets/**"
+      - "!.github/**"
+      - ".github/workflows/build_ios.yml"
 
 permissions:
   contents: read
