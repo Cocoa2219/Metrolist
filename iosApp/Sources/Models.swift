@@ -374,6 +374,8 @@ final class AppModel {
     var nowPlayingOpened: Bool = false
     /// The cover is drawn by `NowPlayingSurface` between the mini player and Now Playing; both real ones are hidden.
     var nowPlayingFlight: Bool = false
+    /// 1 while Now Playing's card keeps its foot on the window's: open, and through a close until its top lands.
+    var nowPlayingFoot: CGFloat = 0
     /// Bumped by each open and close, so that a stale animation's completion is ignored.
     @ObservationIgnored private var nowPlayingOpenRun: Int = 0
     /// Read only by `NowPlayingSurface`.
@@ -748,6 +750,10 @@ final class AppModel {
         let run: Int = nowPlayingOpenRun
         nowPlayingFlight = coverFlies
         // One transaction for the size and a drag-to-close's offset: a reopen mid-close retargets both.
+        // The reverse of a close: the foot drops to the window's first, and the top rises after it.
+        withAnimation(Animation.spring(duration: 0.25, bounce: 0)) {
+            nowPlayingFoot = 1
+        }
         withAnimation(UIAccessibility.isReduceMotionEnabled ? Animation.easeInOut(duration: 0.25) : Animation.spring(duration: 0.45, bounce: 0.18)) {
             showNowPlaying = true
             NowPlayingSession.shared.dragOffset = 0
@@ -776,9 +782,14 @@ final class AppModel {
             animation = .interpolatingSpring(duration: 0.45, bounce: 0.2, initialVelocity: Double(min(max(velocity / distance, 0), 6)))
         }
         // The drag's offset is left as it is: the card goes straight from where it was let go into the bar.
-        // Removed, not logically complete: the flight ends only once the spring's rebound has stopped.
-        withAnimation(animation, completionCriteria: .removed) {
+        withAnimation(animation) {
             showNowPlaying = false
+        }
+        // Apple Music's close in two steps: the top lands, dipping past the bar, with the foot held on the window's;
+        // then the foot springs up to the bar as the dip springs back. The flight ends once the foot is home.
+        let reduced: Bool = UIAccessibility.isReduceMotionEnabled
+        withAnimation(reduced ? Animation.easeInOut(duration: 0.25) : Animation.spring(duration: 0.4, bounce: 0.15).delay(0.22), completionCriteria: .removed) {
+            nowPlayingFoot = 0
         } completion: {
             if run == self.nowPlayingOpenRun {
                 self.nowPlayingFlight = false

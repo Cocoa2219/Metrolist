@@ -430,7 +430,7 @@ struct NowPlayingHost: View {
         ZStack {
             if built {
                 NowPlayingView()
-                    .modifier(NowPlayingSurface(progress: app.showNowPlaying ? 1 : 0, lift: NowPlayingSession.shared.dragOffset))
+                    .modifier(NowPlayingSurface(progress: app.showNowPlaying ? 1 : 0, lift: NowPlayingSession.shared.dragOffset, foot: app.nowPlayingFoot))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -514,15 +514,18 @@ struct NowPlayingSurface: ViewModifier, Animatable {
 
     var progress: CGFloat
     var lift: CGFloat
+    /// 1 holds the card's foot on the window's foot, as Apple Music's does until its top has landed.
+    var foot: CGFloat
 
     @Environment(AppModel.self) private var app: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion: Bool
 
-    var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { AnimatablePair(progress, lift) }
+    var animatableData: AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>> {
+        get { AnimatablePair(progress, AnimatablePair(lift, foot)) }
         set {
             progress = newValue.first
-            lift = newValue.second
+            lift = newValue.second.first
+            foot = newValue.second.second
         }
     }
 
@@ -534,7 +537,7 @@ struct NowPlayingSurface: ViewModifier, Animatable {
         let mini: CGRect? = reduceMotion ? nil : NowPlayingStage.source(app.miniPlayerFrame, in: stage)
         // Under Reduce Motion it fades in place; without a bar it slides up from below at full size.
         let start: CGRect = mini ?? (reduceMotion ? resting : resting.offsetBy(dx: 0, dy: window.height))
-        let card: CGRect = NowPlayingSurface.card(from: start, to: resting, progress: progress)
+        let card: CGRect = NowPlayingSurface.card(from: start, to: resting, progress: progress, foot: mini == nil ? 0 : foot)
         let measured: Bool = !stage.window.isEmpty
         // Not below 0.85: smaller, the player read as a tiny copy of itself. The card clips what is wider.
         let scale: CGFloat = measured && mini != nil ? max(card.width / window.width, 0.85) : 1
@@ -565,6 +568,11 @@ struct NowPlayingSurface: ViewModifier, Animatable {
         // At rest nothing is clipped, whatever the measurements say: the player is edge to edge.
         .clipShape(NowPlayingCardShape(rect: moving && measured ? card : NowPlayingStage.unclipped, radius: moving ? radius : 0))
         .overlay(alignment: .topLeading) {
+            if let mini {
+                connector(card: card, bar: mini, radius: radius, shown: (1 - backdrop) * min(1, Double(foot) * 4))
+            }
+        }
+        .overlay(alignment: .topLeading) {
             cover(settled: settled, stage: stage, bulge: app.padLayout ? NowPlayingSurface.bulge(progress: progress, travel: start.minY - resting.minY) : 0)
         }
         .opacity(progress <= 0 && !app.nowPlayingFlight ? 0 : 1)
@@ -577,6 +585,29 @@ struct NowPlayingSurface: ViewModifier, Animatable {
         // The status bar turns light while the dark card is under it, mid-move and mid-drag included.
         .onChange(of: measured && progress > 0 && backdrop > 0.5 && card.minY - window.minY < 20) { (_: Bool, covers: Bool) in
             NowPlayingStatusBar.update(covers: covers)
+        }
+    }
+
+    /// The card's body under the bar while its foot is still held on the window's: glass like the bar's, from the
+    /// bar's lower half down, so the bar seems to reach the window's foot until it springs free.
+    @ViewBuilder
+    private func connector(card: CGRect, bar: CGRect, radius: CGFloat, shown: Double) -> some View {
+        let top: CGFloat = bar.midY
+        if shown > 0.001, card.maxY > bar.maxY + 1 {
+            let shape: UnevenRoundedRectangle = UnevenRoundedRectangle(
+                topLeadingRadius: 0,
+                bottomLeadingRadius: radius,
+                bottomTrailingRadius: radius,
+                topTrailingRadius: 0,
+                style: .continuous
+            )
+            Color.clear
+                .frame(width: max(card.width, 0), height: max(card.maxY - top, 0))
+                .glassEffect(.regular, in: shape)
+                .offset(x: card.minX, y: top)
+                .opacity(shown)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
     }
 
@@ -607,17 +638,21 @@ struct NowPlayingSurface: ViewModifier, Animatable {
 
     /// The card from the bar (`start`) to the window (`rest`). The top leads and the other edges trail a little;
     /// every edge only moves outwards, so the card always covers the bar. Past 1 the top rises with the foot held,
-    /// so the page never shows below the player; under 0 the bar's rect only moves down (`bulge`).
-    static func card(from start: CGRect, to rest: CGRect, progress: CGFloat) -> CGRect {
+    /// so the page never shows below the player; under 0 the top dips below the bar's place (`bulge`).
+    /// `foot` holds the bottom on the window's and the sides at 94 % of their way in, as Apple Music's close does
+    /// until its top has landed; then the foot springs up to the bar's and the sides close in, while the top's
+    /// dip springs back.
+    static func card(from start: CGRect, to rest: CGRect, progress: CGFloat, foot: CGFloat) -> CGRect {
         let t: CGFloat = min(max(progress, 0), 1)
         let grow: CGFloat = t * (0.8 + 0.2 * t)
         let travel: CGFloat = start.minY - rest.minY
         let down: CGFloat = bulge(progress: progress, travel: travel)
         let over: CGFloat = softened(max(progress - 1, 0) * max(travel, 0))
-        let minX: CGFloat = lerp(start.minX, rest.minX, grow)
-        let maxX: CGFloat = lerp(start.maxX, rest.maxX, grow)
+        let side: CGFloat = max(grow, 0.06 * foot)
+        let minX: CGFloat = lerp(start.minX, rest.minX, side)
+        let maxX: CGFloat = lerp(start.maxX, rest.maxX, side)
         let minY: CGFloat = lerp(start.minY, rest.minY, t) + down - over
-        let maxY: CGFloat = lerp(start.maxY, rest.maxY, grow) + down
+        let maxY: CGFloat = max(lerp(start.maxY + down, rest.maxY, max(grow, foot)), minY + 1)
         return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
     }
 
