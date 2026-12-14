@@ -360,23 +360,25 @@ enum AccompanistLayout {
         let rubies: [Int: [AccompanistRuby]] = furigana(line.furigana, pieces: pieces, lead: lead, font: font, rubyFont: rubyFont)
         let captionGap: CGFloat = measure(" ", captionFont)
         let captionWidths: [CGFloat] = pieces.map { (piece: Piece) -> CGFloat in piece.phonetic.map { measure($0, captionFont) } ?? 0 }
-        // Words, as runs of pieces between the places a row may break.
+        // Words, as runs of pieces between the places a row may break. A captioned line's words are its captions'
+        // (Android's caption per group): a caption starts one, and CJK text without its own caption, the rest of
+        // that word, stays in it, so a word is never split across its reading.
         let breaks: Set<Int> = breakOffsets(pieces.map { (piece: Piece) -> String in piece.text }.joined())
+        let captionedLine: Bool = pieces.contains { (piece: Piece) -> Bool in piece.phonetic != nil }
         var groups: [[Int]] = []
         for index in pieces.indices {
-            if groups.isEmpty || breaks.contains(pieces[index].source - lead) {
+            let starts: Bool = captionedLine
+                ? pieces[index].phonetic != nil || (breaks.contains(pieces[index].source - lead) && !pieces[index].text.contains(where: isCJK))
+                : breaks.contains(pieces[index].source - lead)
+            if groups.isEmpty || starts {
                 groups.append([index])
             } else {
                 groups[groups.count - 1].append(index)
             }
         }
-        // A caption wider than its word widens the word's place; word and caption start at its reading edge, as on Android.
         var textInks: [CGFloat] = pieces.map { (piece: Piece) -> CGFloat in measure(trimmed(piece.text), font) }
-        var advances: [CGFloat] = pieces.indices.map { (index: Int) -> CGFloat in
-            let advance: CGFloat = measure(pieces[index].text, font)
-            return pieces[index].phonetic == nil || !widen ? advance : max(advance, captionWidths[index] + captionGap)
-        }
-        var inks: [CGFloat] = pieces.indices.map { (index: Int) -> CGFloat in widen ? max(textInks[index], captionWidths[index]) : textInks[index] }
+        var advances: [CGFloat] = pieces.map { (piece: Piece) -> CGFloat in measure(piece.text, font) }
+        var inks: [CGFloat] = textInks
         // A word wider than the row goes over several, cut between its pieces.
         groups = groups.flatMap { (group: [Int]) -> [[Int]] in
             var parts: [[Int]] = [[]]
@@ -405,6 +407,17 @@ enum AccompanistLayout {
                 inks[index] = textInks[index]
                 before = through
                 shaped.insert(index)
+            }
+        }
+        // A caption wider than its word widens the word's place, at its end; word and caption start at its reading
+        // edge, as on Android.
+        if widen {
+            for group in groups {
+                guard let caption = group.first.map({ (index: Int) -> CGFloat in captionWidths[index] }), caption > 0 else { continue }
+                let last: Int = group[group.count - 1]
+                let before: CGFloat = group.dropLast().reduce(0) { $0 + advances[$1] }
+                advances[last] = max(advances[last], caption + captionGap - before)
+                inks[last] = max(inks[last], caption - before)
             }
         }
         let groupAdvances: [CGFloat] = groups.map { (group: [Int]) -> CGFloat in group.reduce(0) { $0 + advances[$1] } }
@@ -439,7 +452,7 @@ enum AccompanistLayout {
                 let groupLeft: CGFloat = rtl ? rowWidth - groupX - groupWidth : groupX
                 // Latin words are drawn letter by letter, each letter sung in an even share of its syllable's time.
                 // CJK syllables rise character by character, as Android's CjkProfile has them.
-                let perLetter: Bool = animated && (latin || cjk) && !rtl && group.allSatisfy { pieces[$0].phonetic == nil }
+                let perLetter: Bool = animated && (latin || cjk) && !rtl
                 let shapedText: String = trimmed(group.map { pieces[$0].text }.joined())
                 var parts: [(text: String, start: Double, end: Double, rise: Double, x: CGFloat, width: CGFloat, rubies: [AccompanistRuby], caption: String?, captionX: CGFloat, captionWidth: CGFloat, shaped: Bool)] = []
                 for index in group {
@@ -447,6 +460,7 @@ enum AccompanistLayout {
                     let end: Double = max(piece.end, piece.start)
                     if perLetter {
                         let letters: [Character] = Array(piece.text)
+                        let firstLetter: Int? = letters.firstIndex { (letter: Character) -> Bool in !letter.isWhitespace }
                         let share: Double = end - piece.start
                         for (k, letter) in letters.enumerated() where !letter.isWhitespace {
                             // Placed by the width through the letter less its own advance, so that the kern pair
@@ -467,9 +481,9 @@ enum AccompanistLayout {
                                 x: cursor + before,
                                 width: through - before,
                                 rubies: readings,
-                                caption: nil,
+                                caption: k == firstLetter ? piece.phonetic : nil,
                                 captionX: 0,
-                                captionWidth: 0,
+                                captionWidth: k == firstLetter ? captionWidths[index] : 0,
                                 shaped: false
                             ))
                         }
@@ -631,17 +645,26 @@ enum AccompanistLayout {
 
     /// As Android's captionSweep: each caption fills across its own width over its word's time.
     static func captionSweepCentre(of row: AccompanistRow, at time: Double, fade: CGFloat, rtl: Bool) -> CGFloat {
-        let units: [AccompanistUnit] = row.units.filter { (unit: AccompanistUnit) -> Bool in unit.caption != nil }
-        guard !units.isEmpty else { return sweepCentre(of: row, at: time, fade: fade, rtl: rtl) }
-        let index: Int = units.lastIndex { (unit: AccompanistUnit) -> Bool in unit.start <= time } ?? 0
-        let unit: AccompanistUnit = units[index]
-        let progress: Double = unit.end <= unit.start
+        // A caption is timed over its whole word: from its unit to the last before the next caption.
+        var spans: [(unit: AccompanistUnit, end: Double)] = []
+        for unit in row.units {
+            if unit.caption != nil {
+                spans.append((unit, unit.end))
+            } else if !spans.isEmpty {
+                spans[spans.count - 1].end = max(spans[spans.count - 1].end, unit.end)
+            }
+        }
+        guard !spans.isEmpty else { return sweepCentre(of: row, at: time, fade: fade, rtl: rtl) }
+        let index: Int = spans.lastIndex { (span: (unit: AccompanistUnit, end: Double)) -> Bool in span.unit.start <= time } ?? 0
+        let unit: AccompanistUnit = spans[index].unit
+        let end: Double = spans[index].end
+        let progress: Double = end <= unit.start
             ? (time >= unit.start ? 1 : 0)
-            : min(1, max(0, (time - unit.start) / (unit.end - unit.start)))
+            : min(1, max(0, (time - unit.start) / (end - unit.start)))
         let left: CGFloat = unit.x + unit.captionX
         let direction: CGFloat = rtl ? -1 : 1
         let from: CGFloat = (rtl ? left + unit.captionWidth : left) - (index == 0 ? direction * fade / 2 : 0)
-        let to: CGFloat = (rtl ? left : left + unit.captionWidth) + (index == units.count - 1 ? direction * fade / 2 : 0)
+        let to: CGFloat = (rtl ? left : left + unit.captionWidth) + (index == spans.count - 1 ? direction * fade / 2 : 0)
         return from + (to - from) * CGFloat(progress)
     }
 
