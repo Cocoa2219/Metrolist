@@ -663,11 +663,16 @@ final class AccompanistClock {
         reported = Date.now
     }
 
-    /// Runs on for at most a second past the last report, so a stalled player does not sing ahead.
+    /// The player's own clock, which follows its speed and needs no guessing between the twice-a-second
+    /// reports. Without it (a Connect device, a load) runs on from the last report, for at most a second.
     func ms(at date: Date) -> Double {
-        // ponytail: plays at normal speed; IosPlayer keeps its rate internal (only Listen Together changes it).
-        let elapsed: Double = running ? min(1, max(0, date.timeIntervalSince(reported))) : 0
-        let candidate: Int64 = Int64((position + elapsed * 1000).rounded())
+        let candidate: Int64
+        if let live: KotlinDouble = IosPlayer.shared.framePositionSeconds {
+            candidate = Int64((live.doubleValue * 1000).rounded())
+        } else {
+            let elapsed: Double = running ? min(1, max(0, date.timeIntervalSince(reported))) : 0
+            candidate = Int64((position + elapsed * 1000).rounded())
+        }
         shown = AccompanistKt.heldPosition(previous: shown, candidate: candidate, jump: jump)
         jump = false
         return Double(shown)

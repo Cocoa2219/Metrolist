@@ -387,6 +387,13 @@ object IosPlayer {
         get() = if (player.currentItem == null || mutableState.value.isLoading) mutableState.value.positionSeconds else secondsOf(player.currentTime())
 
     /**
+     * The position now, at the playing speed, for views drawn every frame; null while a Connect device plays
+     * or a track loads, when only [state] knows where playback is.
+     */
+    val framePositionSeconds: Double?
+        get() = if (remote != null || player.currentItem == null || mutableState.value.isLoading) null else secondsOf(player.currentTime())
+
+    /**
      * Counts seeks and track changes, bumped before the state that shows them, so that a view can tell
      * a jump of the position from the position moving on.
      */

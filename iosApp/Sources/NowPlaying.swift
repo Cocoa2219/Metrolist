@@ -1117,7 +1117,7 @@ struct NowPlayingStackedLayout: View {
                 }
                 return
             }
-            try? await Task.sleep(for: .seconds(5))
+            try? await Task.sleep(for: .seconds(3))
             if !Task.isCancelled {
                 withAnimation(.smooth(duration: 0.6)) { session.controlsHidden = true }
             }
