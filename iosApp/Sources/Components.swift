@@ -562,6 +562,7 @@ struct SquareCard: View {
         VStack(alignment: isArtist ? .center : .leading, spacing: Theme.Spacing.cardTextGap) {
             // Nil fills the card's width, so a video frame keeps the card width at 16:9.
             ItemArtwork(item: item, size: item.hasVideoFrame ? nil : size)
+                .playingMark(item, radius: Theme.Radius.card, large: true)
                 .frame(height: reservesSquare && item.hasVideoFrame ? size : nil)
             VStack(alignment: isArtist ? .center : .leading, spacing: 2) {
                 HStack(spacing: 6) {
@@ -626,6 +627,7 @@ struct TopPickCard: View {
             RemoteImage(url: item.thumbnail, pixels: Int(Theme.Size.topPickWidth * displayScale))
                 .frame(width: Theme.Size.topPickWidth, height: Theme.Size.topPickWidth * (item.hasVideoFrame ? 9.0 / 16.0 : 1))
                 .clipped()
+                .playingMark(item, radius: 0, large: true)
                 .morphLink(Route(item) == nil ? nil : MorphID.item(item.id), radius: Theme.Radius.topPick)
             footer
         }
@@ -781,6 +783,7 @@ struct ItemRow: View {
     var body: some View {
         HStack(spacing: Theme.Spacing.rowTextGap) {
             ItemArtwork(item: item, size: artworkSize, radius: Theme.Radius.rowArtwork)
+                .playingMark(item, radius: Theme.Radius.rowArtwork)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(verbatim: item.title)
@@ -1006,13 +1009,6 @@ extension View {
         listStyle(.plain)
             .scrollContentBackground(.hidden)
             .environment(\.defaultMinListRowHeight, 1)
-    }
-
-    /// Experiment (Search and album and playlist pages): the List starts where the iPad sidebar ends instead of under it. A cell
-    /// reaching under the sidebar has the sidebar as its leading safe area, and a leading swipe moves the row by
-    /// that much on top of its buttons' width (FB19785883).
-    func clearsSidebar() -> some View {
-        modifier(SidebarClearance())
     }
 
     func songAccessibilityActions(_ item: Item, onRemove: (() -> Void)? = nil) -> some View {
@@ -2604,8 +2600,6 @@ extension View {
 /// SwiftUI does not say whether a row is swiped; its List cell does (`UICellConfigurationState.isSwiped`).
 private struct SwipeHighlight: ViewModifier {
     @State private var swiped: Bool = false
-    /// Temporary: the measurements of a swiped row's cell, shown over it.
-    @State private var report: String? = nil
 
     func body(content: Content) -> some View {
         content
@@ -2615,30 +2609,18 @@ private struct SwipeHighlight: ViewModifier {
                     .opacity(swiped ? 1 : 0)
                     .animation(.easeOut(duration: 0.2), value: swiped)
                     .background {
-                        SwipeStateProbe { (isSwiped: Bool, measured: String?) in
+                        SwipeStateProbe { (isSwiped: Bool) in
                             if isSwiped != swiped {
                                 swiped = isSwiped
                             }
-                            report = isSwiped ? measured ?? report : nil
                         }
                     }
-            }
-            .overlay(alignment: .trailing) {
-                if let report {
-                    Text(verbatim: report)
-                        .font(Font.system(size: 9, design: .monospaced))
-                        .fixedSize()
-                        .foregroundStyle(Color.black)
-                        .padding(4)
-                        .background(Color.yellow)
-                        .allowsHitTesting(false)
-                }
             }
     }
 }
 
 private struct SwipeStateProbe: UIViewRepresentable {
-    let changed: (Bool, String?) -> Void
+    let changed: (Bool) -> Void
 
     func makeUIView(context: Context) -> SwipeStateProbeView {
         let view: SwipeStateProbeView = SwipeStateProbeView()
@@ -2652,7 +2634,7 @@ private struct SwipeStateProbe: UIViewRepresentable {
 }
 
 final class SwipeStateProbeView: UIView {
-    var changed: ((Bool, String?) -> Void)?
+    var changed: ((Bool) -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -2691,43 +2673,9 @@ final class SwipeStateProbeView: UIView {
             let probe: SwipeStateProbeView? = probes.object(forKey: cell)
             // After the cell's own update, which may run inside one of SwiftUI's.
             Task { @MainActor in
-                probe?.changed?(swiped, nil)
-                guard swiped else { return }
-                // Once the swipe has settled.
-                try? await Task.sleep(for: .milliseconds(600))
-                probe?.changed?(true, probe?.measure(cell))
+                probe?.changed?(swiped)
             }
         }
-    }
-
-    /// Temporary diagnostics: x positions in the window and leading insets, in points.
-    func measure(_ cell: UICollectionViewCell) -> String {
-        var ancestor: UIView? = cell.superview
-        while let view: UIView = ancestor, !(view is UICollectionView) {
-            ancestor = view.superview
-        }
-        func x(_ view: UIView?) -> String {
-            guard let view, let window else { return "-" }
-            return String(format: "%.0f", view.convert(view.bounds, to: window).minX)
-        }
-        func w(_ view: UIView?) -> String {
-            String(format: "%.0f", view?.bounds.width ?? -1)
-        }
-        var lines: [String] = []
-        if let list: UICollectionView = ancestor as? UICollectionView {
-            lines.append("list x \(x(list)) w \(w(list)) safe \(Int(list.safeAreaInsets.left)) inset \(Int(list.adjustedContentInset.left)) margin \(Int(list.layoutMargins.left))")
-            for sub in list.subviews where String(describing: type(of: sub)).contains("Swipe") {
-                lines.append("\(String(describing: type(of: sub)).prefix(28)) x \(x(sub)) w \(w(sub))")
-            }
-        }
-        lines.append("cell x \(x(cell)) w \(w(cell)) safe \(Int(cell.safeAreaInsets.left)) margin \(Int(cell.layoutMargins.left))")
-        lines.append("contentView x \(x(cell.contentView)) row x \(x(self))")
-        // The swipe buttons' container: a cell subview that is not the content view.
-        for sub in cell.subviews where sub !== cell.contentView && sub.bounds.width > 1 {
-            lines.append("\(String(describing: type(of: sub)).prefix(28)) x \(x(sub)) w \(w(sub))")
-        }
-        lines.append("window w \(w(window))")
-        return lines.joined(separator: "\n")
     }
 }
 
@@ -2738,68 +2686,43 @@ extension View {
     }
 }
 
-/// The leading safe area becomes padding: the same place on screen, but the List's frame no longer under it.
-/// SwiftUI's geometry reports no inset for the iPad sidebar, though UIKit gives the List one; so a UIKit view
-/// behind the List, which the padding does not move, reports its own.
-private struct SidebarClearance: ViewModifier {
-    @State private var leading: CGFloat = 0
+/// Over the artwork of the song playing now, or of the album it is from: dimmed, with the moving waveform.
+private struct PlayingMark: ViewModifier {
+    let item: Item
+    let radius: CGFloat
+    let large: Bool
+
+    @Environment(PlayerModel.self) private var player: PlayerModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion: Bool
 
     func body(content: Content) -> some View {
-        content
-            .padding(.leading, leading)
-            .ignoresSafeArea(.container, edges: .leading)
-            .background {
-                LeadingSafeAreaProbe { (inset: CGFloat) in
-                    if inset != leading {
-                        leading = inset
-                    }
+        content.overlay {
+            if isPlaying {
+                ZStack {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(Color.black.opacity(0.45))
+                    Image(systemName: "waveform")
+                        .font(large ? Font.title2.weight(.semibold) : Font.footnote.weight(.semibold))
+                        .foregroundStyle(Color.white)
+                        .symbolEffect(.variableColor.iterative, isActive: player.isPlaying && !reduceMotion)
                 }
-                .ignoresSafeArea(.container, edges: .leading)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
-    }
-}
-
-private struct LeadingSafeAreaProbe: UIViewRepresentable {
-    let changed: (CGFloat) -> Void
-
-    func makeUIView(context: Context) -> LeadingSafeAreaProbeView {
-        let view: LeadingSafeAreaProbeView = LeadingSafeAreaProbeView()
-        view.changed = changed
-        return view
-    }
-
-    func updateUIView(_ view: LeadingSafeAreaProbeView, context: Context) {
-        view.changed = changed
-    }
-}
-
-final class LeadingSafeAreaProbeView: UIView {
-    var changed: ((CGFloat) -> Void)?
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isUserInteractionEnabled = false
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not used")
-    }
-
-    override func safeAreaInsetsDidChange() {
-        super.safeAreaInsetsDidChange()
-        report()
-    }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        report()
-    }
-
-    /// Outside the layout pass that changed it.
-    private func report() {
-        let inset: CGFloat = window == nil ? 0 : safeAreaInsets.left
-        DispatchQueue.main.async { [weak self] in
-            self?.changed?(inset)
         }
+    }
+
+    private var isPlaying: Bool {
+        guard let current: PlayerTrack = player.current else { return false }
+        if item.kind == ItemKind.song {
+            return current.id == item.id
+        }
+        return item.kind == ItemKind.album && current.albumId == item.id
+    }
+}
+
+extension View {
+    func playingMark(_ item: Item, radius: CGFloat, large: Bool = false) -> some View {
+        modifier(PlayingMark(item: item, radius: radius, large: large))
     }
 }

@@ -816,8 +816,10 @@ struct LibraryListView: View {
                             } label: {
                                 if kind == LibraryKind.artists {
                                     Label("unfollow", systemImage: "person.crop.circle.badge.minus")
+                                        .labelStyle(.iconOnly)
                                 } else {
                                     Label("delete_playlist", systemImage: "trash")
+                                        .labelStyle(.iconOnly)
                                 }
                             }
                             .tint(Color.red)
@@ -843,6 +845,7 @@ struct LibraryListView: View {
                                 }
                             } label: {
                                 Label(removeTitle, systemImage: "trash")
+                                    .labelStyle(.iconOnly)
                             }
                             .tint(Color.red)
                         }

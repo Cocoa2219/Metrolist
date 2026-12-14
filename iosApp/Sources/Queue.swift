@@ -145,7 +145,20 @@ struct QueueView: View {
                 .contextMenu {
                     upcomingMenu(entry)
                 }
-                // The drag to reorder; the swipe to remove is the list's own delete action.
+                // An icon, unlike the list's own delete action, which always reads "Delete".
+                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                    if !player.isGuest {
+                        Button {
+                            removeUpcoming(IndexSet(integer: entry.index))
+                        } label: {
+                            Label("remove_from_queue", systemImage: "trash")
+                                .labelStyle(.iconOnly)
+                        }
+                        .tint(Color.red)
+                        .buttonStyle(.automatic)
+                        .foregroundStyle(Color.white)
+                    }
+                }
                 .accessibilityActions {
                     if !player.isGuest {
                         if entry.index > 0 {
@@ -166,12 +179,8 @@ struct QueueView: View {
             upcoming.move(fromOffsets: source, toOffset: destination)
             player.moveUpcoming(fromOffsets: source, toOffset: destination)
         }
-        .onDelete { offsets in
-            removeUpcoming(offsets)
-        }
         // A Listen Together guest's queue is the host's.
         .moveDisabled(player.isGuest)
-        .deleteDisabled(player.isGuest)
     }
 
     /// Play next moves the row up to right after the current song instead of queueing it again.

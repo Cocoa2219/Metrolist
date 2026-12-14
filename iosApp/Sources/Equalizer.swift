@@ -433,8 +433,11 @@ struct EqualizerSettingsPage: View {
                         ForEach(profiles, id: \.id) { (profile: EqualizerProfile) in
                             row(id: profile.id, title: Text(verbatim: profile.name), detail: detail(of: profile))
                                 .swipeActions(edge: .trailing) {
-                                    Button("delete", role: .destructive) {
+                                    Button(role: .destructive) {
                                         EqualizerKt.deleteEqualizerProfile(id: profile.id)
+                                    } label: {
+                                        Label("delete", systemImage: "trash")
+                                            .labelStyle(.iconOnly)
                                     }
                                 }
                         }

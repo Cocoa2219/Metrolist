@@ -155,7 +155,6 @@ struct SearchView: View {
             .plainListRow()
         }
         .plainList()
-        .clearsSidebar()
         // As in a ScrollView: a button of the default style must not turn its whole row into the button.
         .buttonStyle(.borderless)
         .scrollDismissesKeyboard(.interactively)
@@ -320,9 +319,7 @@ struct SearchView: View {
             } actions: {
                 if request.filter != nil {
                     Button("search_all_categories") {
-                        withAnimation(.snappy(duration: 0.2)) {
-                            filter = SearchFilterChip.all
-                        }
+                        filter = SearchFilterChip.all
                     }
                     .buttonStyle(.glass)
                 }
@@ -638,13 +635,13 @@ struct SearchChipsBar: View {
             GlassEffectContainer(spacing: SearchMetrics.chipGap) {
                 HStack(spacing: SearchMetrics.chipGap) {
                     ForEach(SearchFilterChip.allCases, id: \.self) { chip in
+                        // Not in an animation: the results below would morph row by row into the new filter's.
                         SearchChipButton(chip: chip, isSelected: chip == selection) {
-                            withAnimation(.snappy(duration: 0.2)) {
-                                selection = chip
-                            }
+                            selection = chip
                         }
                     }
                 }
+                .animation(.snappy(duration: 0.2), value: selection)
             }
         }
         .contentMargins(.horizontal, Theme.Spacing.listMargin, for: .scrollContent)
@@ -836,8 +833,11 @@ struct SearchSuggestionList: View {
                         onForget(suggestion)
                     } label: {
                         Label("remove_from_history", systemImage: "trash")
+                            .labelStyle(.iconOnly)
                     }
                     .tint(Color.red)
+                    .buttonStyle(.automatic)
+                    .foregroundStyle(Color.white)
                 }
             }
         }
@@ -1017,6 +1017,7 @@ struct SearchResultRow: View {
     var body: some View {
         HStack(spacing: SearchMetrics.resultTextGap) {
             ItemArtwork(item: item, size: Theme.Size.mediumRowArtwork, radius: Theme.Radius.rowArtwork)
+                .playingMark(item, radius: Theme.Radius.rowArtwork)
             labels
             Spacer(minLength: 8)
             accessory
