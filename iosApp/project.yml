@@ -19,6 +19,9 @@ targets:
       - path: Phonetics/phonetics-notices
         type: folder
         buildPhase: resources
+      # Pretendard (SIL OFL): the system's Korean font stops at Bold, too light beside SF Heavy lyrics.
+      - path: Fonts
+        buildPhase: resources
     configFiles:
       Debug: Secrets.xcconfig
       Release: Secrets.xcconfig

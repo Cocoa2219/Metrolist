@@ -394,7 +394,8 @@ enum LyricsFont {
         }
         var names: [String] = []
         if hangul {
-            names += ["AppleSDGothicNeo-Heavy", "AppleSDGothicNeo-ExtraBold"]
+            // Bundled: on iOS Apple SD Gothic Neo stops at Bold, which reads light beside SF Heavy.
+            names += ["Pretendard-ExtraBold", "AppleSDGothicNeo-Bold"]
         }
         if han {
             names.append("PingFangSC-Semibold")
