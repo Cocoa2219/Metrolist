@@ -38,7 +38,7 @@ struct LyricsView: View {
                     present { (track: PlayerTrack) -> LyricsSheet in LyricsSheet.search(track) }
                 }
             } else if synced && AppSettings.shared.isOn(BoolSetting.accompanistLyrics) {
-                AccompanistLyricsLines(lines: lines, showsTranslation: showsTranslation, showsRomanization: showsRomanization, onShare: { (line: LyricLine) in share(from: line) })
+                AccompanistLyricsLines(lines: lines, showsTranslation: showsTranslation, showsRomanization: showsRomanization, margin: max(margin, 16), onShare: { (line: LyricLine) in share(from: line) })
             } else {
                 LyricsLines(
                     lines: LyricsView.flattened(lines),

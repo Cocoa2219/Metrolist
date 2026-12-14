@@ -355,9 +355,10 @@ enum AccompanistLayout {
                         let letters: [Character] = Array(piece.text)
                         let share: Double = end - piece.start
                         for (k, letter) in letters.enumerated() where !letter.isWhitespace {
-                            // From prefix widths, so that kerning stays as the whole word has it.
-                            let before: CGFloat = measure(String(letters[..<k]), font)
+                            // Placed by the width through the letter less its own advance, so that the kern pair
+                            // with the letter before it ("T" and "o") stays as the whole word has it.
                             let through: CGFloat = measure(String(letters[...k]), font)
+                            let before: CGFloat = through - measure(String(letter), font)
                             let letterStart: Double = piece.start + (share * Double(k) / Double(letters.count)).rounded(.down)
                             let readings: [AccompanistRuby] = (rubies[index] ?? []).filter { (ruby: AccompanistRuby) -> Bool in
                                 before <= ruby.x + 0.5 && ruby.x + 0.5 < through
@@ -1127,6 +1128,8 @@ struct AccompanistLyricsLines: View {
     let lines: [LyricLine]
     var showsTranslation: Bool = true
     var showsRomanization: Bool = true
+    /// The lines' inset, the header's on the stacked layouts.
+    var margin: CGFloat = 16
     /// Share lyrics from a held line.
     var onShare: ((LyricLine) -> Void)?
 
@@ -1181,7 +1184,7 @@ struct AccompanistLyricsLines: View {
             }
             // Fills the panel: the lines are laid out for its width, so an empty stack must not size it.
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, margin)
             .padding(.top, anchorY)
             .padding(.bottom, size.height + 100)
         }
@@ -1273,7 +1276,7 @@ struct AccompanistLyricsLines: View {
         .onDisappear {
             scroller.pause()
         }
-        .onChange(of: AccompanistLayoutKey(lines: lines, width: size.width - 32, fontSize: style.fontSize, lineHeight: style.lineHeight, agents: style.agents), initial: true) { (_: AccompanistLayoutKey, key: AccompanistLayoutKey) in
+        .onChange(of: AccompanistLayoutKey(lines: lines, width: size.width - 2 * margin, fontSize: style.fontSize, lineHeight: style.lineHeight, agents: style.agents), initial: true) { (_: AccompanistLayoutKey, key: AccompanistLayoutKey) in
             guard key.width > 0 else { return }
             if let laidOut = AccompanistLyricsLines.laidOut, laidOut.key == key {
                 items = laidOut.items
