@@ -2039,7 +2039,7 @@ private struct AccompanistTextView: View, Animatable {
             }
         }
         .frame(width: unit.width, height: height, alignment: .topLeading)
-        .shadow(color: ink.opacity(0.4 * glow), radius: 10 * glow / scale)
+        .modifier(AccompanistGlow(color: ink, glow: glow, scale: scale))
         .scaleEffect(1 + 4 * unit.swell * swell * (1 - swell), anchor: UnitPoint(x: unit.pivot / max(1, unit.width), y: (top + text.rowHeight) / max(1, height)))
         // A word changing row as the captions open or close: the reveal's scale and fade.
         .scaleEffect(unit.blend < 1 ? 0.8 + 0.2 * unit.blend : 1)
@@ -2051,6 +2051,21 @@ private struct AccompanistTextView: View, Animatable {
 
     private func progress(from start: Double, over duration: Double) -> Double {
         min(1, max(0, (time - start) / max(1, duration)))
+    }
+}
+
+/// A word's glow. Most words are at rest, so they skip the shadow pass entirely.
+private struct AccompanistGlow: ViewModifier {
+    let color: Color
+    let glow: CGFloat
+    let scale: CGFloat
+
+    func body(content: Content) -> some View {
+        if glow > 0 {
+            content.shadow(color: color.opacity(0.4 * glow), radius: 10 * glow / scale)
+        } else {
+            content
+        }
     }
 }
 
