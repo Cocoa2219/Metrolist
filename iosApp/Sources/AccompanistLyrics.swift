@@ -63,6 +63,19 @@ struct AccompanistUnit {
     let glowStart: Double?
     /// The centre of the unit's word, which it swells about, from the unit's own left edge.
     let pivot: CGFloat
+    /// Readings over the unit's kanji.
+    let rubies: [AccompanistRuby]
+    /// Its pronunciation under it while romanization is shown, from the unit's own left edge.
+    let caption: String?
+    let captionX: CGFloat
+}
+
+/// Furigana: `x` from its unit's left edge, centred over `base` points of text.
+struct AccompanistRuby {
+    let text: String
+    let x: CGFloat
+    let base: CGFloat
+    let width: CGFloat
 }
 
 struct AccompanistRow {
@@ -73,6 +86,9 @@ struct AccompanistRow {
     let width: CGFloat
     let start: Double
     let sweepEnd: Double
+    /// Room for furigana above it, and for captions under it.
+    let ruby: Bool
+    let captioned: Bool
 }
 
 struct AccompanistText {
@@ -87,6 +103,16 @@ struct AccompanistText {
     let animated: Bool
     let rtl: Bool
     let width: CGFloat
+    let rubyFont: Font
+    let rubyHeight: CGFloat
+    let captionFont: Font
+    /// 0 without word captions.
+    let captionHeight: CGFloat
+
+    /// Its words carry their own captions, which stand in for the line's romanization.
+    var captioned: Bool {
+        captionHeight > 0
+    }
 }
 
 /// Background vocals, shown while they or their line are sung.
@@ -97,6 +123,8 @@ struct AccompanistVocal {
     /// Opens upwards when it starts before its line.
     let fromBottom: Bool
     let rightAligned: Bool
+    let romanization: String?
+    let translation: String?
 }
 
 /// One entry of the list: a line with its background vocals. `start` and `end` cover the vocals too.
@@ -125,21 +153,26 @@ enum AccompanistLayout {
             let right: Bool = sides[index]
             let start: Double = line.startSeconds * 1000
             let end: Double = line.endSeconds * 1000
-            let main: AccompanistText = text(of: line, words: line.words, size: fontSize, rowHeight: fontSize * lineHeight, right: right, width: width, layoutWidth: layoutWidth, background: false)
+            let main: AccompanistText = text(of: line, words: line.words, lead: 0, size: fontSize, rowHeight: fontSize * lineHeight, right: right, width: width, layoutWidth: layoutWidth, background: false)
             let wordStart: Double = (line.words.map { (word: LyricWord) -> Double in word.startSeconds }.min() ?? line.startSeconds) * 1000
             var before: [AccompanistVocal] = []
             var after: [AccompanistVocal] = []
             for vocal in line.background.sorted(by: { (a: LyricLine, b: LyricLine) -> Bool in a.startSeconds < b.startSeconds }) {
                 let vocalRight: Bool = (agents && vocal.isEnd) != isRTL(vocal.text)
                 let font: UIFont = LyricsFont.uiFont(size: vocalSize, text: vocal.text)
-                let prepared: AccompanistText = text(of: vocal, words: withoutParentheses(vocal.words), size: vocalSize, rowHeight: font.lineHeight, right: vocalRight, width: width, layoutWidth: layoutWidth, background: true)
+                let stripped: [LyricWord] = withoutParentheses(vocal.words)
+                // Furigana counts from the words as written, before the first "(" went.
+                let lead: Int = vocal.words.first?.text.hasPrefix("(") == true ? 1 : 0
+                let prepared: AccompanistText = text(of: vocal, words: stripped, lead: lead, size: vocalSize, rowHeight: font.lineHeight, right: vocalRight, width: width, layoutWidth: layoutWidth, background: true)
                 let vocalStart: Double = (vocal.words.map { (word: LyricWord) -> Double in word.startSeconds }.min() ?? vocal.startSeconds) * 1000
                 let entry: AccompanistVocal = AccompanistVocal(
                     text: prepared,
                     visibleFrom: min(vocal.startSeconds * 1000, start),
                     visibleUntil: max(vocal.endSeconds * 1000, end),
                     fromBottom: vocal.startSeconds * 1000 < start,
-                    rightAligned: vocalRight
+                    rightAligned: vocalRight,
+                    romanization: vocal.romanization,
+                    translation: vocal.translation
                 )
                 if vocalStart < wordStart {
                     before.append(entry)
@@ -187,7 +220,7 @@ enum AccompanistLayout {
                     text.removeLast()
                 }
             }
-            return LyricWord(text: text, startSeconds: word.startSeconds, endSeconds: word.endSeconds)
+            return LyricWord(text: text, startSeconds: word.startSeconds, endSeconds: word.endSeconds, phonetic: word.phonetic)
         }
     }
 
@@ -195,16 +228,37 @@ enum AccompanistLayout {
         let text: String
         let start: Double
         let end: Double
+        let phonetic: String?
+        /// Where its text starts in the line's, in UTF-16 units, which furigana counts in.
+        let source: Int
     }
 
-    private static func text(of line: LyricLine, words: [LyricWord], size: CGFloat, rowHeight: CGFloat, right: Bool, width: CGFloat, layoutWidth: CGFloat, background: Bool) -> AccompanistText {
+    /// Android's 18 sp semibold pronunciation captions.
+    private static let captionFont: UIFont = UIFont.systemFont(ofSize: 18, weight: .semibold)
+
+    /// `lead`: how many UTF-16 units the first word lost to `withoutParentheses`, which furigana still counts.
+    private static func text(of line: LyricLine, words: [LyricWord], lead: Int, size: CGFloat, rowHeight: CGFloat, right: Bool, width: CGFloat, layoutWidth: CGFloat, background: Bool) -> AccompanistText {
         let font: UIFont = LyricsFont.uiFont(size: size, text: line.text)
         let animated: Bool = !words.isEmpty
         let lineStart: Double = line.startSeconds * 1000
-        let pieces: [Piece] = animated
-            ? words.map { (word: LyricWord) -> Piece in Piece(text: word.text, start: word.startSeconds * 1000, end: word.endSeconds * 1000) }
-            : tokens(of: line.text).map { (token: String) -> Piece in Piece(text: token, start: lineStart, end: line.endSeconds * 1000) }
+        var pieces: [Piece] = []
+        var source: Int = lead
+        if animated {
+            for word in words {
+                pieces.append(Piece(text: word.text, start: word.startSeconds * 1000, end: word.endSeconds * 1000, phonetic: word.phonetic, source: source))
+                source += word.text.utf16.count
+            }
+        } else {
+            for token in tokens(of: line.text) {
+                pieces.append(Piece(text: token, start: lineStart, end: line.endSeconds * 1000, phonetic: nil, source: source))
+                source += token.utf16.count
+            }
+        }
         let rtl: Bool = isRTL(line.text)
+        let rubyFont: UIFont = LyricsFont.uiFont(size: size * 0.42, text: line.text)
+        let rubies: [Int: [AccompanistRuby]] = furigana(line.furigana, pieces: pieces, lead: lead, font: font, rubyFont: rubyFont)
+        let captionGap: CGFloat = measure(" ", captionFont)
+        let captionWidths: [CGFloat] = pieces.map { (piece: Piece) -> CGFloat in piece.phonetic.map { measure($0, captionFont) } ?? 0 }
         // Words, as runs of pieces between the places a row may break.
         var groups: [[Int]] = []
         for index in pieces.indices {
@@ -214,8 +268,13 @@ enum AccompanistLayout {
                 groups[groups.count - 1].append(index)
             }
         }
-        let advances: [CGFloat] = pieces.map { (piece: Piece) -> CGFloat in measure(piece.text, font) }
-        let inks: [CGFloat] = pieces.map { (piece: Piece) -> CGFloat in measure(trimmed(piece.text), font) }
+        // A caption wider than its word widens the word's place, the word centred over it, as on Android.
+        let textInks: [CGFloat] = pieces.map { (piece: Piece) -> CGFloat in measure(trimmed(piece.text), font) }
+        let advances: [CGFloat] = pieces.indices.map { (index: Int) -> CGFloat in
+            let advance: CGFloat = measure(pieces[index].text, font)
+            return pieces[index].phonetic == nil ? advance : max(advance, captionWidths[index] + captionGap)
+        }
+        let inks: [CGFloat] = pieces.indices.map { (index: Int) -> CGFloat in max(textInks[index], captionWidths[index]) }
         let groupAdvances: [CGFloat] = groups.map { (group: [Int]) -> CGFloat in group.reduce(0) { $0 + advances[$1] } }
         let groupInks: [CGFloat] = groups.indices.map { (g: Int) -> CGFloat in
             let last: Int = groups[g][groups[g].count - 1]
@@ -247,8 +306,8 @@ enum AccompanistLayout {
                 let groupWidth: CGFloat = groupInks[g]
                 let groupLeft: CGFloat = rtl ? rowWidth - groupX - groupWidth : groupX
                 // Latin words are drawn letter by letter, each letter sung in an even share of its syllable's time.
-                let perLetter: Bool = animated && latin && !rtl
-                var parts: [(text: String, start: Double, end: Double, rise: Double, x: CGFloat, width: CGFloat)] = []
+                let perLetter: Bool = animated && latin && !rtl && group.allSatisfy { pieces[$0].phonetic == nil && rubies[$0] == nil }
+                var parts: [(text: String, start: Double, end: Double, rise: Double, x: CGFloat, width: CGFloat, rubies: [AccompanistRuby], caption: String?, captionX: CGFloat)] = []
                 for index in group {
                     let piece: Piece = pieces[index]
                     let end: Double = max(piece.end, piece.start)
@@ -265,12 +324,26 @@ enum AccompanistLayout {
                                 end: piece.start + (share * Double(k + 1) / Double(letters.count)).rounded(.down),
                                 rise: piece.start,
                                 x: cursor + before,
-                                width: through - before
+                                width: through - before,
+                                rubies: [],
+                                caption: nil,
+                                captionX: 0
                             ))
                         }
                     } else {
                         let x: CGFloat = rtl ? rowWidth - cursor - inks[index] : cursor
-                        parts.append((text: trimmed(piece.text), start: piece.start, end: end, rise: piece.start, x: x, width: inks[index]))
+                        let inset: CGFloat = (inks[index] - textInks[index]) / 2
+                        parts.append((
+                            text: trimmed(piece.text),
+                            start: piece.start,
+                            end: end,
+                            rise: piece.start,
+                            x: x + inset,
+                            width: textInks[index],
+                            rubies: rubies[index] ?? [],
+                            caption: piece.phonetic,
+                            captionX: (inks[index] - captionWidths[index]) / 2 - inset
+                        ))
                     }
                     cursor += advances[index]
                 }
@@ -290,7 +363,10 @@ enum AccompanistLayout {
                             effectStart: staggered ? groupStart + (duration - effectDuration) * Double(k) / Double(parts.count - 1) : part.rise,
                             effectDuration: effectDuration,
                             glowStart: cjk ? groupStart : nil,
-                            pivot: groupLeft + groupWidth / 2 - part.x
+                            pivot: groupLeft + groupWidth / 2 - part.x,
+                            rubies: part.rubies,
+                            caption: part.caption,
+                            captionX: part.captionX
                         )
                     )
                 }
@@ -301,10 +377,48 @@ enum AccompanistLayout {
                 x: right ? width - rowWidth : 0,
                 width: rowWidth,
                 start: units.map { (unit: AccompanistUnit) -> Double in unit.start }.min() ?? lineStart,
-                sweepEnd: units.map { (unit: AccompanistUnit) -> Double in unit.end }.max() ?? lineStart
+                sweepEnd: units.map { (unit: AccompanistUnit) -> Double in unit.end }.max() ?? lineStart,
+                ruby: units.contains { (unit: AccompanistUnit) -> Bool in !unit.rubies.isEmpty },
+                captioned: units.contains { (unit: AccompanistUnit) -> Bool in unit.caption != nil }
             )
         }
-        return AccompanistText(rows: prepared, font: Font(font as CTFont), fontSize: size, rowHeight: rowHeight, fade: measure("M", font), animated: animated, rtl: rtl, width: width)
+        return AccompanistText(
+            rows: prepared,
+            font: Font(font as CTFont),
+            fontSize: size,
+            rowHeight: rowHeight,
+            fade: measure("M", font),
+            animated: animated,
+            rtl: rtl,
+            width: width,
+            rubyFont: Font(rubyFont as CTFont),
+            rubyHeight: rubies.isEmpty ? 0 : rubyFont.lineHeight,
+            captionFont: Font(captionFont as CTFont),
+            captionHeight: pieces.contains { (piece: Piece) -> Bool in piece.phonetic != nil } ? captionFont.lineHeight + 2 : 0
+        )
+    }
+
+    /// Each reading on the piece its kanji start in, from that piece's left edge; a reading may reach
+    /// over the next pieces, as one over a word split into characters does.
+    private static func furigana(_ readings: [LyricRuby], pieces: [Piece], lead: Int, font: UIFont, rubyFont: UIFont) -> [Int: [AccompanistRuby]] {
+        guard !readings.isEmpty else { return [:] }
+        let joined: NSString = pieces.map { (piece: Piece) -> String in piece.text }.joined() as NSString
+        var result: [Int: [AccompanistRuby]] = [:]
+        for reading in readings {
+            let start: Int = Int(reading.start)
+            let end: Int = Int(reading.end)
+            guard let index = pieces.firstIndex(where: { (piece: Piece) -> Bool in piece.source <= start && start < piece.source + piece.text.utf16.count }),
+                  end > start, end - lead <= joined.length else { continue }
+            let piece: Piece = pieces[index]
+            let text: NSString = piece.text as NSString
+            let leading: Int = piece.text.utf16.count - piece.text.drop(while: { (character: Character) -> Bool in character.isWhitespace }).utf16.count
+            let before: String = text.substring(with: NSRange(location: leading, length: max(0, start - piece.source - leading)))
+            let base: String = joined.substring(with: NSRange(location: start - lead, length: end - start))
+            result[index, default: []].append(
+                AccompanistRuby(text: reading.reading, x: measure(before, font), base: measure(base, font), width: measure(reading.reading, rubyFont))
+            )
+        }
+        return result
     }
 
     /// Breaks that keep the rows' widths even, as Android does: the least sum of the squared room left
@@ -1159,8 +1273,10 @@ struct AccompanistLyricsLines: View {
             manual: manual,
             revision: focused ? seekRevision : 0,
             style: style,
-            romanization: showsRomanization ? item.romanization : nil,
-            translation: showsTranslation ? item.translation : nil,
+            showsRomanization: showsRomanization,
+            showsTranslation: showsTranslation,
+            // Android's primary over the plain background, white over the cover's colours.
+            ink: AppSettings.shared.text(TextSetting.playerBackgroundStyle) == "DEFAULT" ? Theme.accent : Color.white,
             clock: clock
         ) {
             tap(item)
@@ -1226,9 +1342,9 @@ private struct AccompanistItemView: View, Equatable {
     /// Redraws a paused line after a seek.
     let revision: Int
     let style: AccompanistStyle
-    /// Shown under the line, nil when off or missing.
-    let romanization: String?
-    let translation: String?
+    let showsRomanization: Bool
+    let showsTranslation: Bool
+    let ink: Color
     let clock: AccompanistClock
     let onTap: () -> Void
 
@@ -1243,7 +1359,7 @@ private struct AccompanistItemView: View, Equatable {
         lhs.layout == rhs.layout && lhs.item.id == rhs.item.id && lhs.focused == rhs.focused && lhs.sung == rhs.sung
             && lhs.distance == rhs.distance && lhs.dots == rhs.dots && lhs.near == rhs.near && lhs.running == rhs.running
             && lhs.manual == rhs.manual && lhs.revision == rhs.revision && lhs.style == rhs.style
-            && lhs.romanization == rhs.romanization && lhs.translation == rhs.translation
+            && lhs.showsRomanization == rhs.showsRomanization && lhs.showsTranslation == rhs.showsTranslation && lhs.ink == rhs.ink
     }
 
     var body: some View {
@@ -1256,6 +1372,7 @@ private struct AccompanistItemView: View, Equatable {
                     height: style.fontSize * style.lineHeight,
                     spacing: style.spacing,
                     running: running,
+                    ink: ink,
                     clock: clock
                 )
             }
@@ -1295,38 +1412,58 @@ private struct AccompanistItemView: View, Equatable {
             ForEach(item.before.indices, id: \.self) { (index: Int) in
                 vocal(item.before[index], time: time)
             }
-            AccompanistTextView(text: item.text, time: time, scale: displayScale)
-            if let romanization {
-                caption(romanization)
-            }
-            if let translation {
-                caption(translation)
-            }
+            AccompanistTextView(text: item.text, time: time, scale: displayScale, showsCaptions: showsRomanization, ink: ink)
+            captions(romanization: item.text.captioned ? nil : item.romanization, translation: item.translation, text: item.text, rightAligned: item.rightAligned)
             ForEach(item.after.indices, id: \.self) { (index: Int) in
                 vocal(item.after[index], time: time)
             }
         }
         .animation(AccompanistItemView.reveal, value: shown)
+        .animation(AccompanistItemView.reveal, value: showsRomanization)
+        .animation(AccompanistItemView.reveal, value: showsTranslation)
     }
 
-    /// A romanization or translation, on the line's side.
-    private func caption(_ text: String) -> some View {
+    /// Android's captions under a line: its romanization at 18 pt semibold, its translation at 18 pt bold
+    /// and 60 %, 8 pt below it; turning one on or off opens or closes it on the reveal spring.
+    @ViewBuilder
+    private func captions(romanization: String?, translation: String?, text: AccompanistText, rightAligned: Bool) -> some View {
+        let romanized: Bool = showsRomanization && romanization != nil
+        let translated: Bool = showsTranslation && translation != nil
+        if romanization != nil || translation != nil {
+            let anchor: UnitPoint = UnitPoint(x: rightAligned ? 1 : 0, y: 0)
+            VStack(alignment: rightAligned ? HorizontalAlignment.trailing : HorizontalAlignment.leading, spacing: 0) {
+                if romanized, let romanization {
+                    caption(romanization, weight: Font.Weight.semibold, opacity: 1, width: text.width, rightAligned: rightAligned)
+                        .transition(.modifier(active: AccompanistReveal(progress: 0, anchor: anchor), identity: AccompanistReveal(progress: 1, anchor: anchor)))
+                }
+                if translated, let translation {
+                    caption(translation, weight: Font.Weight.bold, opacity: 0.6, width: text.width, rightAligned: rightAligned)
+                        .transition(.modifier(active: AccompanistReveal(progress: 0, anchor: anchor), identity: AccompanistReveal(progress: 1, anchor: anchor)))
+                }
+            }
+            .padding(.top, romanized || translated ? 8 : 0)
+        }
+    }
+
+    private func caption(_ text: String, weight: Font.Weight, opacity: Double, width: CGFloat, rightAligned: Bool) -> some View {
         Text(verbatim: text)
-            .font(.system(size: style.fontSize * 0.55, weight: .semibold))
-            .foregroundStyle(Color.white.opacity(0.7))
-            .multilineTextAlignment(item.rightAligned ? TextAlignment.trailing : TextAlignment.leading)
-            .frame(width: item.text.width, alignment: item.rightAligned ? Alignment.trailing : Alignment.leading)
-            .padding(.top, 4)
+            .font(.system(size: 18, weight: weight))
+            .foregroundStyle(ink.opacity(opacity))
+            .multilineTextAlignment(rightAligned ? TextAlignment.trailing : TextAlignment.leading)
+            .frame(width: width, alignment: rightAligned ? Alignment.trailing : Alignment.leading)
     }
 
     @ViewBuilder
     private func vocal(_ vocal: AccompanistVocal, time: Double) -> some View {
         if vocal.visibleFrom <= time && time < vocal.visibleUntil {
             let anchor: UnitPoint = UnitPoint(x: vocal.rightAligned ? 1 : 0, y: vocal.fromBottom ? 1 : 0)
-            AccompanistTextView(text: vocal.text, time: time, scale: displayScale)
-                .padding(.vertical, 8)
-                .opacity(0.6)
-                .transition(.modifier(active: AccompanistReveal(progress: 0, anchor: anchor), identity: AccompanistReveal(progress: 1, anchor: anchor)))
+            VStack(alignment: vocal.rightAligned ? HorizontalAlignment.trailing : HorizontalAlignment.leading, spacing: 0) {
+                AccompanistTextView(text: vocal.text, time: time, scale: displayScale, showsCaptions: showsRomanization, ink: ink)
+                captions(romanization: vocal.text.captioned ? nil : vocal.romanization, translation: vocal.translation, text: vocal.text, rightAligned: vocal.rightAligned)
+            }
+            .padding(.vertical, 8)
+            .opacity(0.6)
+            .transition(.modifier(active: AccompanistReveal(progress: 0, anchor: anchor), identity: AccompanistReveal(progress: 1, anchor: anchor)))
         }
     }
 }
@@ -1369,6 +1506,9 @@ private struct AccompanistTextView: View {
     /// Playback time in ms: infinite for a line that is over, minus infinite for one still to come.
     let time: Double
     let scale: CGFloat
+    /// Word captions take their room under the rows only while shown.
+    let showsCaptions: Bool
+    let ink: Color
 
     /// Room around a row for its rising, swelling and glowing words, which its fill mask must not cut.
     private static let margin: CGFloat = 24
@@ -1385,14 +1525,15 @@ private struct AccompanistTextView: View {
 
     @ViewBuilder
     private func row(_ row: AccompanistRow) -> some View {
-        if time.isFinite {
+        // Furigana and captions sit on their units, so such a row is drawn unit by unit even at rest.
+        if time.isFinite || row.ruby || row.captioned {
             liveRow(row)
         } else {
             // Over or still to come: every word is at rest, so the row is one text, 4 px low and dim until sung.
             let waiting: Bool = text.animated && time < 0
             Text(verbatim: row.text)
                 .font(text.font)
-                .foregroundStyle(Color.white)
+                .foregroundStyle(ink)
                 .fixedSize()
                 .frame(width: row.width, height: text.rowHeight, alignment: .leading)
                 .offset(y: waiting ? 4 / scale : 0)
@@ -1402,12 +1543,14 @@ private struct AccompanistTextView: View {
 
     @ViewBuilder
     private func liveRow(_ row: AccompanistRow) -> some View {
+        let top: CGFloat = row.ruby ? text.rubyHeight : 0
+        let height: CGFloat = top + text.rowHeight + (row.captioned && showsCaptions ? text.captionHeight : 0)
         let words = ZStack(alignment: .topLeading) {
             ForEach(row.units.indices, id: \.self) { (index: Int) in
-                unit(row.units[index])
+                unit(row.units[index], top: top, height: height)
             }
         }
-        .frame(width: row.width, height: text.rowHeight, alignment: .topLeading)
+        .frame(width: row.width, height: height, alignment: .topLeading)
         if !text.animated || time >= row.sweepEnd {
             words
         } else if time < row.start {
@@ -1437,7 +1580,7 @@ private struct AccompanistTextView: View {
         )
     }
 
-    private func unit(_ unit: AccompanistUnit) -> some View {
+    private func unit(_ unit: AccompanistUnit, top: CGFloat, height: CGFloat) -> some View {
         // Words start 4 px low and rise over 700 ms.
         let rise: CGFloat = CGFloat(progress(from: unit.rise, over: 700))
         let lift: CGFloat = text.animated ? 4 * (1 - rise) * (1 - rise) / scale : 0
@@ -1445,14 +1588,35 @@ private struct AccompanistTextView: View {
         let glowProgress: CGFloat = unit.glowStart.map { (start: Double) -> CGFloat in CGFloat(progress(from: start, over: unit.effectDuration)) } ?? swell
         // Rises to full by 30 % of the word and fades from 70 %, in 64 steps.
         let glow: CGFloat = unit.glow ? (min(1, glowProgress * (1 - glowProgress) / 0.21) * 64).rounded(.down) / 64 : 0
-        return Text(verbatim: unit.text)
-            .font(text.font)
-            .foregroundStyle(Color.white)
-            .fixedSize()
-            .frame(width: unit.width, height: text.rowHeight, alignment: .leading)
-            .shadow(color: Color.white.opacity(0.4 * glow), radius: 10 * glow / scale)
-            .scaleEffect(1 + 4 * unit.swell * swell * (1 - swell), anchor: UnitPoint(x: unit.pivot / max(1, unit.width), y: 1))
-            .offset(x: unit.x, y: lift)
+        // Furigana over the kanji and the caption under the word move with it.
+        return ZStack(alignment: .topLeading) {
+            ForEach(unit.rubies.indices, id: \.self) { (index: Int) in
+                let ruby: AccompanistRuby = unit.rubies[index]
+                Text(verbatim: ruby.text)
+                    .font(text.rubyFont)
+                    .foregroundStyle(ink)
+                    .fixedSize()
+                    .offset(x: ruby.x + (ruby.base - ruby.width) / 2)
+            }
+            Text(verbatim: unit.text)
+                .font(text.font)
+                .foregroundStyle(ink)
+                .fixedSize()
+                .frame(width: unit.width, height: text.rowHeight, alignment: .leading)
+                .offset(y: top)
+            if let caption = unit.caption {
+                Text(verbatim: caption)
+                    .font(text.captionFont)
+                    .foregroundStyle(ink)
+                    .fixedSize()
+                    .offset(x: unit.captionX, y: top + text.rowHeight + 2)
+                    .opacity(showsCaptions ? 1 : 0)
+            }
+        }
+        .frame(width: unit.width, height: height, alignment: .topLeading)
+        .shadow(color: ink.opacity(0.4 * glow), radius: 10 * glow / scale)
+        .scaleEffect(1 + 4 * unit.swell * swell * (1 - swell), anchor: UnitPoint(x: unit.pivot / max(1, unit.width), y: (top + text.rowHeight) / max(1, height)))
+        .offset(x: unit.x, y: lift)
     }
 
     private func progress(from start: Double, over duration: Double) -> Double {
@@ -1468,6 +1632,7 @@ private struct AccompanistDots: View {
     let height: CGFloat
     let spacing: CGFloat
     let running: Bool
+    let ink: Color
     let clock: AccompanistClock
 
     private static let count: Int = 3
@@ -1494,7 +1659,7 @@ private struct AccompanistDots: View {
                     let centreX: CGFloat = centre + (x - centre) * scale
                     let circle: CGRect = CGRect(x: centreX - radius, y: size.height / 2 - radius, width: radius * 2, height: radius * 2)
                     let opacity: Double = alpha * dots.dotAlpha(index: Int32(index), time: time)
-                    canvas.fill(Path(ellipseIn: circle), with: .color(Color.white.opacity(opacity)))
+                    canvas.fill(Path(ellipseIn: circle), with: .color(ink.opacity(opacity)))
                 }
             }
             .frame(height: height)

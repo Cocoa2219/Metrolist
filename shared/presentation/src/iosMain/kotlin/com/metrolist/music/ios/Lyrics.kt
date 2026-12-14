@@ -6,6 +6,7 @@ import com.metrolist.music.core.ioDispatcher
 import com.metrolist.music.db.entities.LyricsEntity
 import com.metrolist.music.lyrics.LrcRedLyricsProvider
 import com.metrolist.music.lyrics.LyricsEntry
+import com.metrolist.music.lyrics.LyricsPhonetics
 import com.metrolist.music.lyrics.LyricsQuality
 import com.metrolist.music.lyrics.LyricsUtils
 import com.metrolist.music.lyrics.isTtml
@@ -16,6 +17,11 @@ import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.playback.IosPlayer
 import com.metrolist.music.playback.toMediaMetadata
 import com.metrolist.music.viewmodels.parseLyricsEntries
+import com.mocharealm.accompanist.lyrics.core.model.SyncedLyrics
+import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeAlignment
+import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeLine
+import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeSyllable
+import com.mocharealm.accompanist.lyrics.core.utils.withPhonetics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -64,7 +70,7 @@ fun lyrics(trackId: String): Flow<LyricsState> =
         // Romanized before the offset, so a timing step does not romanize the song again.
         combine(storedLyrics(trackId), romanizeOptions()) { state, options ->
             try {
-                withContext(Dispatchers.Default) { state.romanized(options) }
+                withContext(Dispatchers.Default) { state.romanized(options).captioned(options.furigana) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -123,11 +129,13 @@ suspend fun refetchLyrics(trackId: String) {
     database.lyrics(trackId).first()?.let { database.delete(it) }
 }
 
-private data class RomanizeOptions(val languages: List<String>, val byLine: Boolean)
+private data class RomanizeOptions(val languages: List<String>, val byLine: Boolean, val furigana: Boolean)
 
 private fun romanizeOptions(): Flow<RomanizeOptions> =
     settingsSnapshots()
-        .map { RomanizeOptions(it.romanizedLanguages(), it.isOn(BoolSetting.LYRICS_ROMANIZE_CYRILLIC_BY_LINE)) }
+        .map {
+            RomanizeOptions(it.romanizedLanguages(), it.isOn(BoolSetting.LYRICS_ROMANIZE_CYRILLIC_BY_LINE), it.isOn(BoolSetting.LYRICS_FURIGANA))
+        }
         .distinctUntilChanged()
 
 /**
@@ -144,6 +152,84 @@ private suspend fun LyricsState.romanized(options: RomanizeOptions): LyricsState
             background = background.map { it.romanized() },
         )
     return copy(lines = lines.map { it.romanized() })
+}
+
+/**
+ * Android's Accompanist captions: a romanized Japanese, Chinese or Korean line is captioned word by
+ * word by the phonetics engine instead of as a whole, long timed pieces split into words that read on
+ * their own; other romanized lines keep the source's word romanization. Japanese songs get furigana.
+ */
+private fun LyricsState.captioned(furigana: Boolean): LyricsState {
+    if (!isSynced || lines.isEmpty()) return this
+    val japaneseSong = lines.any { line -> line.text.any(::isKana) }
+    fun LyricLine.captioned(): LyricLine {
+        val tag = romanization?.let { phoneticLanguageTag(text, japaneseSong) }
+        val captionedWords = if (tag != null && words.isNotEmpty()) engineCaptions(tag) else words
+        val rubyText = if (captionedWords.isEmpty()) text else captionedWords.joinToString("") { it.text }
+        val ruby =
+            if (furigana && japaneseSong) {
+                LyricsPhonetics.furigana(rubyText).map { LyricRuby(it.start, it.end, it.reading) }
+            } else {
+                emptyList()
+            }
+        return copy(words = captionedWords, furigana = ruby, background = background.map { it.captioned() })
+    }
+    return copy(lines = lines.map { it.captioned() })
+}
+
+/** Android's toSyncedLyrics for one line, with its captions from [LyricsPhonetics]. */
+private fun LyricLine.engineCaptions(languageTag: String): List<LyricWord> {
+    val splits = words.map { word -> LyricsPhonetics.wordRanges(word.text.trimEnd(), languageTag) }
+    // A source caption covers a whole phrase; only a line none of whose phrases splits keeps them.
+    if (splits.all { it == null } && words.any { it.phonetic != null }) return words
+    val syllables = words.withIndex().flatMap { (index, word) ->
+        val start = (word.startSeconds * 1000).toInt()
+        val end = (word.endSeconds * 1000).toInt().coerceAtLeast(start)
+        val core = word.text.trimEnd()
+        val parts = splits[index]
+        if (parts == null) {
+            listOf(KaraokeSyllable(content = word.text, start = start, end = end))
+        } else {
+            splitTimedWord(core, parts, start, end, core.length < word.text.length)
+        }
+    }
+    val start = (startSeconds * 1000).toInt()
+    val line = KaraokeLine.MainKaraokeLine(
+        syllables, null, KaraokeAlignment.Unspecified, start, (endSeconds * 1000).toInt().coerceAtLeast(start), null,
+        languageTag = languageTag,
+    )
+    val captioned = (SyncedLyrics(listOf(line)).withPhonetics(LyricsPhonetics).lines.firstOrNull() as? KaraokeLine)?.syllables ?: syllables
+    return captioned.map { LyricWord(it.content, it.start / 1000.0, it.end / 1000.0, it.phonetic?.takeIf(String::isNotBlank)) }
+}
+
+/** Times each part of a word by its share of the word's characters; the word's own start and end are kept. */
+private fun splitTimedWord(text: String, parts: List<IntRange>, start: Int, end: Int, trailingSpace: Boolean): List<KaraokeSyllable> {
+    val weights = parts.map { range -> text.substring(range).count { !it.isWhitespace() }.coerceAtLeast(1) }
+    val total = weights.sum().toLong()
+    var sung = 0L
+    return parts.mapIndexed { index, range ->
+        val partStart = start + ((end - start) * sung / total).toInt()
+        sung += weights[index]
+        val partEnd = start + ((end - start) * sung / total).toInt()
+        val content = text.substring(range)
+        KaraokeSyllable(
+            content = if (trailingSpace && index == parts.lastIndex) "$content " else content,
+            start = partStart,
+            end = partEnd,
+        )
+    }
+}
+
+private fun isKana(char: Char) = char in '\u3040'..'\u30FF'
+
+private fun isHan(char: Char) = char in '\u3400'..'\u4DBF' || char in '\u4E00'..'\u9FFF' || char in '\uF900'..'\uFAFF'
+
+/** Han characters are read as Japanese when the song uses kana anywhere, as Android does. */
+private fun phoneticLanguageTag(text: String, japaneseSong: Boolean): String? = when {
+    text.any(::isKana) || (japaneseSong && text.any(::isHan)) -> LyricsPhonetics.JAPANESE
+    text.any(::isHan) -> LyricsPhonetics.chineseTag()
+    text.any { it in '\uAC00'..'\uD7A3' || it in '\u1100'..'\u11FF' || it in '\u3130'..'\u318F' } -> LyricsPhonetics.KOREAN
+    else -> null
 }
 
 private const val MAX_LYRICS_OFFSET_MS = 15_000
@@ -296,6 +382,6 @@ private fun LyricsEntry.timedWords(): List<LyricWord> {
     val words = words.orEmpty()
     return words.map { word ->
         val text = if (word.hasTrailingSpace) "${word.text} " else word.text
-        LyricWord(text, word.startTime, word.endTime.coerceAtLeast(word.startTime))
+        LyricWord(text, word.startTime, word.endTime.coerceAtLeast(word.startTime), word.phonetic?.takeIf { it.isNotBlank() })
     }
 }

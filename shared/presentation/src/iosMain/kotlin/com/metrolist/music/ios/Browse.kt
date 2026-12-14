@@ -119,8 +119,14 @@ enum class LibraryKind { PLAYLISTS, ARTISTS, ALBUMS, SONGS, DOWNLOADED, HISTORY 
 
 data class LibraryOverview(val pinned: List<Item>, val recentlyAdded: List<Item>)
 
-/** A timed word of a [LyricLine]. [text] ends with the space that follows the word, if there is one. */
-data class LyricWord(val text: String, val startSeconds: Double, val endSeconds: Double)
+/**
+ * A timed word of a [LyricLine]. [text] ends with the space that follows the word, if there is one.
+ * [phonetic] is its caption while romanization is shown: the source's own, or the phonetics engine's.
+ */
+data class LyricWord(val text: String, val startSeconds: Double, val endSeconds: Double, val phonetic: String? = null)
+
+/** The hiragana [reading] shown over [start] until [end] of a line's text, counted in UTF-16 units. */
+data class LyricRuby(val start: Int, val end: Int, val reading: String)
 
 /**
  * [words] is empty when the lyrics are only timed by line; otherwise the words make up the line.
@@ -128,7 +134,8 @@ data class LyricWord(val text: String, val startSeconds: Double, val endSeconds:
  * next line's start (a blank line too, which is how a break is told), else five seconds on.
  * [isEnd] is a duet's second voice (agent v2). [background] holds the background vocals sung with a
  * line with words, as written (Accompanist strips their parentheses when it draws them).
- * [translation] and [romanization] are the ones the lyrics source supplied, if any.
+ * [translation] and [romanization] are the ones the lyrics source supplied, if any. [furigana] reads
+ * the kanji of the words joined, or of [text] without words.
  */
 data class LyricLine(
     val startSeconds: Double,
@@ -139,6 +146,7 @@ data class LyricLine(
     val background: List<LyricLine> = emptyList(),
     val translation: String? = null,
     val romanization: String? = null,
+    val furigana: List<LyricRuby> = emptyList(),
 )
 
 /** [section] is the title of the group it is listed under ("Moods & moments", "Genres"). */
