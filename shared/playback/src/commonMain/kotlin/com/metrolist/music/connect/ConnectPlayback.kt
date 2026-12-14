@@ -16,6 +16,7 @@ import com.metrolist.music.connect.proto.GroupSync
 import com.metrolist.music.connect.proto.Message
 import com.metrolist.music.connect.proto.Track
 import com.metrolist.music.constants.ConnectSyncOffsetKey
+import com.metrolist.music.constants.ConnectTargetKey
 import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.currentTimeMillis
 import com.metrolist.music.core.elapsedRealtimeMillis
@@ -34,6 +35,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -69,6 +71,15 @@ class ConnectPlayback(
         private val _group = MutableStateFlow<ConnectGroup?>(null)
         val group: StateFlow<ConnectGroup?> = _group.asStateFlow()
 
+        private val _target = MutableStateFlow<String?>(null)
+
+        /** The linked device this device's player shows and controls, or null for this device. */
+        val target: StateFlow<String?> = _target.asStateFlow()
+
+        // The device last picked, kept across launches, and whether this device was picked since launch.
+        private var lastTarget: String? = null
+        private var localPicked = false
+
         private var stateJob: Job? = null
         private var groupJob: Job? = null
         private var volumeJob: Job? = null
@@ -91,6 +102,10 @@ class ConnectPlayback(
                         syncOffsetMs = it
                         scheduleStateBroadcast()
                     }
+            }
+            main.launch {
+                lastTarget = context.dataStore.data.first()[ConnectTargetKey]
+                reconcileTarget()
             }
         }
 
@@ -138,6 +153,8 @@ class ConnectPlayback(
             if (isLeader) sendGroupSync()
             if (playWhenReadyChanged) {
                 val playing = player?.playWhenReady ?: return
+                // Something started playback here, such as a device moving it here: show this device again.
+                if (playing && _target.value != null) pick(null)
                 forwardToLeader(Command(action = if (playing) Action.PLAY else Action.PAUSE))
             }
         }
@@ -198,16 +215,84 @@ class ConnectPlayback(
         fun moveTo(to: String) {
             copyTo(to)
             player?.playWhenReady = false
+            pick(to)
         }
 
         /** Takes over what [from] is playing and pauses it there. */
         fun moveHere(from: String) {
-            val state = _remoteStates.value[from] ?: return
-            val queue = state.queue.filter { it.isRemotePlayable() }
-            if (queue.isEmpty()) return
-            val position = if (queue.first().id == state.track?.id) interpolatedPosition(state) else 0L
+            val (queue, position) = remoteQueue(from) ?: return
             main.launch { playTracks(queue, position, play = true) }
             pause(from)
+            pick(null)
+        }
+
+        fun playQueue(
+            target: String,
+            tracks: List<Track>,
+            positionMs: Long,
+        ) = command(target, Command(action = Action.PLAY_QUEUE, tracks = tracks.filter { it.isRemotePlayable() }, position_ms = positionMs, play = true))
+
+        fun addToQueue(
+            target: String,
+            tracks: List<Track>,
+            playNext: Boolean,
+        ) = command(target, Command(action = Action.ADD_TO_QUEUE, tracks = tracks.filter { it.isRemotePlayable() }, play_next = playNext))
+
+        /**
+         * Makes [device] the one this device's player shows and controls, moving what plays now along with
+         * it, as Spotify does when another device is picked.
+         */
+        fun select(device: String) {
+            val current = _target.value
+            if (device == current || (device == ownId && current == null)) return
+            when {
+                device == ownId -> if (_remoteStates.value[current]?.playing == true) moveHere(current!!) else pick(null)
+                current != null && _remoteStates.value[current]?.playing == true -> {
+                    val (queue, position) = remoteQueue(current) ?: return pick(device)
+                    playQueue(device, queue, position)
+                    pause(current)
+                    pick(device)
+                }
+                player?.playWhenReady == true -> moveTo(device)
+                else -> pick(device)
+            }
+        }
+
+        /** Shows and controls this device again and leaves [target] as it is. */
+        fun controlLocally() = pick(null)
+
+        private fun pick(device: String?) {
+            _target.value = device
+            lastTarget = device
+            localPicked = device == null
+            main.launch {
+                context.dataStore.edit { if (device == null) it -= ConnectTargetKey else it[ConnectTargetKey] = device }
+            }
+        }
+
+        /**
+         * Follows the target as devices come and go: the device picked last, once it is back online, or
+         * else the only device playing while nothing plays here. With more than one playing nothing is
+         * picked, and the UI asks.
+         */
+        private fun reconcileTarget() {
+            val states = _remoteStates.value
+            val current = _target.value
+            if (current != null) {
+                if (current !in states) _target.value = null
+                return
+            }
+            if (player?.playWhenReady == true) return
+            _target.value =
+                lastTarget?.takeIf { it in states }
+                    ?: states.filterValues { it.playing }.keys.singleOrNull()?.takeIf { !localPicked }
+        }
+
+        private fun remoteQueue(from: String): Pair<List<Track>, Long>? {
+            val state = _remoteStates.value[from] ?: return null
+            val queue = state.queue.filter { it.isRemotePlayable() }
+            if (queue.isEmpty()) return null
+            return queue to if (queue.first().id == state.track?.id) interpolatedPosition(state) else 0L
         }
 
         // endregion
@@ -227,6 +312,7 @@ class ConnectPlayback(
         override fun onPeerDisconnected(peerId: String) {
             main.launch {
                 _remoteStates.value -= peerId
+                reconcileTarget()
                 val group = _group.value ?: return@launch
                 if (peerId !in group.memberIds) return@launch
                 val rest = group.memberIds - peerId
@@ -251,7 +337,10 @@ class ConnectPlayback(
             message: Message,
         ) {
             main.launch {
-                message.state?.let { _remoteStates.value += (peerId to it) }
+                message.state?.let {
+                    _remoteStates.value += (peerId to it)
+                    reconcileTarget()
+                }
                 message.command?.let(::handleCommand)
                 message.group_join?.let { onGroupJoin(peerId) }
                 message.group_leave?.let { onGroupLeave(peerId) }
@@ -512,7 +601,6 @@ class ConnectPlayback(
                     Action.PLAY, Action.PAUSE, Action.SEEK, Action.NEXT, Action.PREVIOUS,
                     Action.PLAY_QUEUE, Action.ADD_TO_QUEUE, Action.SKIP_TO,
                 )
-            private val YOUTUBE_ID = Regex("[A-Za-z0-9_-]{11}")
 
             private const val STATE_DEBOUNCE_MS = 250L
             private const val STATE_QUEUE_SIZE = 50
@@ -533,9 +621,6 @@ class ConnectPlayback(
                 return (state.position_ms + elapsed).coerceAtMost(duration)
             }
 
-            // Local files have no YouTube id, so other devices can't play them.
-            private fun Track.isRemotePlayable() = YOUTUBE_ID.matches(id)
-
             // Wire decodes an action this build does not know as PLAY and keeps the raw value as an unknown field.
             private fun Command.hasUnknownAction(): Boolean {
                 var unknown = false
@@ -547,25 +632,30 @@ class ConnectPlayback(
                 }
                 return unknown
             }
-
-            private fun MediaMetadata.toTrack() =
-                Track(
-                    id = id,
-                    title = title,
-                    artist = artists.joinToString { it.name },
-                    album = album?.title.orEmpty(),
-                    duration_ms = duration * 1000L,
-                    thumbnail = thumbnailUrl.orEmpty(),
-                )
-
-            private fun Track.toMediaMetadata() =
-                MediaMetadata(
-                    id = id,
-                    title = title,
-                    artists = listOf(MediaMetadata.Artist(id = null, name = artist)),
-                    duration = (duration_ms / 1000).toInt(),
-                    thumbnailUrl = thumbnail.takeIf(String::isNotEmpty),
-                    album = album.takeIf(String::isNotEmpty)?.let { MediaMetadata.Album(id = "", title = it) },
-                )
         }
     }
+
+private val YOUTUBE_ID = Regex("[A-Za-z0-9_-]{11}")
+
+// Local files have no YouTube id, so other devices can't play them.
+fun Track.isRemotePlayable() = YOUTUBE_ID.matches(id)
+
+fun MediaMetadata.toTrack() =
+    Track(
+        id = id,
+        title = title,
+        artist = artists.joinToString { it.name },
+        album = album?.title.orEmpty(),
+        duration_ms = duration * 1000L,
+        thumbnail = thumbnailUrl.orEmpty(),
+    )
+
+fun Track.toMediaMetadata() =
+    MediaMetadata(
+        id = id,
+        title = title,
+        artists = listOf(MediaMetadata.Artist(id = null, name = artist)),
+        duration = (duration_ms / 1000).toInt(),
+        thumbnailUrl = thumbnail.takeIf(String::isNotEmpty),
+        album = album.takeIf(String::isNotEmpty)?.let { MediaMetadata.Album(id = "", title = it) },
+    )

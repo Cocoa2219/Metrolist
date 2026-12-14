@@ -1137,6 +1137,15 @@
     <string name="connect_relay_url">Relay address</string>
     <string name="connect_relay_not_set">Not set</string>
     <string name="connect_relay_needs_login">Sign in to YouTube so your devices can find each other through the relay</string>
+    <string name="connect_playing_on">Playing on %s</string>
+    <plurals name="connect_devices_playing">
+        <item quantity="one">%d device playing</item>
+        <item quantity="other">%d devices playing</item>
+    </plurals>
+    <plurals name="connect_devices_online">
+        <item quantity="one">%d device available</item>
+        <item quantity="other">%d devices available</item>
+    </plurals>
     <string name="recently_searched">Recently Searched</string>
     <string name="browse_categories">Browse Categories</string>
     <string name="sample_data">Sample data</string>

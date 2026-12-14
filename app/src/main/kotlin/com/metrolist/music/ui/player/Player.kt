@@ -961,6 +961,8 @@ fun BottomSheetPlayer(
                     playerConnection.service.clearAutomix()
                     playerConnection.player.stop()
                     playerConnection.player.clearMediaItems()
+                    // Pauses the device played on and goes back to this one.
+                    if (playerConnection.service.remotePlayer.value != null) playerConnection.service.connectPlayback.controlLocally()
                 }
             } else {
                 null
