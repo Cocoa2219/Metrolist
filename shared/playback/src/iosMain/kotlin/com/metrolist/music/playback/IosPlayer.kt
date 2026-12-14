@@ -10,6 +10,7 @@ import com.metrolist.innertubex.extraction.TokenProvider
 import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.WatchEndpoint
+import com.metrolist.music.connect.ConnectPlayback
 import com.metrolist.lastfm.LastFM
 import com.metrolist.music.constants.AudioNormalizationKey
 import com.metrolist.music.constants.AudioQuality
@@ -339,8 +340,8 @@ object IosPlayer {
     val sleepTimer =
         SleepTimerCore(
             scope = scope,
-            durationMs = { state.value.durationSeconds.takeIf { it > 0 }?.let { (it * 1000).toLong() } },
-            positionMs = { (state.value.positionSeconds * 1000).toLong() },
+            durationMs = { mutableState.value.durationSeconds.takeIf { it > 0 }?.let { (it * 1000).toLong() } },
+            positionMs = { (mutableState.value.positionSeconds * 1000).toLong() },
             pause = { pause() },
             onVolumeMultiplierChanged = { multiplier ->
                 sleepMultiplier = multiplier
@@ -355,11 +356,35 @@ object IosPlayer {
     internal var speed = 1f
         private set
 
-    val state: StateFlow<PlayerState> = mutableState.asStateFlow()
+    /** This device's own player: what the player itself, Connect and Listen Together go by. */
+    internal val localState: StateFlow<PlayerState> = mutableState.asStateFlow()
+
+    /** What the app shows: this device's player, or the Connect device it plays on. */
+    val state: StateFlow<PlayerState> =
+        combine(mutableState, IosConnectRemote.state) { local, remote -> remote ?: local }
+            .stateIn(scope, SharingStarted.Eagerly, mutableState.value)
+
+    private var localDepth = 0
+
+    /**
+     * Runs [block] on this device's player even while it plays on another Connect device: for the
+     * commands Connect and Listen Together give this device.
+     */
+    internal fun <T> local(block: () -> T): T {
+        localDepth++
+        try {
+            return block()
+        } finally {
+            localDepth--
+        }
+    }
+
+    /** The Connect device the app's commands go to instead of this device's player. */
+    private val remote: IosConnectRemote? get() = IosConnectRemote.takeIf { localDepth == 0 && it.target != null }
 
     /** The position now, for sync code that cannot wait for the half-second tick that moves [state]. */
     internal val livePositionSeconds: Double
-        get() = if (player.currentItem == null || state.value.isLoading) state.value.positionSeconds else secondsOf(player.currentTime())
+        get() = if (player.currentItem == null || mutableState.value.isLoading) mutableState.value.positionSeconds else secondsOf(player.currentTime())
 
     /**
      * Counts seeks and track changes, bumped before the state that shows them, so that a view can tell
@@ -377,21 +402,21 @@ object IosPlayer {
                 if (observed !== player) return@addPeriodicTimeObserverForInterval
                 // With nothing loaded the position is the one playback will start from.
                 val item = player.currentItem ?: return@addPeriodicTimeObserverForInterval
-                val duration = durationOf(item, state.value.current)
+                val duration = durationOf(item, mutableState.value.current)
                 // A stall can report the length as unknown again: keep the one already shown.
                 mutate { it.copy(positionSeconds = secondsOf(time), durationSeconds = duration.takeIf { d -> d > 0 } ?: it.durationSeconds) }
                 publishNowPlaying()
                 // A file read as twice its length has only silence after the track's own end, and no end notification there.
                 // currentTime, not the tick's time: after a repeat-one seek to 0 it already says where playback goes.
                 val cut = duration > 0 && duration < secondsOf(item.duration)
-                if (cut && state.value.isPlaying && !state.value.isLoading && secondsOf(player.currentTime()) >= duration) {
+                if (cut && mutableState.value.isPlaying && !mutableState.value.isLoading && secondsOf(player.currentTime()) >= duration) {
                     advance(userInitiated = false)
                     return@addPeriodicTimeObserverForInterval
                 }
                 // An item that opens and then dies within seconds is no success that ends a run of failures.
-                if (failedInARow != 0 && state.value.isPlaying && secondsOf(time) - openedAtSeconds >= 3) failedInARow = 0
+                if (failedInARow != 0 && mutableState.value.isPlaying && secondsOf(time) - openedAtSeconds >= 3) failedInARow = 0
                 // So that an app killed mid-track comes back near where it was.
-                if (state.value.isPlaying && nowMs - savedAtMs >= POSITION_SAVE_INTERVAL_MILLIS) scheduleSave()
+                if (mutableState.value.isPlaying && nowMs - savedAtMs >= POSITION_SAVE_INTERVAL_MILLIS) scheduleSave()
                 crossfadeTick()
             }
         }
@@ -426,7 +451,7 @@ object IosPlayer {
                     .map { (it[AudioNormalizationKey] ?: true) to it[LoudnessLevelKey].toEnum(LoudnessLevel.BALANCED) }
                     .distinctUntilChanged()
             // The format row is written when the stream is resolved, which can be after the track became current.
-            combine(state.map { it.current?.id }.distinctUntilChanged(), database, wanted) { id, database, (enabled, level) ->
+            combine(mutableState.map { it.current?.id }.distinctUntilChanged(), database, wanted) { id, database, (enabled, level) ->
                 if (id == null || database == null || !enabled) {
                     flowOf(1f)
                 } else {
@@ -450,7 +475,7 @@ object IosPlayer {
             if (notification?.`object` == activeItem) {
                 val position = livePositionSeconds
                 endCrossfade()
-                val failed = state.value
+                val failed = mutableState.value
                 val track = failed.current
                 val reason = ((notification?.userInfo?.get(AVPlayerItemFailedToPlayToEndTimeErrorKey) as? NSError) ?: player.currentItem?.error)?.localizedDescription
                 Logger.w("Stream of ${track?.id} failed at $position s: $reason", tag = TAG)
@@ -484,7 +509,7 @@ object IosPlayer {
         notifications.addObserverForName(AVAudioSessionInterruptionNotification, null, NSOperationQueue.mainQueue) { notification ->
             val type = (notification?.userInfo?.get(AVAudioSessionInterruptionTypeKey) as? NSNumber)?.unsignedIntegerValue
             if (type == AVAudioSessionInterruptionTypeBegan) {
-                resumesAfterInterruption = state.value.isPlaying || haltedAt?.let { it.elapsedNow() < 1.seconds } == true
+                resumesAfterInterruption = mutableState.value.isPlaying || haltedAt?.let { it.elapsedNow() < 1.seconds } == true
                 player.pause()
                 halted()
             } else if (type == AVAudioSessionInterruptionTypeEnded) {
@@ -526,14 +551,21 @@ object IosPlayer {
         this.connectivity = connectivity
     }
 
+    /** Lets the app play on another Connect device: [state] then shows it and the app's commands go to it. */
+    fun attachConnect(playback: ConnectPlayback) = IosConnectRemote.attach(playback)
+
     /** The new queue keeps the shuffle only when the setting asks for it. */
     fun play(tracks: List<PlayerTrack>, startIndex: Int) {
+        if (remote?.play(tracks, startIndex) == true) return
         queueJob?.cancel()
         start(tracks, startIndex, emptyList(), shuffle = keepsShuffle())
     }
 
     /** As on Android: a new queue only stays shuffled when the setting asks for it. */
-    private fun keepsShuffle(): Boolean = setting(PersistentShuffleAcrossQueuesKey, false) && state.value.shuffle
+    private fun keepsShuffle(): Boolean = setting(PersistentShuffleAcrossQueuesKey, false) && mutableState.value.shuffle
+
+    /** [queue]'s first page, as [playQueue] plays it. */
+    internal suspend fun initialStatus(queue: Queue): Queue.Status = queue.getInitialStatus().visible()
 
     /** Without the songs the Hide explicit and Hide video songs settings leave out. */
     private fun Queue.Status.visible(): Queue.Status =
@@ -547,6 +579,7 @@ object IosPlayer {
      * queue that names its first track plays that one at once and gets the others when they arrive.
      */
     internal fun playQueue(queue: Queue, shuffled: Boolean? = null) {
+        if (remote?.playQueue(queue) == true) return
         queueJob?.cancel()
         // A pause sent before the first page arrives (Connect's playQueue with play off) holds the new queue.
         playWhenLoaded = true
@@ -565,7 +598,7 @@ object IosPlayer {
                     // The preloaded track plays on by itself.
                     if (preload == null) {
                         mutate { it.copy(error = e.message ?: e.toString()) }
-                    } else if (state.value.current == preload) {
+                    } else if (mutableState.value.current == preload) {
                         autoplaySeed = null
                         loadMoreIfNeeded()
                     }
@@ -580,7 +613,7 @@ object IosPlayer {
                 )
                 return@launch
             }
-            if (state.value.current != preload) return@launch
+            if (mutableState.value.current != preload) return@launch
             val at = tracks.indexOfFirst { it.id == preload.id }
             val before = tracks.take(at.coerceAtLeast(0))
             val after = tracks.drop(at + 1)
@@ -636,7 +669,7 @@ object IosPlayer {
         }
         failedInARow = 0
         if (playNow) {
-            load(state.value.index, startSeconds = startSeconds)
+            load(mutableState.value.index, startSeconds = startSeconds)
         } else {
             unload()
             pendingStartSeconds = startSeconds
@@ -645,7 +678,8 @@ object IosPlayer {
 
     /** Continues after the current track with the radio of that track. */
     internal fun startRadio() {
-        val current = state.value.current ?: return
+        if (remote?.startRadio() == true) return
+        val current = mutableState.value.current ?: return
         queueJob?.cancel()
         queueJob = scope.launch {
             val radio = YouTubeQueue(WatchEndpoint(videoId = current.id))
@@ -659,7 +693,7 @@ object IosPlayer {
                     return@launch
                 }
             val tracks = status.items.filter { it.id != current.id }.map { it.toPlayerTrack() }
-            if (tracks.isEmpty() || state.value.current != current) return@launch
+            if (tracks.isEmpty() || mutableState.value.current != current) return@launch
             pageJob?.cancel()
             sourceQueue = radio
             status.title?.let { queueTitle.value = it }
@@ -667,16 +701,20 @@ object IosPlayer {
         }
     }
 
-    fun togglePlayPause() = if (state.value.isPlaying) pause() else resume()
+    fun togglePlayPause() {
+        if (remote?.togglePlayPause() == true) return
+        if (mutableState.value.isPlaying) pause() else resume()
+    }
 
     fun resume() {
+        if (remote?.setPlaying(true) == true) return
         playWhenLoaded = true
         // The end of the queue unloads the item, and a failed load leaves none.
         if (player.currentItem == null) {
             // A pause made while the track loads may still be fading: it must not stop the track once it opens.
             fadeJob?.cancel()
             player.volume = outputVolume
-            if (!state.value.isLoading) load(state.value.index, startSeconds = pendingStartSeconds)
+            if (!mutableState.value.isLoading) load(mutableState.value.index, startSeconds = pendingStartSeconds)
             return
         }
         fadeJob?.cancel()
@@ -764,12 +802,13 @@ object IosPlayer {
     private var resumesAfterInterruption = false
 
     fun pause() {
+        if (remote?.setPlaying(false) == true) return
         playWhenLoaded = false
         mutate { it.copy(isPlaying = false) }
         publishNowPlaying()
         fade(to = 0f) {
             // A skip during the fade has started the next track: leave it playing.
-            if (!state.value.isPlaying) player.pause()
+            if (!mutableState.value.isPlaying) player.pause()
             player.volume = outputVolume
         }
         // Only now that the fade is on its way: the track that was fading in goes down from where it is.
@@ -781,7 +820,7 @@ object IosPlayer {
      * played. Not while a track loads, which has its own answer when the item has opened.
      */
     private fun halted() {
-        if (!state.value.isPlaying) return
+        if (!mutableState.value.isPlaying) return
         haltedAt = TimeSource.Monotonic.markNow()
         fadeJob?.cancel()
         endCrossfade()
@@ -792,10 +831,14 @@ object IosPlayer {
         publishNowPlaying()
     }
 
-    fun next() = advance(userInitiated = true)
+    fun next() {
+        if (remote?.next() == true) return
+        advance(userInitiated = true)
+    }
 
     fun previous() {
-        val state = state.value
+        if (remote?.previous() == true) return
+        val state = mutableState.value
         // Like most players: restart the track unless it has only just begun.
         if (state.positionSeconds > 3 || state.index <= 0) {
             seek(0.0)
@@ -806,6 +849,7 @@ object IosPlayer {
     }
 
     fun seek(seconds: Double) {
+        if (remote?.seek(seconds) == true) return
         endCrossfade()
         if (player.currentItem == null) pendingStartSeconds = seconds else player.seekToTime(seconds(seconds))
         discontinuities++
@@ -813,11 +857,14 @@ object IosPlayer {
         mutableEvents.tryEmit(PlayerEvent.Seek((seconds * 1000).toLong()))
     }
 
-    fun jumpTo(index: Int) = load(index)
+    fun jumpTo(index: Int) {
+        if (remote?.jumpTo(index) == true) return
+        load(index)
+    }
 
     internal fun setSpeed(value: Float) {
         speed = value
-        if (state.value.isPlaying) {
+        if (mutableState.value.isPlaying) {
             player.rate = value
             fadingPlayer?.rate = value
         }
@@ -840,9 +887,9 @@ object IosPlayer {
 
     /** Applies a queue edit; when it leaves another track current, that one is loaded. */
     internal fun edit(change: (PlayerState) -> PlayerState) {
-        val before = state.value.current
+        val before = mutableState.value.current
         mutate(change = change)
-        val after = state.value
+        val after = mutableState.value
         when {
             after.current == before -> Unit
             after.current == null -> stop()
@@ -851,38 +898,44 @@ object IosPlayer {
     }
 
     fun playNext(tracks: List<PlayerTrack>) {
-        if (state.value.current == null) play(tracks, 0) else mutate { it.withPlayNext(tracks) }
+        if (remote?.playNext(tracks) == true) return
+        if (mutableState.value.current == null) play(tracks, 0) else mutate { it.withPlayNext(tracks) }
     }
 
     fun addToQueue(tracks: List<PlayerTrack>) {
-        if (state.value.current == null) play(tracks, 0) else mutate { it.withAdded(tracks) }
+        if (remote?.addToQueue(tracks) == true) return
+        if (mutableState.value.current == null) play(tracks, 0) else mutate { it.withAdded(tracks) }
     }
 
     /** Moves the queue entry at [from] so that it ends up at index [to]. */
-    fun moveQueueItem(from: Int, to: Int) = mutate { it.withMoved(from, to) }
+    fun moveQueueItem(from: Int, to: Int) {
+        if (remote == null) mutate { it.withMoved(from, to) }
+    }
 
-    fun moveAutoplayItem(from: Int, to: Int) = mutate { s ->
+    fun moveAutoplayItem(from: Int, to: Int) = if (remote != null) Unit else mutate { s ->
         if (from !in s.autoplayQueue.indices || to !in s.autoplayQueue.indices) s
         else s.copy(autoplayQueue = s.autoplayQueue.toMutableList().apply { add(to, removeAt(from)) })
     }
 
     /** Moves the autoplay entry at [offset] into the queue after the current track and plays it, so that autoplay does not play it again. */
     fun playAutoplayItem(offset: Int) {
-        if (offset !in state.value.autoplayQueue.indices) return
+        if (remote != null) return
+        if (offset !in mutableState.value.autoplayQueue.indices) return
         mutate { s ->
             s.copy(
                 queue = s.queue.take(s.index + 1) + s.autoplayQueue[offset] + s.queue.drop(s.index + 1),
                 autoplayQueue = s.autoplayQueue.filterIndexed { i, _ -> i != offset },
             )
         }
-        load(state.value.index + 1)
+        load(mutableState.value.index + 1)
     }
 
     fun removeQueueItem(index: Int) {
-        val wasCurrent = index == state.value.index
+        if (remote != null) return
+        val wasCurrent = index == mutableState.value.index
         mutate { it.withRemoved(index) }
         if (!wasCurrent) return
-        if (state.value.current == null) stop() else load(state.value.index)
+        if (mutableState.value.current == null) stop() else load(mutableState.value.index)
     }
 
     /** Whether the song's audio is in the cache, so it plays offline. */
@@ -890,22 +943,27 @@ object IosPlayer {
 
     /** Puts an entry taken out with [removeQueueItem] back at [index]. */
     fun insertQueueItem(index: Int, track: PlayerTrack) {
-        if (state.value.current == null) play(listOf(track), 0) else mutate { it.withInserted(index, track) }
+        if (remote != null) return
+        if (mutableState.value.current == null) play(listOf(track), 0) else mutate { it.withInserted(index, track) }
     }
 
-    fun clearUpcoming() = mutate { it.withUpcomingCleared() }
+    fun clearUpcoming() {
+        if (remote == null) mutate { it.withUpcomingCleared() }
+    }
 
-    fun toggleShuffle() = mutate { it.withShuffle(!it.shuffle) }
+    fun toggleShuffle() {
+        if (remote == null) mutate { it.withShuffle(!it.shuffle) }
+    }
 
     fun setRepeatMode(mode: RepeatMode) = mutate { it.copy(repeatMode = mode) }
 
     /** Off, then all, then one. */
     fun cycleRepeatMode() =
-        mutate { it.copy(repeatMode = RepeatMode.entries[(it.repeatMode.ordinal + 1) % RepeatMode.entries.size]) }
+        if (remote != null) Unit else mutate { it.copy(repeatMode = RepeatMode.entries[(it.repeatMode.ordinal + 1) % RepeatMode.entries.size]) }
 
     /** Autoplay is the stored setting, so the settings screen and the queue show the same switch. */
     fun toggleAutoplay() {
-        val enabled = !state.value.autoplay
+        val enabled = !mutableState.value.autoplay
         mutate { it.copy(autoplay = enabled) }
         storeSetting(AutoplayKey, enabled)
         loadMoreIfNeeded()
@@ -913,6 +971,7 @@ object IosPlayer {
 
     /** Stops playback and empties the queue; the shuffle, repeat and autoplay choices stay. */
     fun stop() {
+        if (remote?.stop() == true) return
         queueJob?.cancel()
         pageJob?.cancel()
         autoplaySeed = null
@@ -928,7 +987,7 @@ object IosPlayer {
     }
 
     private fun advance(userInitiated: Boolean) {
-        val before = state.value
+        val before = mutableState.value
         var target = before.nextIndex(userInitiated)
         if (target == null && before.autoplay && before.autoplayQueue.isNotEmpty()) {
             mutate { it.withAutoplayAppended() }
@@ -981,7 +1040,7 @@ object IosPlayer {
     }
 
     private fun load(index: Int, reason: TransitionReason = TransitionReason.SEEK, startSeconds: Double = 0.0, keepListen: Boolean = false) {
-        val track = state.value.queue.getOrNull(index) ?: return
+        val track = mutableState.value.queue.getOrNull(index) ?: return
         discontinuities++
         unload(keepListen)
         playWhenLoaded = true
@@ -1040,7 +1099,7 @@ object IosPlayer {
                 // Skips when the setting says so, and gives up after one failed pass over the queue (offline).
                 // The default must match BoolSetting.AUTO_SKIP_NEXT_ON_ERROR in the presentation module's Settings.kt.
                 val skip = setting(AutoSkipNextOnErrorKey, true)
-                if (skip && ++failedInARow < state.value.queue.size) advance(userInitiated = true)
+                if (skip && ++failedInARow < mutableState.value.queue.size) advance(userInitiated = true)
                 return@launch
             }
             loadArtwork(track)
@@ -1050,7 +1109,7 @@ object IosPlayer {
     /** The sharpest cover there is: a video's frame at 16:9, like the app shows it, anything else as a square. */
     private suspend fun loadArtwork(track: PlayerTrack) {
         val url = track.artworkUrl ?: return
-        val frame = track.hasFrameArtwork && (state.value.knownVideo[track.id] ?: track.isVideo)
+        val frame = track.hasFrameArtwork && (mutableState.value.knownVideo[track.id] ?: track.isVideo)
         // A video's larger frames may not exist; the URL the track came with always does.
         val candidates = higherResThumbnailCandidates(url) + url.resize(LOCK_SCREEN_ARTWORK_PIXELS, LOCK_SCREEN_ARTWORK_PIXELS)
         val image =
@@ -1116,7 +1175,7 @@ object IosPlayer {
     /** Called as the current track's position moves: opens the next track near the end and starts the crossfade when its time has come. */
     private fun crossfadeTick() {
         if (crossfadeJob?.isActive == true) return
-        val state = state.value
+        val state = mutableState.value
         val fadeSeconds = setting(CrossfadeDurationKey, 5f).toDouble()
         val remaining = state.durationSeconds - state.positionSeconds
         val next = if (remaining <= fadeSeconds + CROSSFADE_PREPARE_SECONDS) crossfadeTarget(state, fadeSeconds) else null
@@ -1164,7 +1223,7 @@ object IosPlayer {
      * follow the track that fades in, as on Android.
      */
     private fun startCrossfade(next: PreparedTrack, remainingSeconds: Double) {
-        val before = state.value
+        val before = mutableState.value
         val target =
             before.nextIndex(userInitiated = false) ?: run {
                 mutate { it.withAutoplayAppended() }
@@ -1201,7 +1260,7 @@ object IosPlayer {
         }
         if (target == before.index) {
             mutableEvents.tryEmit(PlayerEvent.MediaItemTransition(next.track.toMediaMetadata(), TransitionReason.REPEAT))
-            scrobble(state.value)
+            scrobble(mutableState.value)
         }
         runPlayer()
         publishNowPlaying()
@@ -1263,7 +1322,7 @@ object IosPlayer {
 
     /** Near the end of the queue: appends the source's next page, or without one looks up similar songs for autoplay. */
     private fun loadMoreIfNeeded() {
-        val current = state.value
+        val current = mutableState.value
         if (pageJob?.isActive == true || current.upcoming.size > 5) return
         if (setting(DisableLoadMoreWhenRepeatAllKey, false) && current.repeatMode == RepeatMode.ALL) return
         val source = sourceQueue
@@ -1299,7 +1358,7 @@ object IosPlayer {
         var old: PlayerState
         var new: PlayerState
         do {
-            old = state.value
+            old = mutableState.value
             new = change(old)
         } while (!mutableState.compareAndSet(old, new))
         if (old.playWhenReady != new.playWhenReady) mutableEvents.tryEmit(PlayerEvent.PlayWhenReadyChanged(new.playWhenReady))
@@ -1406,7 +1465,7 @@ object IosPlayer {
         saveJob?.cancel()
         saveJob = scope.launch {
             delay(500)
-            val snapshot = state.value
+            val snapshot = mutableState.value
             val title = queueTitle.value
             val volume = volume.value
             val persistent = setting(PersistentQueueKey, true)
@@ -1444,7 +1503,7 @@ object IosPlayer {
             val saved = store.loadQueue()?.takeIf { it.items.isNotEmpty() } ?: return
             val tracks = saved.items.map { it.toPlayerTrack() }
             val index = saved.mediaItemIndex.coerceIn(tracks.indices)
-            val initial = state.value
+            val initial = mutableState.value
             val restored =
                 PlayerState(
                     queue = tracks,
@@ -1566,8 +1625,10 @@ object IosPlayer {
             task.resume()
         }
 
-    private fun publishNowPlaying() {
-        val state = state.value
+    /** The lock screen shows this device's player again; [IosConnectRemote] keeps it while playing on another device. */
+    internal fun publishNowPlaying() {
+        if (IosConnectRemote.target != null) return
+        val state = mutableState.value
         val track = state.current
         MPNowPlayingInfoCenter.defaultCenter().nowPlayingInfo =
             track?.let {

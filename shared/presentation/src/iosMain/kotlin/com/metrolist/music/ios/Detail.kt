@@ -166,7 +166,7 @@ class ArtistModel(browseId: String) : DetailModel() {
     /** Plays the artist's radio, as Android's Radio button; false without the online page or its radio. */
     fun playRadio(): Boolean {
         val endpoint = live?.artistPage?.value?.artist?.radioEndpoint ?: return false
-        IosPlayerController.playQueue(YouTubeQueue(endpoint))
+        IosPlayerController.playQueue(YouTubeQueue(endpoint), null)
         return true
     }
 }
