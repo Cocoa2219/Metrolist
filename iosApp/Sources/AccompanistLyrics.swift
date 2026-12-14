@@ -1087,6 +1087,15 @@ struct AccompanistLyricsLines: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: manual)
+        // Temporary: why the lines do not show.
+        .overlay(alignment: .topLeading) {
+            Text(verbatim: "lines \(lines.count) items \(items.count) size \(Int(size.width))x\(Int(size.height)) target \(focus.target) live \(Int(scroller.live)) font \(Int(style.fontSize)) shown \(shown) additive \(additive) offset0 \(Int(scroller.offset(of: max(0, focus.target))))")
+                .font(Font.system(size: 10, design: .monospaced))
+                .foregroundStyle(Color.black)
+                .padding(4)
+                .background(Color.yellow)
+                .allowsHitTesting(false)
+        }
         .onAppear {
             scroller.scroll = { (y: CGFloat) in
                 position.scrollTo(y: y)
