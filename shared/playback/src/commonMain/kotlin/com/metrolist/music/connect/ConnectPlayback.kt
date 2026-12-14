@@ -44,10 +44,9 @@ import kotlin.math.abs
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 
-/** A set of devices playing the same thing in sync. [memberIds] is in join order, leader first. */
+/** A set of devices playing the same thing in sync. Every member is equal: there is no leader. */
 data class ConnectGroup(
     val id: String,
-    val leaderId: String,
     val memberIds: List<String>,
 )
 
@@ -90,7 +89,33 @@ class ConnectPlayback(
 
         val ownId: String get() = manager.ownId
 
-        private val isLeader: Boolean get() = _group.value?.leaderId == ownId
+        /**
+         * The group's playback as this device last heard it: [positionMs] held at this device's
+         * elapsedRealtime [localAnchor]. The newest ([version], [author]) wins, whoever sent it.
+         */
+        private class Timeline(
+            val queue: List<Track>,
+            val playing: Boolean,
+            val positionMs: Long,
+            val speed: Float,
+            val version: Long,
+            val author: String,
+            /** Who sent it, and when [positionMs] held by that device's clock, so the anchor can follow later clock estimates. */
+            val sender: String,
+            val senderTime: Long,
+            var localAnchor: Long,
+        ) {
+            fun positionAt(now: Long): Long = if (playing) positionMs + ((now - localAnchor) * speed).toLong() else positionMs
+
+            fun isNewerThan(other: Timeline?): Boolean =
+                other == null || version > other.version || (version == other.version && author > other.author)
+        }
+
+        private var timeline: Timeline? = null
+
+        /** Lamport clock of the group's changes, so that the latest one wins on every member. */
+        private var lamport = 0L
+        private var publishJob: Job? = null
 
         init {
             manager.listener = this
@@ -150,25 +175,18 @@ class ConnectPlayback(
         /** The item, play/pause, readiness, position, queue or speed changed. */
         fun onPlayerStateChanged(playWhenReadyChanged: Boolean) {
             scheduleStateBroadcast()
-            if (isLeader) sendGroupSync()
-            if (playWhenReadyChanged) {
-                val playing = player?.playWhenReady ?: return
-                // Something started playback here, such as a device moving it here: show this device again.
-                if (playing && _target.value != null) pick(null)
-                forwardToLeader(Command(action = if (playing) Action.PLAY else Action.PAUSE))
-            }
+            val player = player ?: return
+            // Something started playback here, such as a device moving it here: show this device again.
+            if (playWhenReadyChanged && player.playWhenReady && _target.value != null) pick(null)
+            // A pause, a skip or the next track starting here is the group's new playback.
+            val timeline = timeline ?: return
+            if (player.playWhenReady != timeline.playing || player.currentMediaId != timeline.queue.firstOrNull()?.id) publishTimeline()
         }
 
-        fun onUserSeek() {
-            val position = player?.positionMs ?: return
-            forwardToLeader(Command(action = Action.SEEK, position_ms = position))
-        }
+        fun onUserSeek() = publishTimeline()
 
         /** The user skipped to another item or replaced the queue. */
-        fun onQueueChangedByUser() {
-            val player = player ?: return
-            forwardToLeader(Command(action = Action.PLAY_QUEUE, tracks = playableQueue(), play = player.playWhenReady))
-        }
+        fun onQueueChangedByUser() = publishTimeline()
 
         // endregion
 
@@ -258,6 +276,9 @@ class ConnectPlayback(
             }
         }
 
+        /** Shows and controls [device] in this device's player, leaving what plays where as it is. */
+        fun control(device: String) = pick(device)
+
         /** Shows and controls this device again and leaves [target] as it is. */
         fun controlLocally() = pick(null)
 
@@ -302,10 +323,7 @@ class ConnectPlayback(
         override fun onPeerConnected(peerId: String) {
             main.launch {
                 buildState()?.let { manager.send(peerId, it) }
-                if (isLeader && peerId in _group.value!!.memberIds) {
-                    manager.send(peerId, groupStateMessage(_group.value!!))
-                    sendGroupSync()
-                }
+                if (_group.value?.memberIds?.contains(peerId) == true) sendTimeline(peerId)
             }
         }
 
@@ -313,22 +331,8 @@ class ConnectPlayback(
             main.launch {
                 _remoteStates.value -= peerId
                 reconcileTarget()
-                val group = _group.value ?: return@launch
-                if (peerId !in group.memberIds) return@launch
-                val rest = group.memberIds - peerId
-                when {
-                    rest.size < 2 -> clearGroup()
-                    isLeader -> setGroup(group.copy(memberIds = rest)).also { broadcastGroupState() }
-                    peerId == group.leaderId -> {
-                        // Every member computes the same successor from the same join order.
-                        setGroup(group.copy(leaderId = rest.first(), memberIds = rest))
-                        if (isLeader) {
-                            broadcastGroupState()
-                            sendGroupSync()
-                        }
-                    }
-                    else -> setGroup(group.copy(memberIds = rest))
-                }
+                // Back in the group once it reconnects and reports it is still in it.
+                removeMember(peerId)
             }
         }
 
@@ -340,24 +344,21 @@ class ConnectPlayback(
                 message.state?.let {
                     _remoteStates.value += (peerId to it)
                     reconcileTarget()
+                    reconcileMember(peerId, it)
                 }
                 message.command?.let(::handleCommand)
                 message.group_join?.let { onGroupJoin(peerId) }
-                message.group_leave?.let { onGroupLeave(peerId) }
+                message.group_leave?.let { removeMember(peerId) }
                 message.group_state?.let(::onGroupState)
-                message.group_sync?.let { applyGroupSync(peerId, it) }
+                message.group_sync?.let { onGroupSync(peerId, it) }
             }
         }
 
         // endregion
 
         private fun handleCommand(command: Command) {
+            // In a group the change shows up through the player's hooks and goes to the other members from there.
             if (command.hasUnknownAction()) return
-            val group = _group.value
-            if (group != null && !isLeader && command.action in GROUP_ACTIONS) {
-                manager.send(group.leaderId, Message(command = command))
-                return
-            }
             val player = player ?: return
             when (command.action) {
                 Action.PLAY -> player.playWhenReady = true
@@ -396,63 +397,67 @@ class ConnectPlayback(
 
         // region Sync groups
 
+        /** Leaves this device's group, if any, and joins [target]'s, or starts one with it. Only this device moves. */
         private fun joinGroupWith(target: String) {
             if (target.isEmpty() || target == ownId) return
-            val targetState = _remoteStates.value[target]
-            val leader = targetState?.group_leader?.takeIf { it.isNotEmpty() } ?: target
             val current = _group.value
-            if (current != null && current.id == targetState?.group_id) return
-            if (current != null) {
-                // Merging: a leader brings its whole group along.
-                if (isLeader) current.memberIds.filter { it != ownId }.forEach { syncWith(it, leader) }
-                else manager.send(current.leaderId, Message(group_leave = GroupLeave()))
-                clearGroup()
-            }
-            manager.send(leader, Message(group_join = GroupJoin()))
+            if (current != null && current.id == _remoteStates.value[target]?.group_id) return
+            leaveGroup()
+            manager.send(target, Message(group_join = GroupJoin()))
         }
 
         @OptIn(ExperimentalUuidApi::class)
         private fun onGroupJoin(from: String) {
             val current = _group.value
-            if (current != null && !isLeader) {
-                // Already following someone else: point the newcomer at our leader.
-                syncWith(from, current.leaderId)
-                return
-            }
-            val group = current ?: ConnectGroup(Uuid.random().toString(), ownId, listOf(ownId))
-            setGroup(if (from in group.memberIds) group else group.copy(memberIds = group.memberIds + from))
-            broadcastGroupState()
-            sendGroupSync()
-        }
-
-        private fun onGroupLeave(from: String) {
-            val group = _group.value?.takeIf { isLeader && from in it.memberIds } ?: return
-            val rest = group.memberIds - from
-            if (rest.size < 2) clearGroup() else setGroup(group.copy(memberIds = rest)).also { broadcastGroupState() }
+            val group =
+                when {
+                    current == null -> ConnectGroup(Uuid.random().toString(), listOf(ownId, from))
+                    from in current.memberIds -> current
+                    else -> current.copy(memberIds = current.memberIds + from)
+                }
+            if (current == null) timeline = null
+            setGroup(group)
+            val members = Message(group_state = GroupState(group_id = group.id, member_ids = group.memberIds, joined = from))
+            group.memberIds.filter { it != ownId }.forEach { manager.send(it, members) }
+            // A new group plays what this device plays; an existing one goes on with its timeline.
+            if (timeline == null) publishTimeline(at = 0L) else sendTimeline(from)
         }
 
         private fun onGroupState(state: GroupState) {
-            if (ownId !in state.member_ids || state.member_ids.size < 2) {
-                if (_group.value?.id == state.group_id) clearGroup()
-                return
+            if (ownId !in state.member_ids) return
+            val current = _group.value
+            when {
+                // This device was let in: its own group, if any, is already left.
+                state.joined == ownId && current?.id != state.group_id -> {
+                    timeline = null
+                    setGroup(ConnectGroup(state.group_id, state.member_ids))
+                }
+                current?.id == state.group_id -> setGroup(current.copy(memberIds = (current.memberIds + state.member_ids).distinct()))
             }
-            setGroup(ConnectGroup(state.group_id, state.leader_id, state.member_ids))
-            if (isLeader) {
-                // Leadership was handed to us.
-                broadcastGroupState()
-                sendGroupSync()
+        }
+
+        /** The group follows each member's own report: it is in the group when it says so, and out when it says otherwise. */
+        private fun reconcileMember(
+            peerId: String,
+            state: DeviceState,
+        ) {
+            val group = _group.value ?: return
+            val inGroup = state.group_id == group.id
+            when {
+                inGroup && peerId !in group.memberIds -> setGroup(group.copy(memberIds = group.memberIds + peerId)).also { sendTimeline(peerId) }
+                !inGroup && peerId in group.memberIds -> removeMember(peerId)
             }
+        }
+
+        private fun removeMember(peerId: String) {
+            val group = _group.value?.takeIf { peerId in it.memberIds } ?: return
+            val rest = group.memberIds - peerId
+            if (rest.size < 2) clearGroup() else setGroup(group.copy(memberIds = rest))
         }
 
         fun leaveGroup() {
             val group = _group.value ?: return
-            if (isLeader) {
-                val rest = group.memberIds - ownId
-                val handover = groupStateMessage(ConnectGroup(group.id, rest.firstOrNull().orEmpty(), if (rest.size >= 2) rest else emptyList()))
-                rest.forEach { manager.send(it, handover) }
-            } else {
-                manager.send(group.leaderId, Message(group_leave = GroupLeave()))
-            }
+            group.memberIds.filter { it != ownId }.forEach { manager.send(it, Message(group_leave = GroupLeave())) }
             clearGroup()
         }
 
@@ -466,8 +471,9 @@ class ConnectPlayback(
                 main.launch {
                     while (isActive) {
                         val current = _group.value ?: break
-                        // Leader: heartbeat so members can correct drift. Member: keep the clock estimate fresh.
-                        if (isLeader) sendGroupSync() else manager.ping(current.leaderId)
+                        // Fresh clock estimates for every member, whose timelines are in their clocks.
+                        current.memberIds.filter { it != ownId }.forEach(manager::ping)
+                        followTimeline()
                         delay(GROUP_TICK_MS)
                     }
                 }
@@ -476,84 +482,144 @@ class ConnectPlayback(
         private fun clearGroup() {
             if (_group.value == null) return
             _group.value = null
+            timeline = null
             groupJob?.cancel()
             groupJob = null
+            publishJob?.cancel()
             speedBeforeGroup?.let { setSpeed(it) }
             speedBeforeGroup = null
             scheduleStateBroadcast()
         }
 
-        private fun broadcastGroupState() {
-            val group = _group.value ?: return
-            val message = groupStateMessage(group)
-            group.memberIds.filter { it != ownId }.forEach { manager.send(it, message) }
+        /**
+         * Makes what this device plays now the group's playback and sends it to the other members. Soon after
+         * a change of the player, so that the burst of events one change causes becomes one change.
+         */
+        private fun publishTimeline(at: Long = PUBLISH_DEBOUNCE_MS) {
+            if (_group.value == null || elapsedRealtimeMillis() < suppressForwardUntil) return
+            publishJob?.cancel()
+            publishJob =
+                main.launch {
+                    delay(at)
+                    val group = _group.value ?: return@launch
+                    val player = player ?: return@launch
+                    val now = elapsedRealtimeMillis()
+                    val queue = playableQueue(SYNC_QUEUE_SIZE)
+                    if (queue.isEmpty()) return@launch
+                    timeline =
+                        Timeline(
+                            queue = queue,
+                            playing = player.playWhenReady,
+                            // The group's own position: this device's offset only moves where it plays.
+                            positionMs = (player.positionMs - syncOffsetMs).coerceAtLeast(0L),
+                            speed = speedBeforeGroup ?: player.speed,
+                            version = ++lamport,
+                            author = ownId,
+                            sender = ownId,
+                            senderTime = now,
+                            localAnchor = now,
+                        )
+                    group.memberIds.filter { it != ownId }.forEach(::sendTimeline)
+                }
         }
 
-        private fun groupStateMessage(group: ConnectGroup) =
-            Message(group_state = GroupState(group_id = group.id, leader_id = group.leaderId, member_ids = group.memberIds))
-
-        private fun sendGroupSync() {
-            val group = _group.value?.takeIf { isLeader } ?: return
-            val player = player ?: return
-            val sync =
+        /** Sends the group's playback as this device knows it, anchored in this device's clock. */
+        private fun sendTimeline(to: String) {
+            val group = _group.value ?: return
+            val timeline = timeline ?: return
+            refreshAnchor(timeline)
+            manager.send(
+                to,
                 Message(
                     group_sync =
                         GroupSync(
                             group_id = group.id,
-                            queue = playableQueue(SYNC_QUEUE_SIZE),
-                            playing = player.playWhenReady,
-                            position_ms = player.positionMs,
-                            leader_time = elapsedRealtimeMillis(),
-                            speed = player.speed,
+                            queue = timeline.queue,
+                            playing = timeline.playing,
+                            position_ms = timeline.positionMs,
+                            sender_time = timeline.localAnchor,
+                            speed = timeline.speed,
+                            version = timeline.version,
+                            author = timeline.author,
                         ),
-                )
-            group.memberIds.filter { it != ownId }.forEach { manager.send(it, sync) }
+                ),
+            )
         }
 
-        private fun applyGroupSync(
+        private fun onGroupSync(
             from: String,
             sync: GroupSync,
         ) {
             val group = _group.value ?: return
-            if (group.id != sync.group_id || group.leaderId != from) return
+            if (group.id != sync.group_id || from !in group.memberIds) return
+            lamport = maxOf(lamport, sync.version)
+            val now = elapsedRealtimeMillis()
+            val received =
+                Timeline(
+                    queue = sync.queue,
+                    playing = sync.playing,
+                    positionMs = sync.position_ms,
+                    speed = sync.speed,
+                    version = sync.version,
+                    author = sync.author,
+                    sender = from,
+                    senderTime = sync.sender_time,
+                    localAnchor = now,
+                )
+            if (!received.isNewerThan(timeline)) return
+            refreshAnchor(received)
+            timeline = received
+            publishJob?.cancel()
+            followTimeline()
+        }
+
+        /** Maps the sender's anchor into this device's clock while there is an estimate of the sender's clock. */
+        private fun refreshAnchor(timeline: Timeline) {
+            if (timeline.sender == ownId) return
+            val senderNow = manager.peerClock(timeline.sender)?.now() ?: return
+            timeline.localAnchor = elapsedRealtimeMillis() - (senderNow - timeline.senderTime)
+        }
+
+        /** Keeps this device's player on the group's playback: a jump when far off, an inaudible speed nudge when close. */
+        private fun followTimeline() {
+            val timeline = timeline ?: return
             val player = player ?: return
-            val first = sync.queue.firstOrNull() ?: return
-            val leaderNow = manager.peerClock(from)?.now()
-            val elapsed = if (sync.playing && leaderNow != null) (leaderNow - sync.leader_time).coerceAtLeast(0L) else 0L
+            val first = timeline.queue.firstOrNull() ?: return
+            refreshAnchor(timeline)
+            val now = elapsedRealtimeMillis()
             // Positive offset plays ahead, to make up for output latency such as Bluetooth.
-            val target = (sync.position_ms + (elapsed * sync.speed).toLong() + syncOffsetMs).coerceAtLeast(0L)
-            suppressForwardUntil = elapsedRealtimeMillis() + SUPPRESS_FORWARD_MS
+            val target = (timeline.positionAt(now) + syncOffsetMs).coerceAtLeast(0L)
+
+            fun change(action: () -> Unit) {
+                // The player's hooks would otherwise send this back to the group as a change of this device's own.
+                suppressForwardUntil = now + SUPPRESS_FORWARD_MS
+                action()
+            }
 
             if (player.currentMediaId != first.id) {
-                if (!player.seekToItem(first.id, target)) playTracks(sync.queue, target, sync.playing)
-                setSpeed(sync.speed)
-            } else if (sync.playing && player.isReady && leaderNow != null) {
+                change { if (!player.seekToItem(first.id, target)) playTracks(timeline.queue, target, timeline.playing) }
+                setSpeed(timeline.speed)
+            } else if (timeline.playing && player.isReady) {
                 val drift = target - player.positionMs
                 when {
                     abs(drift) > HARD_SYNC_MS -> {
-                        player.seekTo(target)
-                        setSpeed(sync.speed)
+                        change { player.seekTo(target) }
+                        setSpeed(timeline.speed)
                     }
-                    // Catch up or fall back over roughly one heartbeat, inaudibly.
+                    // Catch up or fall back over roughly one tick, inaudibly.
                     abs(drift) > SOFT_SYNC_MS ->
-                        setSpeed(sync.speed * (1f + (drift.toFloat() / GROUP_TICK_MS).coerceIn(-MAX_SPEED_NUDGE, MAX_SPEED_NUDGE)))
-                    else -> setSpeed(sync.speed)
+                        setSpeed(timeline.speed * (1f + (drift.toFloat() / GROUP_TICK_MS).coerceIn(-MAX_SPEED_NUDGE, MAX_SPEED_NUDGE)))
+                    else -> setSpeed(timeline.speed)
                 }
-            } else if (!sync.playing && abs(target - player.positionMs) > HARD_SYNC_MS) {
-                player.seekTo(target)
+            } else if (!timeline.playing && abs(target - player.positionMs) > HARD_SYNC_MS) {
+                change { player.seekTo(target) }
             }
-            if (player.playWhenReady != sync.playing) player.playWhenReady = sync.playing
+            if (player.playWhenReady != timeline.playing) change { player.playWhenReady = timeline.playing }
         }
 
         private fun setSpeed(speed: Float) {
             val player = player ?: return
             if (player.speed != speed) player.setSpeed(speed)
-        }
-
-        private fun forwardToLeader(command: Command) {
-            val group = _group.value ?: return
-            if (isLeader || elapsedRealtimeMillis() < suppressForwardUntil) return
-            manager.send(group.leaderId, Message(command = command))
         }
 
         // endregion
@@ -582,7 +648,6 @@ class ConnectPlayback(
                         volume = player.volume.value,
                         queue = queue(STATE_QUEUE_SIZE),
                         group_id = group?.id.orEmpty(),
-                        group_leader = group?.leaderId.orEmpty(),
                         group_members = group?.memberIds.orEmpty(),
                         sync_offset_ms = syncOffsetMs,
                     ),
@@ -596,17 +661,13 @@ class ConnectPlayback(
         // endregion
 
         companion object {
-            private val GROUP_ACTIONS =
-                setOf(
-                    Action.PLAY, Action.PAUSE, Action.SEEK, Action.NEXT, Action.PREVIOUS,
-                    Action.PLAY_QUEUE, Action.ADD_TO_QUEUE, Action.SKIP_TO,
-                )
 
             private const val STATE_DEBOUNCE_MS = 250L
             private const val STATE_QUEUE_SIZE = 50
             private const val MOVE_QUEUE_SIZE = 100
             private const val SYNC_QUEUE_SIZE = 20
             private const val GROUP_TICK_MS = 2_000L
+            private const val PUBLISH_DEBOUNCE_MS = 150L
             private const val SOFT_SYNC_MS = 30L
             private const val HARD_SYNC_MS = 750L
             private const val MAX_SPEED_NUDGE = 0.05f

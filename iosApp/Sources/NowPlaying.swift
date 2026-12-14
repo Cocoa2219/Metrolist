@@ -1400,18 +1400,49 @@ struct NowPlayingGrabber: View {
     @Environment(AppModel.self) private var app: AppModel
 
     var body: some View {
-        Button {
-            app.closeNowPlaying()
-        } label: {
-            Capsule()
-                .fill(NowPlayingSession.shared.tint.opacity(0.4))
-                .frame(width: width, height: 5)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity)
-                .contentShape(.rect)
+        VStack(spacing: 4) {
+            Button {
+                app.closeNowPlaying()
+            } label: {
+                Capsule()
+                    .fill(NowPlayingSession.shared.tint.opacity(0.4))
+                    .frame(width: width, height: 5)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("close"))
+            // Under the grabber in every layout, so it can't be missed.
+            NowPlayingConnectBanner()
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text("close"))
+    }
+}
+
+/// Says plainly that Now Playing controls another device rather than this one, with a way back to this one.
+struct NowPlayingConnectBanner: View {
+    var body: some View {
+        if let remote: ConnectDeviceRow = NowPlayingSession.shared.remoteDevice() {
+            HStack(spacing: 8) {
+                Image(systemName: NowPlayingRouteRow.remoteImage)
+                    .accessibilityHidden(true)
+                Text(ConnectKt.controllingText(deviceName: remote.name))
+                    .lineLimit(1)
+                Button("disconnect") {
+                    ConnectKt.controlThisDevice()
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(Color.white.opacity(0.2)))
+            }
+            .font(.subheadline.weight(.semibold))
+            .padding(.leading, 12)
+            .padding(.trailing, 4)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(NowPlayingSession.shared.tint.opacity(0.25)))
+            .transition(.opacity)
+        }
     }
 }
 
@@ -2325,6 +2356,13 @@ struct NowPlayingRoutePicker: View {
     /// A long press on a device: its own play / pause and skip, copying what plays here to it, and syncing.
     @ViewBuilder
     private func deviceMenu(_ device: ConnectDeviceRow) -> some View {
+        if !device.isTarget {
+            Button {
+                ConnectKt.controlDevice(deviceId: device.id)
+            } label: {
+                Label("connect_open_remote", systemImage: "slider.horizontal.3")
+            }
+        }
         if device.trackTitle != nil {
             Button {
                 ConnectKt.togglePlayPauseOn(deviceId: device.id)
