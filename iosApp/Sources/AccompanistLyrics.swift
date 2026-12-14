@@ -111,6 +111,8 @@ struct AccompanistText {
     let animated: Bool
     let rtl: Bool
     let width: CGFloat
+    /// Where its rows wrap, and its romanization and translation with them: 80 % in a duet, as on Android.
+    let layoutWidth: CGFloat
     let rubyFont: Font
     let rubyHeight: CGFloat
     let captionFont: Font
@@ -448,6 +450,7 @@ enum AccompanistLayout {
             animated: animated,
             rtl: rtl,
             width: width,
+            layoutWidth: layoutWidth,
             rubyFont: Font(rubyFont as CTFont),
             rubyHeight: rubies.isEmpty ? 0 : rubyFont.lineHeight,
             captionFont: Font(captionFont as CTFont),
@@ -775,6 +778,36 @@ private struct AccompanistLeader {
     }
 }
 
+/// Finds the UIScrollView a SwiftUI ScrollView is drawn with, from inside its content.
+private struct AccompanistScrollViewProbe: UIViewRepresentable {
+    let found: (UIScrollView) -> Void
+
+    func makeUIView(context: Context) -> Probe {
+        let probe: Probe = Probe()
+        probe.found = found
+        probe.isUserInteractionEnabled = false
+        return probe
+    }
+
+    func updateUIView(_ uiView: Probe, context: Context) {}
+
+    final class Probe: UIView {
+        var found: ((UIScrollView) -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            var view: UIView? = superview
+            while let current = view {
+                if let scrollView = current as? UIScrollView {
+                    found?(scrollView)
+                    return
+                }
+                view = current.superview
+            }
+        }
+    }
+}
+
 /// Calls back once a display frame.
 @MainActor
 private final class AccompanistFrames: NSObject {
@@ -792,11 +825,21 @@ private final class AccompanistFrames: NSObject {
 /// Android's follow scroll (LyricsLazyListState) and the springs the lines after the followed ones
 /// trail on (LyricsScrollChainState), run by one display link while either moves. Positions are the
 /// scroll offset, at which the top of the line at that height rests at the focus position.
+/// How far one line is drawn below its place: one box a line, so that a trail frame redraws only the lines it moves.
+@MainActor
+@Observable
+final class AccompanistOffset {
+    var y: CGFloat = 0
+}
+
 @MainActor
 @Observable
 final class AccompanistScroller {
-    /// How far each line is drawn below its place.
-    private(set) var offsets: [CGFloat] = []
+    @ObservationIgnored private var offsets: [AccompanistOffset] = []
+    /// The list's own scroll view: following moves it directly, so a scroll frame is not a SwiftUI update of every line.
+    @ObservationIgnored weak var scrollView: UIScrollView?
+    /// Until then a change of the lines' heights moves the list at once, keeping the focused line where it is.
+    @ObservationIgnored private var holdUntil: CFTimeInterval = 0
 
     /// Sets the scroll view's offset.
     @ObservationIgnored var scroll: (CGFloat) -> Void = { (_: CGFloat) in }
@@ -830,7 +873,13 @@ final class AccompanistScroller {
     private static let keepAlive: CGFloat = 100
 
     func offset(of index: Int) -> CGFloat {
-        index < offsets.count ? offsets[index] : 0
+        index < offsets.count ? offsets[index].y : 0
+    }
+
+    /// Captions, furigana or a translation opening or closing: as Android's preserveFollowAnchorForContentChange,
+    /// the lines move around the focused one rather than the focused one moving.
+    func hold(for seconds: Double) {
+        holdUntil = CACurrentMediaTime() + seconds
     }
 
     /// Rows only report heights that change, so the ones that stay keep theirs.
@@ -955,7 +1004,7 @@ final class AccompanistScroller {
         let next: Double = destination(of: target)
         guard abs(next - old) >= AccompanistScroller.threshold else { return }
         destination = next
-        if snapping {
+        if snapping || CACurrentMediaTime() < holdUntil {
             snap(to: next)
         } else {
             let now: CFTimeInterval = CACurrentMediaTime()
@@ -991,8 +1040,11 @@ final class AccompanistScroller {
         positions = Array(repeating: base, count: heights.count)
         velocities = Array(repeating: 0, count: heights.count)
         trailing = false
-        if offsets.contains(where: { (offset: CGFloat) -> Bool in offset != 0 }) || offsets.count != heights.count {
-            offsets = Array(repeating: 0, count: heights.count)
+        if offsets.count != heights.count {
+            offsets = heights.indices.map { (_: Int) -> AccompanistOffset in AccompanistOffset() }
+        }
+        for offset in offsets where offset.y != 0 {
+            offset.y = 0
         }
     }
 
@@ -1092,9 +1144,11 @@ final class AccompanistScroller {
         }
         if trailing {
             advance(dt)
-            let next: [CGFloat] = positions.map { (p: Double) -> CGFloat in CGFloat(base - p) }
-            if next != offsets {
-                offsets = next
+            for (row, p) in positions.enumerated() where row < offsets.count {
+                let y: CGFloat = CGFloat(base - p)
+                if offsets[row].y != y {
+                    offsets[row].y = y
+                }
             }
         }
         if leader == nil && !trailing {
@@ -1220,6 +1274,11 @@ struct AccompanistLyricsLines: View {
             }
             // Fills the panel: the lines are laid out for its width, so an empty stack must not size it.
             .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                AccompanistScrollViewProbe { (view: UIScrollView) in
+                    scroller.scrollView = view
+                }
+            }
             .padding(.horizontal, margin)
             .padding(.top, anchorY)
             .padding(.bottom, size.height + 100)
@@ -1257,6 +1316,13 @@ struct AccompanistLyricsLines: View {
             } else {
                 scroller.jump(index: next.index, end: next.end)
             }
+        }
+        .onChange(of: [showsRomanization, showsTranslation, showsFurigana]) {
+            // The reveal spring settles in about 0.7 s.
+            scroller.hold(for: 1)
+        }
+        .onChange(of: lines.map { (line: LyricLine) -> [String?] in [line.translation] + line.background.map { (vocal: LyricLine) -> String? in vocal.translation } }) {
+            scroller.hold(for: 1)
         }
         .onChange(of: AccompanistPlacement(revision: revision, height: size.height, focus: style.focus, spacing: style.spacing, duration: style.scrollSeconds)) {
             scroller.configure(viewport: size.height, anchor: anchorY, spacing: style.spacing, duration: style.scrollSeconds)
@@ -1309,8 +1375,12 @@ struct AccompanistLyricsLines: View {
         }
         .animation(.easeInOut(duration: 0.2), value: manual)
         .onAppear {
-            scroller.scroll = { (y: CGFloat) in
-                position.scrollTo(y: y)
+            scroller.scroll = { [scroller] (y: CGFloat) in
+                if let view: UIScrollView = scroller.scrollView {
+                    view.setContentOffset(CGPoint(x: view.contentOffset.x, y: y - view.adjustedContentInset.top), animated: false)
+                } else {
+                    position.scrollTo(y: y)
+                }
             }
         }
         .onDisappear {
@@ -1550,33 +1620,33 @@ private struct AccompanistItemView: View, Equatable {
     private func captions(romanization: String?, translation: String?, text: AccompanistText, rightAligned: Bool) -> some View {
         let romanized: Bool = showsRomanization && romanization != nil
         let translated: Bool = showsTranslation && translation != nil
-        // Left-aligned under the line's left edge, a right-hand line's too.
-        let left: CGFloat = rightAligned ? (text.rows.map { (row: AccompanistRow) -> CGFloat in row.x }.min() ?? 0) : 0
         let arriving: AnyTransition = .modifier(active: AccompanistRevealing(progress: 0), identity: AccompanistRevealing(progress: 1))
         // Kept laid out, as Android keeps them: each opens its height on the reveal spring, scaled and faded
         // about its centre, so the line grows smoothly instead of jumping; so does a translation arriving.
-        VStack(alignment: HorizontalAlignment.leading, spacing: 0) {
+        // As Android's: wrapped at the line's own width and set to its side, the side its rows are on.
+        VStack(alignment: rightAligned ? HorizontalAlignment.trailing : HorizontalAlignment.leading, spacing: 0) {
             if let romanization {
-                caption(romanization, size: 20 * style.romanizationScale, weight: Font.Weight.semibold, opacity: 1, width: text.width - left, rightAligned: false)
+                caption(romanization, size: 20 * style.romanizationScale, weight: Font.Weight.semibold, opacity: 1, text: text, rightAligned: rightAligned)
                     .modifier(AccompanistRevealing(progress: romanized ? 1 : 0))
                     .transition(arriving)
             }
             if let translation {
-                caption(translation, size: 18 * style.translationScale, weight: Font.Weight.bold, opacity: 0.6, width: text.width - left, rightAligned: rightAligned)
+                caption(translation, size: 18 * style.translationScale, weight: Font.Weight.bold, opacity: 0.6, text: text, rightAligned: rightAligned)
                     .modifier(AccompanistRevealing(progress: translated ? 1 : 0))
                     .transition(arriving)
             }
         }
-        .padding(.leading, left)
         .padding(.top, romanized || translated ? 8 : 0)
     }
 
-    private func caption(_ text: String, size: CGFloat, weight: Font.Weight, opacity: Double, width: CGFloat, rightAligned: Bool) -> some View {
-        Text(verbatim: text)
+    private func caption(_ caption: String, size: CGFloat, weight: Font.Weight, opacity: Double, text: AccompanistText, rightAligned: Bool) -> some View {
+        Text(verbatim: caption)
             .font(.system(size: size, weight: weight))
             .foregroundStyle(ink.opacity(opacity))
             .multilineTextAlignment(rightAligned ? TextAlignment.trailing : TextAlignment.leading)
-            .frame(width: width, alignment: rightAligned ? Alignment.trailing : Alignment.leading)
+            .frame(maxWidth: text.layoutWidth, alignment: rightAligned ? Alignment.trailing : Alignment.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: text.width, alignment: rightAligned ? Alignment.trailing : Alignment.leading)
     }
 
     @ViewBuilder
