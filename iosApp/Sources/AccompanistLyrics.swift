@@ -77,9 +77,13 @@ struct AccompanistUnit {
     /// A joined script's whole word, drawn from `shapedOffset` and cut to the unit, so its letters keep their joined shapes.
     let shaped: String?
     let shapedOffset: CGFloat
+    /// Below 1 while a word changing row between a line's layouts fades out of one and into the other.
+    var blend: CGFloat = 1
 
-    func moved(to x: CGFloat) -> AccompanistUnit {
-        AccompanistUnit(text: text, start: start, end: end, rise: rise, x: x, width: width, swell: swell, glow: glow, effectStart: effectStart, effectDuration: effectDuration, glowStart: glowStart, pivot: pivot, rubies: rubies, caption: caption, captionX: captionX, captionWidth: captionWidth, shaped: shaped, shapedOffset: shapedOffset)
+    func moved(to x: CGFloat, blend: CGFloat = 1) -> AccompanistUnit {
+        var unit: AccompanistUnit = AccompanistUnit(text: text, start: start, end: end, rise: rise, x: x, width: width, swell: swell, glow: glow, effectStart: effectStart, effectDuration: effectDuration, glowStart: glowStart, pivot: pivot, rubies: rubies, caption: caption, captionX: captionX, captionWidth: captionWidth, shaped: shaped, shapedOffset: shapedOffset)
+        unit.blend = blend
+        return unit
     }
 }
 
@@ -102,6 +106,8 @@ struct AccompanistRow {
     /// Room for furigana above it, and for captions under it.
     let ruby: Bool
     let captioned: Bool
+    /// Below 1 while a row only one of a line's layouts has opens or closes.
+    var reveal: CGFloat = 1
 }
 
 struct AccompanistText {
@@ -123,34 +129,85 @@ struct AccompanistText {
     let captionFont: Font
     /// 0 without word captions.
     let captionHeight: CGFloat
-    /// The rows as laid out without the captions widening their words, when they wrap the same: as Android's
-    /// compact variant, the words close up as the captions go.
+    /// The rows as laid out without the captions widening their words: Android's compact variant.
     var compactRows: [AccompanistRow]? = nil
-
-    /// The rows with the captions shown by `captions`, 0 to 1.
-    func rows(at captions: CGFloat) -> [AccompanistRow] {
-        guard let compactRows, captions < 1 else { return rows }
-        guard captions > 0 else { return compactRows }
-        return zip(compactRows, rows).map { (pair: (AccompanistRow, AccompanistRow)) -> AccompanistRow in
-            let (compact, full) = pair
-            return AccompanistRow(
-                units: zip(compact.units, full.units).map { (units: (AccompanistUnit, AccompanistUnit)) -> AccompanistUnit in
-                    units.1.moved(to: units.0.x + (units.1.x - units.0.x) * captions)
-                },
-                text: full.text,
-                x: compact.x + (full.x - compact.x) * captions,
-                width: compact.width + (full.width - compact.width) * captions,
-                start: full.start,
-                sweepEnd: full.sweepEnd,
-                ruby: full.ruby,
-                captioned: full.captioned
-            )
-        }
-    }
 
     /// Its words carry their own captions, which stand in for the line's romanization.
     var captioned: Bool {
         captionHeight > 0
+    }
+
+    /// The rows with the captions shown by `captions`, 0 to 1, as Android's LineVariantTransition: a word on the
+    /// same row in both layouts slides between its places; one that changes row fades out of the one and into
+    /// the other; a row only one layout has opens or closes its height.
+    func rows(at captions: CGFloat) -> [AccompanistRow] {
+        guard let compactRows, captions < 1 else { return rows }
+        guard captions > 0 else { return compactRows }
+        let p: CGFloat = captions
+        func places(_ rows: [AccompanistRow]) -> (row: [Int], x: [CGFloat], start: [Int]) {
+            var row: [Int] = []
+            var x: [CGFloat] = []
+            var start: [Int] = []
+            for (index, each) in rows.enumerated() {
+                start.append(row.count)
+                for unit in each.units {
+                    row.append(index)
+                    x.append(each.x + unit.x)
+                }
+            }
+            return (row, x, start)
+        }
+        let full: (row: [Int], x: [CGFloat], start: [Int]) = places(rows)
+        let compact: (row: [Int], x: [CGFloat], start: [Int]) = places(compactRows)
+        guard full.row.count == compact.row.count else { return rows }
+        var bands: [AccompanistRow] = []
+        for band in 0..<max(rows.count, compactRows.count) {
+            let aligned: AccompanistRow? = band < rows.count ? rows[band] : nil
+            let plain: AccompanistRow? = band < compactRows.count ? compactRows[band] : nil
+            guard let some = aligned ?? plain else { continue }
+            let x: CGFloat
+            let width: CGFloat
+            if let aligned, let plain {
+                x = plain.x + (aligned.x - plain.x) * p
+                width = plain.width + (aligned.width - plain.width) * p
+            } else {
+                x = some.x
+                width = some.width
+            }
+            var units: [AccompanistUnit] = []
+            if let aligned {
+                for (offset, unit) in aligned.units.enumerated() {
+                    let index: Int = full.start[band] + offset
+                    if compact.row[index] == band {
+                        units.append(unit.moved(to: compact.x[index] + (full.x[index] - compact.x[index]) * p - x))
+                    } else {
+                        units.append(unit.moved(to: full.x[index] - x, blend: p))
+                    }
+                }
+            }
+            if let plain {
+                for (offset, unit) in plain.units.enumerated() {
+                    let index: Int = compact.start[band] + offset
+                    if full.row[index] != band {
+                        units.append(unit.moved(to: compact.x[index] - x, blend: 1 - p))
+                    }
+                }
+            }
+            units.sort { (lhs: AccompanistUnit, rhs: AccompanistUnit) -> Bool in lhs.start < rhs.start }
+            var row: AccompanistRow = AccompanistRow(
+                units: units,
+                text: some.text,
+                x: x,
+                width: width,
+                start: units.map { (unit: AccompanistUnit) -> Double in unit.start }.min() ?? some.start,
+                sweepEnd: units.map { (unit: AccompanistUnit) -> Double in unit.end }.max() ?? some.sweepEnd,
+                ruby: (aligned?.ruby ?? false) || (plain?.ruby ?? false),
+                captioned: (aligned?.captioned ?? false) || (plain?.captioned ?? false)
+            )
+            row.reveal = aligned == nil ? 1 - p : (plain == nil ? p : 1)
+            bands.append(row)
+        }
+        return bands
     }
 }
 
@@ -476,10 +533,8 @@ enum AccompanistLayout {
         var compactRows: [AccompanistRow]?
         if widen && pieces.contains(where: { (piece: Piece) -> Bool in piece.phonetic != nil }) {
             let compact: [AccompanistRow] = text(of: line, words: words, lead: lead, size: size, rowHeight: rowHeight, right: right, width: width, layoutWidth: layoutWidth, background: background, captionFont: captionFont, widen: false).rows
-            let same: Bool = compact.count == prepared.count && zip(compact, prepared).allSatisfy { (pair: (AccompanistRow, AccompanistRow)) -> Bool in
-                pair.0.units.count == pair.1.units.count
-            }
-            compactRows = same ? compact : nil
+            let count: (([AccompanistRow]) -> Int) = { (rows: [AccompanistRow]) -> Int in rows.reduce(0) { $0 + $1.units.count } }
+            compactRows = count(compact) == count(prepared) ? compact : nil
         }
         return AccompanistText(
             rows: prepared,
@@ -1827,11 +1882,22 @@ private struct AccompanistTextView: View, Animatable {
         let rows: [AccompanistRow] = text.rows(at: min(1, max(0, captions)))
         VStack(alignment: .leading, spacing: 0) {
             ForEach(rows.indices, id: \.self) { (index: Int) in
-                row(rows[index])
-                    .padding(.leading, rows[index].x)
+                band(rows[index])
             }
         }
         .frame(width: text.width, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func band(_ row: AccompanistRow) -> some View {
+        if row.reveal < 1 {
+            self.row(row)
+                .padding(.leading, row.x)
+                .modifier(AccompanistRevealing(progress: row.reveal, anchor: .top))
+        } else {
+            self.row(row)
+                .padding(.leading, row.x)
+        }
     }
 
     @ViewBuilder
@@ -1948,6 +2014,9 @@ private struct AccompanistTextView: View, Animatable {
         .frame(width: unit.width, height: height, alignment: .topLeading)
         .shadow(color: ink.opacity(0.4 * glow), radius: 10 * glow / scale)
         .scaleEffect(1 + 4 * unit.swell * swell * (1 - swell), anchor: UnitPoint(x: unit.pivot / max(1, unit.width), y: (top + text.rowHeight) / max(1, height)))
+        // A word changing row as the captions open or close: the reveal's scale and fade.
+        .scaleEffect(unit.blend < 1 ? 0.8 + 0.2 * unit.blend : 1)
+        .opacity(unit.blend < 1 ? Double(min(1, max(0, unit.blend / 0.65))) : 1)
         .offset(x: unit.x)
         // A render transform, not a layout offset, which would snap the 4 px rise to whole pixels.
         .transformEffect(CGAffineTransform(translationX: 0, y: lift))
