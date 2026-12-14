@@ -4,6 +4,8 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import co.touchlab.kermit.Logger
 import com.metrolist.lastfm.LastFM
+import com.metrolist.music.constants.ChineseReadingKey
+import com.metrolist.music.constants.LyricsFuriganaKey
 import com.metrolist.music.constants.AccompanistAdditiveBlendKey
 import com.metrolist.music.constants.AccompanistAutoResumeDefault
 import com.metrolist.music.constants.AccompanistAutoResumeKey
@@ -190,6 +192,7 @@ enum class BoolSetting(internal val key: Preferences.Key<Boolean>, internal val 
     LYRICS_SCROLL(LyricsScrollKey, true),
     LYRICS_GLOW(LyricsGlowEffectKey, false),
     LYRICS_ROMANIZE_CYRILLIC_BY_LINE(LyricsRomanizeCyrillicByLineKey, false),
+    LYRICS_FURIGANA(LyricsFuriganaKey, true),
     /** On by default on iOS only: the iOS lyrics view is the Accompanist port (item 69); Android keeps its own default. */
     ACCOMPANIST_LYRICS(AccompanistLyricsKey, true),
     ACCOMPANIST_BLUR(AccompanistBlurKey, true),
@@ -241,6 +244,9 @@ enum class TextSetting(internal val key: Preferences.Key<String>, internal val d
 
     /** Android's "Language:true" pairs joined by commas; a language not listed is on. */
     LYRICS_ROMANIZE_LIST(LyricsRomanizeList, ""),
+
+    /** A [com.metrolist.music.constants.ChineseReading] name: how Han characters are read. */
+    CHINESE_READING(ChineseReadingKey, "MANDARIN"),
     LISTEN_TOGETHER_USERNAME(ListenTogetherUsernameKey, ""),
 
     /** Empty when logged out. Written by [lastFmLogin] and [lastFmLogout] together with the session, never by a settings row. */
@@ -452,11 +458,8 @@ fun setLyricsProviderOrder(enabledIds: List<String>) {
 private val romanizeLanguageNames =
     listOf("Japanese", "Korean", "Chinese", "Hindi", "Punjabi", "Russian", "Ukrainian", "Serbian", "Bulgarian", "Belarusian", "Kyrgyz", "Macedonian")
 
-/**
- * The languages iOS can romanize. Japanese, Korean and Chinese go through LyricsPhonetics, which iOS
- * does not set up (its data packs are not bundled); Android's romanizer has no Punjabi.
- */
-private val iosRomanizeLanguages = listOf("Hindi", "Russian", "Ukrainian", "Serbian", "Bulgarian", "Belarusian", "Kyrgyz", "Macedonian")
+/** The languages iOS can romanize: Android's romanizer has no Punjabi. */
+private val iosRomanizeLanguages = romanizeLanguageNames - "Punjabi"
 
 data class RomanizeLanguage(val name: String, val isOn: Boolean)
 

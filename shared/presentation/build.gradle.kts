@@ -45,6 +45,32 @@ kotlin {
         }
         iosMain.dependencies {
             implementation(libs.koin.core)
+            // The readings for Japanese, Mandarin and Cantonese, as the phone bundles them.
+            implementation(libs.accompanist.lyrics.phonetics.data.japanese)
+            implementation(libs.accompanist.lyrics.phonetics.data.mandarin)
+            implementation(libs.accompanist.lyrics.phonetics.data.cantonese)
         }
     }
+}
+
+// The phonetics data packs ship only inside the Android artifacts; the iOS loader reads them from the
+// app bundle, so pregen.sh copies them out: the packs to bundle's root, their notices as a folder.
+val phoneticPacks: Configuration by configurations.creating {
+    isCanBeConsumed = false
+    isTransitive = false
+}
+
+dependencies {
+    for (language in listOf("japanese", "mandarin", "cantonese")) {
+        phoneticPacks("com.mocharealm.accompanist:lyrics-phonetics-data-$language-android:${libs.versions.accompanistLyricsPhonetics.get()}@aar")
+    }
+}
+
+tasks.register<Sync>("syncPhoneticPacks") {
+    from(phoneticPacks.map { zipTree(it) }) {
+        include("assets/*.lpd", "assets/phonetics-notices/**")
+        eachFile { path = path.removePrefix("assets/") }
+    }
+    includeEmptyDirs = false
+    into(rootProject.layout.projectDirectory.dir("iosApp/Phonetics"))
 }

@@ -124,5 +124,6 @@ app/src/main/cpp/coverart/
 iosApp/*.xcodeproj
 iosApp/Sources/Localizable.xcstrings
 iosApp/Secrets.xcconfig
+iosApp/Phonetics
 iosApp/Sources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
 iosApp/Sources/Assets.xcassets/LaunchIcon.imageset/LaunchIcon.png

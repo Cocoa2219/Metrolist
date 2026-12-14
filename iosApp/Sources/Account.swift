@@ -904,8 +904,7 @@ private struct LyricsSettingsPage: View {
         }
     }
 
-    /// Android's languages to romanize when the lyrics bring no romanization of their own. Japanese,
-    /// Korean, Chinese and furigana need the phonetics data packs, which iOS does not bundle yet.
+    /// Android's languages to romanize when the lyrics bring no romanization of their own.
     private var romanizationSection: some View {
         let stored: String = settings.text(TextSetting.lyricsRomanizeList)
         return Section {
@@ -922,6 +921,12 @@ private struct LyricsSettingsPage: View {
                 }
             }
             SettingsToggle("line_by_line_option_title", isOn: settings.binding(BoolSetting.lyricsRomanizeCyrillicByLine))
+            Picker("chinese_reading", selection: settings.binding(TextSetting.chineseReading)) {
+                Text("chinese_reading_mandarin").tag("MANDARIN")
+                Text("chinese_reading_mandarin_taiwan").tag("MANDARIN_TAIWAN")
+                Text("chinese_reading_cantonese").tag("CANTONESE")
+            }
+            SettingsToggle("lyrics_furigana", isOn: settings.binding(BoolSetting.lyricsFurigana))
         } header: {
             Text("lyrics_romanization")
         }

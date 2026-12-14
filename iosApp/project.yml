@@ -9,7 +9,16 @@ targets:
   Metrolist:
     type: application
     platform: iOS
-    sources: [Sources]
+    sources:
+      - Sources
+      # Written by the pre-gen command: the phonetics packs at the bundle's root, where their loader
+      # looks, and their licences as a folder, since every pack has its own LICENSE.
+      - path: Phonetics
+        excludes: ["phonetics-notices/**"]
+        buildPhase: resources
+      - path: Phonetics/phonetics-notices
+        type: folder
+        buildPhase: resources
     configFiles:
       Debug: Secrets.xcconfig
       Release: Secrets.xcconfig

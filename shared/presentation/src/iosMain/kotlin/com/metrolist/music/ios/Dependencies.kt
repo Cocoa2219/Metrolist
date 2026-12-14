@@ -14,6 +14,7 @@ import com.metrolist.music.listentogether.IosListenTogetherPlatform
 import com.metrolist.music.listentogether.ListenTogetherClient
 import com.metrolist.music.listentogether.ListenTogetherManager
 import com.metrolist.music.lyrics.LyricsHelper
+import com.metrolist.music.lyrics.LyricsPhonetics
 import com.metrolist.music.playback.DownloadRepository
 import com.metrolist.music.playback.IosDownloadRepository
 import com.metrolist.music.playback.IosPlayer
@@ -23,6 +24,9 @@ import com.metrolist.music.recognition.AudioRecorder
 import com.metrolist.music.recognition.IosAudioRecorder
 import com.metrolist.music.utils.NetworkConnectivityObserver
 import com.metrolist.music.utils.SyncUtils
+import com.mocharealm.accompanist.lyrics.phonetics.data.CantoneseData
+import com.mocharealm.accompanist.lyrics.phonetics.data.JapaneseData
+import com.mocharealm.accompanist.lyrics.phonetics.data.MandarinData
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -80,6 +84,10 @@ object SharedDependencies : KoinComponent {
  */
 fun doInitKoin() {
     val koin = startKoin { modules(iosModule) }.koin
+    // The packs are copied into the app bundle by syncPhoneticPacks and read on first use.
+    LyricsPhonetics.initialize(PlatformContext.INSTANCE) { packs ->
+        listOf(MandarinData.mainland(packs), MandarinData.taiwan(packs), CantoneseData.hongKong(packs), JapaneseData.japanese(packs))
+    }
     runCatching { startEqualizer() }
         .onFailure { Logger.e(it, "Dependencies") { "The equalizer could not be started" } }
     runCatching { IosPlayer.attach(koin.get(), koin.get()) }
