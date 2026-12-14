@@ -92,6 +92,8 @@ final class NowPlayingSession {
     var dragOffset: CGFloat = 0
     /// Over lyrics the controls fade after a while without a touch, as in Apple Music; a touch or a scroll brings them back.
     var controlsHidden: Bool = false
+    /// Where the scrubber is held or was let go, until the player gets there; the lyrics follow it.
+    var scrubSeconds: Double?
     /// Counts touches and scrolls, each of which restarts the wait before the controls fade.
     private(set) var inputs: Int = 0
 
@@ -1908,6 +1910,7 @@ struct NowPlayingScrubber: View {
                 track: Color.white.opacity(0.3),
                 onDrag: { (value: Double) in
                     scrub = value
+                    NowPlayingSession.shared.wake()
                 },
                 onEnded: { (value: Double) in
                     seeking = value
@@ -1920,6 +1923,12 @@ struct NowPlayingScrubber: View {
             )
             // A Listen Together guest follows the host's position.
             .allowsHitTesting(!player.isGuest)
+            .onChange(of: scrub ?? seeking) { (_: Double?, held: Double?) in
+                NowPlayingSession.shared.scrubSeconds = held.map { (value: Double) -> Double in value * duration }
+            }
+            .onDisappear {
+                NowPlayingSession.shared.scrubSeconds = nil
+            }
             .onChange(of: live) { (_: Double, now: Double) in
                 if let target: Double = seeking, abs(now - target) * duration < 2 {
                     seeking = nil

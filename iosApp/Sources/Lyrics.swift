@@ -532,10 +532,17 @@ struct LyricsLines: View {
             guard synced, shown else { return }
             for await state in IosPlayer.shared.state {
                 clock.report(position: state.positionSeconds, running: state.isPlaying && !state.isLoading)
-                let index: Int = LyricsLines.activeIndex(in: lines, at: state.positionSeconds)
+                let index: Int = LyricsLines.activeIndex(in: lines, at: NowPlayingSession.shared.scrubSeconds ?? state.positionSeconds)
                 if index != active {
                     active = index
                 }
+            }
+        }
+        .onChange(of: NowPlayingSession.shared.scrubSeconds) { (_: Double?, scrub: Double?) in
+            guard synced else { return }
+            let index: Int = LyricsLines.activeIndex(in: lines, at: scrub ?? IosPlayer.shared.state.value.positionSeconds)
+            if index != active {
+                active = index
             }
         }
         .task(id: browsing) {
@@ -600,7 +607,10 @@ final class LyricsClock {
 
     /// Runs on for at most a second past the last report, so a stalled player does not sing ahead.
     func seconds(at date: Date) -> Double {
-        running ? position + min(1, max(0, date.timeIntervalSince(reported))) : position
+        if let scrub: Double = NowPlayingSession.shared.scrubSeconds {
+            return scrub
+        }
+        return running ? position + min(1, max(0, date.timeIntervalSince(reported))) : position
     }
 }
 

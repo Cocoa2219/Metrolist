@@ -667,7 +667,10 @@ final class AccompanistClock {
     /// reports. Without it (a Connect device, a load) runs on from the last report, for at most a second.
     func ms(at date: Date) -> Double {
         let candidate: Int64
-        if let live: KotlinDouble = IosPlayer.shared.framePositionSeconds {
+        if let scrub: Double = NowPlayingSession.shared.scrubSeconds {
+            candidate = Int64((scrub * 1000).rounded())
+            jump = true
+        } else if let live: KotlinDouble = IosPlayer.shared.framePositionSeconds {
             candidate = Int64((live.doubleValue * 1000).rounded())
         } else {
             let elapsed: Double = running ? min(1, max(0, date.timeIntervalSince(reported))) : 0
@@ -1306,6 +1309,9 @@ struct AccompanistLyricsLines: View {
                 track = id
                 tick()
             }
+        }
+        .onChange(of: NowPlayingSession.shared.scrubSeconds) {
+            tick()
         }
         .task(id: AccompanistWatch(revision: revision, playing: player.isPlaying && shown)) {
             // While paused the focus only moves when the player reports, which ticks above.
