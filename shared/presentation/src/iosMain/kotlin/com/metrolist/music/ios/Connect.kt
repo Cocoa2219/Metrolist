@@ -108,6 +108,12 @@ fun selectDevice(deviceId: String) = playback.select(deviceId)
 /** Plays on this device again, taking along what the device played on plays. */
 fun selectThisDevice() = playback.select(playback.ownId)
 
+/** Shows and controls [deviceId] in Now Playing without moving what plays anywhere. */
+fun controlDevice(deviceId: String) = playback.control(deviceId)
+
+/** Shows and controls this device again; whatever plays on the other device keeps playing. */
+fun controlThisDevice() = playback.controlLocally()
+
 /** Starts this device's queue on [deviceId] and keeps playing here. */
 fun sendPlaybackTo(deviceId: String) = playback.copyTo(deviceId)
 
@@ -134,5 +140,7 @@ const val MAX_SYNC_OFFSET_MS = ConnectPlayback.MAX_OFFSET_MS
 
 /** "Playing on …", in place of the artist while the app plays on another device. */
 fun playingOnText(deviceName: String) = localizedString("connect_playing_on", deviceName)
+
+fun controllingText(deviceName: String) = localizedString("connect_controlling", deviceName)
 
 fun setRemoteVolume(deviceId: String, volume: Float) = playback.setVolume(deviceId, volume)

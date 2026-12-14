@@ -86,7 +86,7 @@ message DeviceState {
   float volume = 5;
   repeated Track queue = 6;  // current track first, then upcoming
   string group_id = 7;       // empty when not in a sync group
-  string group_leader = 8;
+  reserved 8;                // group_leader: groups have no leader since protocol 2
   repeated string group_members = 9;
   int32 sync_offset_ms = 10;
 }
@@ -117,26 +117,33 @@ message Command {
   int32 offset_ms = 9;
 }
 
-// Member -> leader (or a solo device, which then becomes leader).
+// Sync groups have no leader: every member keeps the group's membership and timeline, and any
+// member that changes playback sends the new timeline to the others.
+
+// Asks any member to add the sender to its group, or a device in no group to start one with it.
 message GroupJoin {}
 
+// Sent to every other member by a member that leaves.
 message GroupLeave {}
 
-// Leader -> members.
+// The members, sent to every member when one joins; receivers add the members they lack.
 message GroupState {
   string group_id = 1;
-  string leader_id = 2;
-  repeated string member_ids = 3;  // join order, leader first
+  reserved 2;                      // leader_id
+  repeated string member_ids = 3;
+  string joined = 4;               // the device that just joined
 }
 
-// Leader -> members: where the group's playback is.
+// Where the group's playback is. The newest (version, author) wins.
 message GroupSync {
   string group_id = 1;
   repeated Track queue = 2;  // current track first
   bool playing = 3;
   int64 position_ms = 4;
-  int64 leader_time = 5;     // leader elapsedRealtime when position_ms was true
+  int64 sender_time = 5;     // sender elapsedRealtime when position_ms was true
   float speed = 6;
+  int64 version = 7;         // Lamport counter of the change
+  string author = 8;         // the member that made the change
 }
 
 message DeviceInfo {
