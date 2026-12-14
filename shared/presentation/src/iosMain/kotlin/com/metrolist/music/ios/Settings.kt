@@ -2,9 +2,20 @@ package com.metrolist.music.ios
 
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.floatPreferencesKey
 import co.touchlab.kermit.Logger
 import com.metrolist.lastfm.LastFM
+import com.metrolist.music.constants.AiProviderKey
 import com.metrolist.music.constants.ChineseReadingKey
+import com.metrolist.music.constants.DeeplApiKey
+import com.metrolist.music.constants.DeeplFormalityKey
+import com.metrolist.music.constants.OpenRouterApiKey
+import com.metrolist.music.constants.OpenRouterBaseUrlKey
+import com.metrolist.music.constants.OpenRouterDefaultBaseUrl
+import com.metrolist.music.constants.OpenRouterDefaultModel
+import com.metrolist.music.constants.OpenRouterModelKey
+import com.metrolist.music.constants.TranslateLanguageKey
+import com.metrolist.music.constants.TranslateModeKey
 import com.metrolist.music.constants.LyricsFuriganaKey
 import com.metrolist.music.constants.AccompanistAdditiveBlendKey
 import com.metrolist.music.constants.AccompanistAutoResumeDefault
@@ -247,6 +258,22 @@ enum class TextSetting(internal val key: Preferences.Key<String>, internal val d
 
     /** A [com.metrolist.music.constants.ChineseReading] name: how Han characters are read. */
     CHINESE_READING(ChineseReadingKey, "MANDARIN"),
+
+    /** AI lyrics translation, with Android's keys and defaults; set the provider with [setAiProvider]. */
+    AI_PROVIDER(AiProviderKey, "OpenRouter"),
+    AI_API_KEY(OpenRouterApiKey, ""),
+    AI_BASE_URL(OpenRouterBaseUrlKey, OpenRouterDefaultBaseUrl),
+    AI_MODEL(OpenRouterModelKey, OpenRouterDefaultModel),
+
+    /** A language code, such as "en". */
+    TRANSLATE_LANGUAGE(TranslateLanguageKey, "en"),
+
+    /** Literal (the meaning) or Transcribed (the sound, in the target script). */
+    TRANSLATE_MODE(TranslateModeKey, "Literal"),
+    DEEPL_API_KEY(DeeplApiKey, ""),
+
+    /** default, more or less. */
+    DEEPL_FORMALITY(DeeplFormalityKey, "default"),
     LISTEN_TOGETHER_USERNAME(ListenTogetherUsernameKey, ""),
 
     /** Empty when logged out. Written by [lastFmLogin] and [lastFmLogout] together with the session, never by a settings row. */
@@ -283,6 +310,10 @@ enum class FloatSetting(internal val key: Preferences.Key<Float>, internal val d
 
     /** In points; the iOS lyric line is a large title, Android's default is 24. */
     LYRICS_TEXT_SIZE(LyricsTextSizeKey, 38f),
+
+    /** iOS only: multiples of the romanization's and the translation's own sizes under the lyrics. */
+    LYRICS_ROMANIZATION_SCALE(floatPreferencesKey("lyricsRomanizationScale"), 1f),
+    LYRICS_TRANSLATION_SCALE(floatPreferencesKey("lyricsTranslationScale"), 1f),
 
     /** A multiple of the text's own line height. */
     LYRICS_LINE_SPACING(LyricsLineSpacingKey, 1.3f),
@@ -484,4 +515,26 @@ fun romanizeLanguages(stored: String): List<RomanizeLanguage> {
 fun romanizeListWith(stored: String, name: String, isOn: Boolean): String {
     val states = romanizeStates(stored) + (name to isOn)
     return romanizeLanguageNames.joinToString(",") { "$it:${states.getValue(it)}" }
+}
+
+/** Android's AI providers, in its order, with the endpoint each is reached at; Custom keeps the one typed in. */
+private val aiEndpoints = linkedMapOf(
+    "OpenRouter" to OpenRouterDefaultBaseUrl,
+    "OpenAI" to "https://api.openai.com/v1/chat/completions",
+    "Perplexity" to "https://api.perplexity.ai/chat/completions",
+    "Claude" to "https://api.anthropic.com/v1/messages",
+    "Gemini" to "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    "XAi" to "https://api.x.ai/v1/chat/completions",
+    "Mistral" to "https://api.mistral.ai/v1/chat/completions",
+    "Inception" to "https://api.inceptionlabs.ai/v1/chat/completions",
+    "DeepL" to "https://api.deepl.com/v2/translate",
+    "Custom" to "",
+)
+
+val aiProviders: List<String> get() = aiEndpoints.keys.toList()
+
+/** Sets the provider and, but for Custom, its endpoint: a key must not go to another provider's URL. */
+fun setAiProvider(provider: String) {
+    setText(TextSetting.AI_PROVIDER, provider)
+    aiEndpoints[provider]?.takeIf { it.isNotEmpty() }?.let { setText(TextSetting.AI_BASE_URL, it) }
 }

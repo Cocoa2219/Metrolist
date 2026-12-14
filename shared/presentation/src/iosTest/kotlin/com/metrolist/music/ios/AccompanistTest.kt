@@ -1,6 +1,8 @@
 package com.metrolist.music.ios
 
 import com.metrolist.music.lyrics.LyricsEntry
+import com.metrolist.music.lyrics.StoredTranslation
+import com.metrolist.music.lyrics.StoredTranslations
 import com.metrolist.music.lyrics.WordTimestamp
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -64,5 +66,24 @@ class AccompanistTest {
         assertEquals(listOf("(oh) "), background.words.map { it.text })
         assertTrue(background.isEnd)
         assertEquals(14.0, lines[1].endSeconds)
+    }
+
+    @Test
+    fun putsAiTranslationsOnTheNonBlankLinesInOrder() {
+        val entries =
+            listOf(
+                LyricsEntry.HEAD_LYRICS_ENTRY,
+                LyricsEntry(1000, "Hello there", listOf(WordTimestamp("Hello", 1.0, 1.5), WordTimestamp("there", 1.5, 2.0))),
+                LyricsEntry(1800, "(oh)", listOf(WordTimestamp("(oh)", 1.8, 2.4)), isBackground = true),
+                LyricsEntry(9000, ""),
+                LyricsEntry(9000, "Plain line"),
+            )
+        val stored = StoredTranslations(listOf(StoredTranslation("ko", "Literal", listOf("안녕", "(오)", "평범한 줄"))), selected = 0)
+        val lines = entries.toSyncedLines(entries.translations(stored))
+        assertEquals("안녕", lines[0].translation)
+        assertEquals("(오)", lines[0].background.single().translation)
+        assertEquals("평범한 줄", lines[1].translation)
+        val off = entries.toSyncedLines(entries.translations(stored.copy(shown = false)))
+        assertEquals(null, off[0].translation)
     }
 }

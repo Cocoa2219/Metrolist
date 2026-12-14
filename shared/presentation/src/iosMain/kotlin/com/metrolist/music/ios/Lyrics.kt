@@ -9,6 +9,8 @@ import com.metrolist.music.lyrics.LyricsEntry
 import com.metrolist.music.lyrics.LyricsPhonetics
 import com.metrolist.music.lyrics.LyricsQuality
 import com.metrolist.music.lyrics.LyricsUtils
+import com.metrolist.music.lyrics.StoredTranslations
+import com.metrolist.music.lyrics.storedTranslations
 import com.metrolist.music.lyrics.isTtml
 import com.metrolist.music.lyrics.lyricsQuality
 import com.metrolist.music.lyrics.lyricsTextLooksSynced
@@ -67,19 +69,47 @@ data class LyricsState(
  */
 fun lyrics(trackId: String): Flow<LyricsState> =
     combine(
-        // Romanized before the offset, so a timing step does not romanize the song again.
-        combine(storedLyrics(trackId), romanizeOptions()) { state, options ->
-            try {
-                withContext(Dispatchers.Default) { state.romanized(options).captioned(options.furigana) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Logger.w("Could not romanize the lyrics of $trackId", e, "Lyrics")
-                state
+        // Romanized before the offset, so a timing step does not romanize the song again; nor does a
+        // translation arriving or being turned off, which is put back on the lines afterwards.
+        flow {
+            var romanizedFrom: Pair<LyricsState, RomanizeOptions>? = null
+            var romanized: LyricsState? = null
+            combine(storedLyrics(trackId), romanizeOptions()) { state, options -> state to options }.collect { (state, options) ->
+                val bare = state.withoutTranslations()
+                if (romanizedFrom != bare to options) {
+                    romanized =
+                        try {
+                            withContext(Dispatchers.Default) { bare.romanized(options).captioned() }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Logger.w("Could not romanize the lyrics of $trackId", e, "Lyrics")
+                            bare
+                        }
+                    romanizedFrom = bare to options
+                }
+                emit(romanized!!.withTranslationsOf(state))
             }
         },
         lyricsOffset(trackId),
     ) { state, offset -> state.shifted(offset) }
+
+private fun LyricLine.withoutTranslation(): LyricLine =
+    copy(translation = null, background = background.map { it.copy(translation = null) })
+
+private fun LyricsState.withoutTranslations(): LyricsState = copy(lines = lines.map { it.withoutTranslation() })
+
+/** [source]'s translations on these lines, which were made from the same lines without them. */
+private fun LyricsState.withTranslationsOf(source: LyricsState): LyricsState =
+    copy(
+        lines = lines.mapIndexed { index, line ->
+            val from = source.lines.getOrNull(index)?.takeIf { it.text == line.text } ?: return@mapIndexed line
+            line.copy(
+                translation = from.translation,
+                background = line.background.mapIndexed { b, vocal -> vocal.copy(translation = from.background.getOrNull(b)?.translation) },
+            )
+        },
+    )
 
 /** The shown track when it is [trackId]: on this device, or on the Connect device the app plays on. */
 private fun shownMetadata(trackId: String): MediaMetadata? = IosPlayer.state.value.current?.takeIf { it.id == trackId }?.toMediaMetadata()
@@ -129,12 +159,12 @@ suspend fun refetchLyrics(trackId: String) {
     database.lyrics(trackId).first()?.let { database.delete(it) }
 }
 
-private data class RomanizeOptions(val languages: List<String>, val byLine: Boolean, val furigana: Boolean)
+private data class RomanizeOptions(val languages: List<String>, val byLine: Boolean)
 
 private fun romanizeOptions(): Flow<RomanizeOptions> =
     settingsSnapshots()
         .map {
-            RomanizeOptions(it.romanizedLanguages(), it.isOn(BoolSetting.LYRICS_ROMANIZE_CYRILLIC_BY_LINE), it.isOn(BoolSetting.LYRICS_FURIGANA))
+            RomanizeOptions(it.romanizedLanguages(), it.isOn(BoolSetting.LYRICS_ROMANIZE_CYRILLIC_BY_LINE))
         }
         .distinctUntilChanged()
 
@@ -157,9 +187,10 @@ private suspend fun LyricsState.romanized(options: RomanizeOptions): LyricsState
 /**
  * Android's Accompanist captions: a romanized Japanese, Chinese or Korean line is captioned word by
  * word by the phonetics engine instead of as a whole, long timed pieces split into words that read on
- * their own; other romanized lines keep the source's word romanization. Japanese songs get furigana.
+ * their own; other romanized lines keep the source's word romanization. Japanese songs get furigana,
+ * always: the lyrics show or hide it themselves, so that turning it on or off animates.
  */
-private fun LyricsState.captioned(furigana: Boolean): LyricsState {
+private fun LyricsState.captioned(): LyricsState {
     if (!isSynced || lines.isEmpty()) return this
     val japaneseSong = lines.any { line -> line.text.any(::isKana) }
     fun LyricLine.captioned(): LyricLine {
@@ -167,7 +198,7 @@ private fun LyricsState.captioned(furigana: Boolean): LyricsState {
         val captionedWords = if (tag != null && words.isNotEmpty()) engineCaptions(tag) else words
         val rubyText = if (captionedWords.isEmpty()) text else captionedWords.joinToString("") { it.text }
         val ruby =
-            if (furigana && japaneseSong) {
+            if (japaneseSong) {
                 LyricsPhonetics.furigana(rubyText).map { LyricRuby(it.start, it.end, it.reading) }
             } else {
                 emptyList()
@@ -326,7 +357,13 @@ suspend fun saveLyrics(trackId: String, lyrics: String, provider: String?) {
 private fun LyricsEntity.toState(): LyricsState {
     val entries = parseLyricsEntries(lyrics)
     val isSynced = entries.firstOrNull() === LyricsEntry.HEAD_LYRICS_ENTRY
-    val lines = if (isSynced) entries.toSyncedLines() else entries.filter { it.text.isNotBlank() }.map { LyricLine(-1.0, it.text) }
+    val translations = entries.translations(storedTranslations())
+    val lines =
+        if (isSynced) {
+            entries.toSyncedLines(translations)
+        } else {
+            entries.indices.filter { entries[it].text.isNotBlank() }.map { LyricLine(-1.0, entries[it].text, translation = translations[it]) }
+        }
     return LyricsState(isLoading = false, lines = lines, isSynced = isSynced, provider = provider)
 }
 
@@ -335,7 +372,7 @@ private fun LyricsEntity.toState(): LyricsState {
  * background vocals with words go under the last line with words, unless a line without words came
  * between; without such a line they are ordinary lines.
  */
-internal fun List<LyricsEntry>.toSyncedLines(): List<LyricLine> {
+internal fun List<LyricsEntry>.toSyncedLines(translations: List<String?>? = null): List<LyricLine> {
     val lines = mutableListOf<LyricLine>()
     var lastMain = -1
     forEachIndexed { index, entry ->
@@ -353,7 +390,7 @@ internal fun List<LyricsEntry>.toSyncedLines(): List<LyricLine> {
                 words,
                 end / 1000.0,
                 entry.agent == "v2",
-                translation = entry.sourceTranslation?.takeIf { it.isNotBlank() },
+                translation = (if (translations != null) translations.getOrNull(index) else entry.sourceTranslation)?.takeIf { it.isNotBlank() },
                 romanization = entry.romanization(),
             )
         val main = lines.getOrNull(lastMain)
@@ -371,6 +408,17 @@ internal fun List<LyricsEntry>.toSyncedLines(): List<LyricLine> {
 }
 
 private const val LAST_LINE_MS = 5000L
+
+/**
+ * Each entry's translation, as LyricsTranslationHelper shows it: the selected AI translation, whose lines
+ * are the non-blank entries' in order (background ones included), else the lyrics' own; none when off.
+ */
+internal fun List<LyricsEntry>.translations(stored: StoredTranslations): List<String?> {
+    val active = stored.active
+    if (active == null) return map { if (stored.shown) it.sourceTranslation else null }
+    var next = 0
+    return map { entry -> if (entry.text.isBlank()) null else active.lines.getOrNull(next++) ?: entry.sourceTranslation }
+}
 
 /** The source's line romanization, else its words' own, joined; none that only repeats the line. */
 private fun LyricsEntry.romanization(): String? =
