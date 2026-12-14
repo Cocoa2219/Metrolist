@@ -814,16 +814,22 @@ fun MediaMetadata.toTrack() =
         duration_ms = duration * 1000L,
         thumbnail = thumbnailUrl.orEmpty(),
         is_video = isVideoSong,
+        artists = artists.map { com.metrolist.music.connect.proto.Artist(id = it.id.orEmpty(), name = it.name) },
+        album_id = album?.id.orEmpty(),
     )
 
 fun Track.toMediaMetadata() =
     MediaMetadata(
         id = id,
         title = title,
-        artists = listOf(MediaMetadata.Artist(id = null, name = artist)),
+        artists =
+            artists
+                .map { MediaMetadata.Artist(id = it.id.takeIf(String::isNotEmpty), name = it.name) }
+                .ifEmpty { listOf(MediaMetadata.Artist(id = null, name = artist)) },
         duration = (duration_ms / 1000).toInt(),
         thumbnailUrl = thumbnail.takeIf(String::isNotEmpty),
-        album = album.takeIf(String::isNotEmpty)?.let { MediaMetadata.Album(id = "", title = it) },
+        // Without an id the album could be picked but not opened.
+        album = album_id.takeIf(String::isNotEmpty)?.let { MediaMetadata.Album(id = it, title = album) },
         musicVideoType = if (is_video) "MUSIC_VIDEO_TYPE_OMV" else null,
     )
 
