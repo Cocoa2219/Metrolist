@@ -216,7 +216,8 @@ object LyricsPhonetics : PhoneticProvider {
             while (i < ranges.size) {
                 var j = i
                 var latin = syllableFormatter.formatRange(parsed, ranges[i])
-                while (latin == null && j + 1 < ranges.size && ranges[j].end == ranges[j + 1].start) {
+                // "_" ends a reading cut before a small tsu ("a_" of "あっ"): read on with the next one too.
+                while ((latin == null || latin.endsWith('_')) && j + 1 < ranges.size && ranges[j].end == ranges[j + 1].start) {
                     j++
                     latin = syllableFormatter.formatRange(parsed, TextRange(ranges[i].start, ranges[j].end))
                 }

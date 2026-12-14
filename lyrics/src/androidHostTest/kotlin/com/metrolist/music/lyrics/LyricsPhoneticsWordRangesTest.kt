@@ -66,4 +66,15 @@ class LyricsPhoneticsWordRangesTest {
         assertEquals(listOf("tameratta", null), projections.map { it.phonetic })
         assertEquals(listOf(true, true), projections.map { it.aligned })
     }
+
+    @Test
+    fun aSyllableCutBeforeASmallTsuIsReadWithTheNext() {
+        val text = "あった"
+        val request = PhoneticRequest(
+            text,
+            listOf(PhoneticLanguageHint(PhoneticTextRange(0, text.length), LyricsPhonetics.JAPANESE)),
+            text.indices.map { PhoneticTextRange(it, it + 1) },
+        )
+        assertEquals(listOf("atta", null, null), LyricsPhonetics.resolve(request).projections.map { it.phonetic })
+    }
 }
