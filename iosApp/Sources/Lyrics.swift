@@ -362,7 +362,8 @@ enum LyricsFont {
         if let cached: UIFont = fonts[key] {
             return cached
         }
-        let font: UIFont = UIFont.systemFont(ofSize: size, weight: UIFont.Weight.heavy)
+        // Pretendard (bundled) for Latin, Hangul and kana alike; the system's for what it lacks.
+        let font: UIFont = UIFont(name: "Pretendard-ExtraBold", size: size) ?? UIFont.systemFont(ofSize: size, weight: UIFont.Weight.heavy)
         guard !names.isEmpty else {
             fonts[key] = font
             return font
@@ -376,31 +377,19 @@ enum LyricsFont {
         return made
     }
 
-    /// Each script lists its heaviest weight first and a lighter one the system may have instead.
+    /// Pretendard has no Han characters: Japanese ones from Hiragino, Chinese ones from PingFang, heaviest first.
     private static func cascadeNames(_ text: String) -> [String] {
         var kana: Bool = false
-        var hangul: Bool = false
         var han: Bool = false
         for scalar: Unicode.Scalar in text.unicodeScalars {
             switch scalar.value {
             case 0x3040...0x30FF: kana = true
-            case 0xAC00...0xD7AF, 0x1100...0x11FF, 0x3130...0x318F: hangul = true
             case 0x4E00...0x9FFF, 0x3400...0x4DBF: han = true
             default: break
             }
         }
-        if kana {
-            return ["HiraginoSans-W7", "HiraginoSans-W6"]
-        }
-        var names: [String] = []
-        if hangul {
-            // Bundled: on iOS Apple SD Gothic Neo stops at Bold, which reads light beside SF Heavy.
-            names += ["Pretendard-ExtraBold", "AppleSDGothicNeo-Bold"]
-        }
-        if han {
-            names.append("PingFangSC-Semibold")
-        }
-        return names
+        guard han else { return [] }
+        return kana ? ["HiraginoSans-W7", "HiraginoSans-W6"] : ["PingFangSC-Semibold"]
     }
 
     static func font(size: CGFloat, text: String) -> Font {

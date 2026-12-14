@@ -19,7 +19,7 @@ targets:
       - path: Phonetics/phonetics-notices
         type: folder
         buildPhase: resources
-      # Pretendard (SIL OFL): the system's Korean font stops at Bold, too light beside SF Heavy lyrics.
+      # Pretendard (SIL OFL), the lyrics' font: the system's Korean font stops at Bold, too light for them.
       - path: Fonts
         buildPhase: resources
     configFiles:
