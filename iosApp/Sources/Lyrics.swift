@@ -19,6 +19,8 @@ struct LyricsView: View {
     @State private var sheet: LyricsSheet?
     @AppStorage("lyrics.showsTranslation") private var showsTranslation: Bool = true
     @AppStorage("lyrics.showsRomanization") private var showsRomanization: Bool = true
+    /// An AI translation of this track under way, done or failed.
+    @State private var translating: LyricsTranslationState?
 
     /// Opens on the lyrics last shown for this track, if any, rather than on the loading state.
     init(margin: CGFloat = Theme.Spacing.nowPlayingMargin) {
@@ -40,7 +42,7 @@ struct LyricsView: View {
                     present { (track: PlayerTrack) -> LyricsSheet in LyricsSheet.search(track) }
                 }
             } else if synced && AppSettings.shared.isOn(BoolSetting.accompanistLyrics) {
-                AccompanistLyricsLines(lines: lines, showsTranslation: showsTranslation, showsRomanization: showsRomanization, margin: max(margin, 16), onShare: { (line: LyricLine) in share(from: line) })
+                AccompanistLyricsLines(lines: lines, showsTranslation: showsTranslation, showsRomanization: showsRomanization, showsFurigana: AppSettings.shared.isOn(BoolSetting.lyricsFurigana), margin: max(margin, 16), onShare: { (line: LyricLine) in share(from: line) })
                     // On under the controls, which are drawn over it.
                     .padding(.bottom, -controlsInset)
             } else {
@@ -57,6 +59,22 @@ struct LyricsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .topTrailing) {
             buttons
+        }
+        .overlay(alignment: .top) {
+            translationNotice
+                .padding(.top, NowPlayingMetrics.hitTarget + 8)
+                .animation(.smooth(duration: 0.3), value: translating)
+        }
+        .task(id: player.currentID) {
+            translating = nil
+            guard let id: String = player.currentID else { return }
+            for await state in TranslationKt.lyricsTranslation(trackId: id) {
+                // A translation that arrives is shown, even if translations were turned off.
+                if state.done && !showsTranslation {
+                    showsTranslation = true
+                }
+                translating = state
+            }
         }
         // Kept subscribed while closed once this track's lyrics are cached, so a reopen does not look them up again.
         .task(id: LyricsRequest(track: player.currentID, attempt: attempt, shown: shown || NowPlayingSession.shared.lyrics?.id == player.currentID)) {
@@ -127,6 +145,10 @@ struct LyricsView: View {
             if lines.contains(where: { (line: LyricLine) -> Bool in line.romanization != nil }) {
                 LyricsCircleToggle(isOn: $showsRomanization, systemImage: "character.phonetic", label: "lyrics_romanize_chip")
             }
+            // Furigana is laid out by Accompanist only.
+            if synced && AppSettings.shared.isOn(BoolSetting.accompanistLyrics) && lines.contains(where: { (line: LyricLine) -> Bool in !line.furigana.isEmpty }) {
+                LyricsCircleToggle(isOn: AppSettings.shared.binding(BoolSetting.lyricsFurigana), systemImage: "textformat.characters", label: "lyrics_furigana_chip")
+            }
             if lines.contains(where: { (line: LyricLine) -> Bool in line.translation != nil }) {
                 LyricsCircleToggle(isOn: $showsTranslation, systemImage: "translate", label: "lyrics_translation")
             }
@@ -158,6 +180,15 @@ struct LyricsView: View {
                     Image(systemName: "timer")
                 }
                 .disabled(lines.isEmpty || !synced)
+            }
+            Section {
+                Button {
+                    guard let id: String = player.currentID else { return }
+                    TranslationKt.translateLyrics(trackId: id)
+                } label: {
+                    Label("translate_with_ai", systemImage: "character.bubble")
+                }
+                .disabled(lines.isEmpty || translating?.translating == true)
             }
             Section {
                 Button(action: copyAll) {
@@ -231,6 +262,42 @@ struct LyricsView: View {
     private func retry() {
         status = LyricsStatus.loading
         attempt += 1
+    }
+
+    /// Android's translation status: while it works, and briefly once done or failed.
+    @ViewBuilder
+    private var translationNotice: some View {
+        if let state: LyricsTranslationState = translating, state.translating || state.done || state.error != nil {
+            HStack(spacing: 8) {
+                if state.translating {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(Color.white)
+                    Text("ai_translating_lyrics")
+                } else if let error: String = state.error {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                    Text(LocalizedStringKey(error))
+                } else {
+                    Image(systemName: "checkmark")
+                    Text("ai_lyrics_translated")
+                }
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(Color.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .glassEffect(.regular, in: .capsule)
+            .transition(.opacity.combined(with: .scale(scale: 0.9)))
+            .task(id: state.error) {
+                // An error is not cleared by the helper; it goes after a while, as the success notice does.
+                guard state.error != nil else { return }
+                try? await Task.sleep(for: .seconds(4))
+                if !Task.isCancelled {
+                    translating = nil
+                }
+            }
+            .accessibilityElement(children: .combine)
+        }
     }
 
     /// Forgets the stored answer and looks again, also when nothing was stored to forget.
@@ -762,10 +829,10 @@ struct LyricsLineLabel: View {
         VStack(alignment: position == "CENTER" ? HorizontalAlignment.center : (position == "RIGHT" ? HorizontalAlignment.trailing : HorizontalAlignment.leading), spacing: 4) {
             line
             if let romanization {
-                caption(romanization, size: 0.62)
+                caption(romanization, size: 0.62 * CGFloat(AppSettings.shared.float(FloatSetting.lyricsRomanizationScale)))
             }
             if let translation {
-                caption(translation, size: 0.55)
+                caption(translation, size: 0.55 * CGFloat(AppSettings.shared.float(FloatSetting.lyricsTranslationScale)))
             }
         }
         .lineSpacing(lineSpacing)

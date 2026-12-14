@@ -836,6 +836,7 @@ private struct LyricsSettingsPage: View {
             accompanistSection
             languageSection
             romanizationSection
+            translationSection
             behaviorSection
         }
         .navigationTitle("lyrics")
@@ -901,6 +902,72 @@ private struct LyricsSettingsPage: View {
         Section {
             SettingsToggle("lyrics_romanize_title", isOn: $showsRomanization)
             SettingsToggle("lyrics_translation", isOn: $showsTranslation)
+            SettingsStepper(title: "lyrics_romanization_size", suffix: " %", range: 70...160, step: 10, value: percent(FloatSetting.lyricsRomanizationScale))
+            SettingsStepper(title: "lyrics_translation_size", suffix: " %", range: 70...160, step: 10, value: percent(FloatSetting.lyricsTranslationScale))
+        }
+    }
+
+    /// A multiple stored as a float, shown as a percentage.
+    private func percent(_ setting: FloatSetting) -> Binding<Int> {
+        Binding<Int>(
+            get: { Int((settings.float(setting) * 100).rounded()) },
+            set: { (value: Int) in settings.set(setting, to: Float(value) / 100) }
+        )
+    }
+
+    /// Android's target languages for AI translation.
+    private static let translationLanguages: [String] = [
+        "en", "es", "fr", "de", "it", "pt", "ru", "ja", "ko", "zh", "ar", "hi", "bn", "pa", "tr", "vi", "th", "id", "pl", "nl", "sv", "uk"
+    ]
+
+    /// Android's AI settings: the provider and its key, the model, the language and the mode.
+    private var translationSection: some View {
+        let provider: String = settings.text(TextSetting.aiProvider)
+        return Section {
+            Picker("ai_provider", selection: Binding<String>(
+                get: { settings.text(TextSetting.aiProvider) },
+                set: { (value: String) in SettingsKt.setAiProvider(provider: value) }
+            )) {
+                ForEach(SettingsKt.aiProviders, id: \.self) { (name: String) in
+                    Text(verbatim: name).tag(name)
+                }
+            }
+            if provider == "DeepL" {
+                SecureField("ai_api_key", text: settings.binding(TextSetting.deeplApiKey))
+                Picker("ai_deepl_formality", selection: settings.binding(TextSetting.deeplFormality)) {
+                    Text("ai_deepl_formality_default").tag("default")
+                    Text("ai_deepl_formality_more").tag("more")
+                    Text("ai_deepl_formality_less").tag("less")
+                }
+            } else {
+                SecureField("ai_api_key", text: settings.binding(TextSetting.aiApiKey))
+                LabeledContent("ai_model") {
+                    TextField("ai_model", text: settings.binding(TextSetting.aiModel))
+                        .multilineTextAlignment(.trailing)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                if provider == "Custom" {
+                    LabeledContent("ai_base_url") {
+                        TextField("ai_base_url", text: settings.binding(TextSetting.aiBaseUrl))
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                    }
+                }
+                Picker("ai_translation_mode", selection: settings.binding(TextSetting.translateMode)) {
+                    Text("ai_translation_literal").tag("Literal")
+                    Text("ai_translation_transcribed").tag("Transcribed")
+                }
+            }
+            Picker("ai_target_language", selection: settings.binding(TextSetting.translateLanguage)) {
+                ForEach(LyricsSettingsPage.translationLanguages, id: \.self) { (code: String) in
+                    Text(verbatim: Locale.current.localizedString(forLanguageCode: code) ?? code).tag(code)
+                }
+            }
+        } header: {
+            Text("ai_lyrics_translation")
         }
     }
 
