@@ -77,6 +77,10 @@ struct AccompanistUnit {
     /// A joined script's whole word, drawn from `shapedOffset` and cut to the unit, so its letters keep their joined shapes.
     let shaped: String?
     let shapedOffset: CGFloat
+
+    func moved(to x: CGFloat) -> AccompanistUnit {
+        AccompanistUnit(text: text, start: start, end: end, rise: rise, x: x, width: width, swell: swell, glow: glow, effectStart: effectStart, effectDuration: effectDuration, glowStart: glowStart, pivot: pivot, rubies: rubies, caption: caption, captionX: captionX, captionWidth: captionWidth, shaped: shaped, shapedOffset: shapedOffset)
+    }
 }
 
 /// Furigana: `x` from its unit's left edge, centred over `base` points of text.
@@ -119,6 +123,30 @@ struct AccompanistText {
     let captionFont: Font
     /// 0 without word captions.
     let captionHeight: CGFloat
+    /// The rows as laid out without the captions widening their words, when they wrap the same: as Android's
+    /// compact variant, the words close up as the captions go.
+    var compactRows: [AccompanistRow]? = nil
+
+    /// The rows with the captions shown by `captions`, 0 to 1.
+    func rows(at captions: CGFloat) -> [AccompanistRow] {
+        guard let compactRows, captions < 1 else { return rows }
+        guard captions > 0 else { return compactRows }
+        return zip(compactRows, rows).map { (pair: (AccompanistRow, AccompanistRow)) -> AccompanistRow in
+            let (compact, full) = pair
+            return AccompanistRow(
+                units: zip(compact.units, full.units).map { (units: (AccompanistUnit, AccompanistUnit)) -> AccompanistUnit in
+                    units.1.moved(to: units.0.x + (units.1.x - units.0.x) * captions)
+                },
+                text: full.text,
+                x: compact.x + (full.x - compact.x) * captions,
+                width: compact.width + (full.width - compact.width) * captions,
+                start: full.start,
+                sweepEnd: full.sweepEnd,
+                ruby: full.ruby,
+                captioned: full.captioned
+            )
+        }
+    }
 
     /// Its words carry their own captions, which stand in for the line's romanization.
     var captioned: Bool {
@@ -249,7 +277,7 @@ enum AccompanistLayout {
     }
 
     /// `lead`: how many UTF-16 units the first word lost to `withoutParentheses`, which furigana still counts.
-    private static func text(of line: LyricLine, words: [LyricWord], lead: Int, size: CGFloat, rowHeight: CGFloat, right: Bool, width: CGFloat, layoutWidth: CGFloat, background: Bool, captionFont: UIFont) -> AccompanistText {
+    private static func text(of line: LyricLine, words: [LyricWord], lead: Int, size: CGFloat, rowHeight: CGFloat, right: Bool, width: CGFloat, layoutWidth: CGFloat, background: Bool, captionFont: UIFont, widen: Bool = true) -> AccompanistText {
         let font: UIFont = LyricsFont.uiFont(size: size, text: line.text)
         let animated: Bool = !words.isEmpty
         let lineStart: Double = line.startSeconds * 1000
@@ -289,9 +317,9 @@ enum AccompanistLayout {
         var textInks: [CGFloat] = pieces.map { (piece: Piece) -> CGFloat in measure(trimmed(piece.text), font) }
         var advances: [CGFloat] = pieces.indices.map { (index: Int) -> CGFloat in
             let advance: CGFloat = measure(pieces[index].text, font)
-            return pieces[index].phonetic == nil ? advance : max(advance, captionWidths[index] + captionGap)
+            return pieces[index].phonetic == nil || !widen ? advance : max(advance, captionWidths[index] + captionGap)
         }
-        var inks: [CGFloat] = pieces.indices.map { (index: Int) -> CGFloat in max(textInks[index], captionWidths[index]) }
+        var inks: [CGFloat] = pieces.indices.map { (index: Int) -> CGFloat in widen ? max(textInks[index], captionWidths[index]) : textInks[index] }
         // A word wider than the row goes over several, cut between its pieces.
         groups = groups.flatMap { (group: [Int]) -> [[Int]] in
             var parts: [[Int]] = [[]]
@@ -445,6 +473,14 @@ enum AccompanistLayout {
                 captioned: units.contains { (unit: AccompanistUnit) -> Bool in unit.caption != nil }
             )
         }
+        var compactRows: [AccompanistRow]?
+        if widen && pieces.contains(where: { (piece: Piece) -> Bool in piece.phonetic != nil }) {
+            let compact: [AccompanistRow] = text(of: line, words: words, lead: lead, size: size, rowHeight: rowHeight, right: right, width: width, layoutWidth: layoutWidth, background: background, captionFont: captionFont, widen: false).rows
+            let same: Bool = compact.count == prepared.count && zip(compact, prepared).allSatisfy { (pair: (AccompanistRow, AccompanistRow)) -> Bool in
+                pair.0.units.count == pair.1.units.count
+            }
+            compactRows = same ? compact : nil
+        }
         return AccompanistText(
             rows: prepared,
             font: Font(font as CTFont),
@@ -458,7 +494,8 @@ enum AccompanistLayout {
             rubyFont: Font(rubyFont as CTFont),
             rubyHeight: rubies.isEmpty ? 0 : rubyFont.lineHeight,
             captionFont: Font(captionFont as CTFont),
-            captionHeight: pieces.contains { (piece: Piece) -> Bool in piece.phonetic != nil } ? captionFont.lineHeight + 2 : 0
+            captionHeight: pieces.contains { (piece: Piece) -> Bool in piece.phonetic != nil } ? captionFont.lineHeight + 2 : 0,
+            compactRows: compactRows
         )
     }
 
@@ -1787,10 +1824,11 @@ private struct AccompanistTextView: View, Animatable {
 
     var body: some View {
         let _ = Perf.tick(.text)
+        let rows: [AccompanistRow] = text.rows(at: min(1, max(0, captions)))
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(text.rows.indices, id: \.self) { (index: Int) in
-                row(text.rows[index])
-                    .padding(.leading, text.rows[index].x)
+            ForEach(rows.indices, id: \.self) { (index: Int) in
+                row(rows[index])
+                    .padding(.leading, rows[index].x)
             }
         }
         .frame(width: text.width, alignment: .leading)
