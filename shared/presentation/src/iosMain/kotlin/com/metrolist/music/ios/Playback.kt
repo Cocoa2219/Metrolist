@@ -39,7 +39,7 @@ private fun playSongs(items: List<Item>, startIndex: Int, shuffled: Boolean?) {
 fun playSong(item: Item) {
     if (item.kind != ItemKind.SONG) return playItems(listOf(item), 0)
     val metadata = item.toMediaMetadata()
-    IosPlayerController.playQueue(YouTubeQueue(WatchEndpoint(videoId = metadata.id), metadata))
+    IosPlayerController.playQueue(YouTubeQueue(WatchEndpoint(videoId = metadata.id), metadata), null)
 }
 
 /** Start radio from a menu: the song already in the player keeps playing, and its radio replaces what follows. */

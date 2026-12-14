@@ -5,7 +5,7 @@ import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.music.core.ioDispatcher
 import com.metrolist.music.db.entities.RecognitionHistory
-import com.metrolist.music.playback.IosPlayer
+import com.metrolist.music.playback.IosPlayerController
 import com.metrolist.music.recognition.IosAudioRecorder
 import com.metrolist.music.recognition.MusicRecognizer
 import com.metrolist.music.recognition.insertRecognition
@@ -95,7 +95,8 @@ fun recognize() {
                 permissionDenied.value = true
                 return@launch
             }
-            if (IosPlayer.state.value.isPlaying) IosPlayer.pause()
+            // This device's own audio, not a Connect device it plays on: the microphone hears this one.
+            if (IosPlayerController.isPlaying.value) IosPlayerController.pause()
             val result = (MusicRecognizer.recognize(recorder) as? RecognitionStatus.Success)?.result ?: return@launch
             // Android stores a match when its screen shows it.
             runCatching { SharedDependencies.database.insertRecognition(result) }

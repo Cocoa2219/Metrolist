@@ -35,16 +35,20 @@ import platform.MediaPlayer.MPRemoteCommandHandlerStatusSuccess
 /**
  * [IosPlayer] as the shared [PlayerController]. Call it on the main thread, like the player.
  *
+ * It is always this device's own player, also while the app plays on another Connect device:
+ * Connect and Listen Together drive this device through it. [playQueue] with a shuffle and
+ * [startRadioSeamlessly] are the app's own and go where the app plays.
+ *
  * ponytail: iOS has no user queue, cast, pitch or network-wait state, so those members are constant.
  */
 object IosPlayerController : PlayerController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val player = IosPlayer
-    private val current get() = player.state.value
+    private val current get() = player.localState.value
 
     /** [transform] only runs when [key] changes, not on every position tick. */
     private fun <K, T> derive(key: (PlayerState) -> K, transform: (K) -> T): StateFlow<T> =
-        player.state.map(key).distinctUntilChanged().map(transform)
+        player.localState.map(key).distinctUntilChanged().map(transform)
             .stateIn(scope, SharingStarted.Eagerly, transform(key(current)))
 
     private fun <T> derive(value: (PlayerState) -> T): StateFlow<T> = derive(value) { it }
@@ -101,7 +105,7 @@ object IosPlayerController : PlayerController {
     override var playWhenReady: Boolean
         // A load paused meanwhile opens paused: it must read as paused, so that a resume reaches the player.
         get() = current.isPlaying || (current.isLoading && player.playsWhenLoaded)
-        set(value) = if (value) player.resume() else player.pause()
+        set(value) = player.local { if (value) player.resume() else player.pause() }
     override val speed: Float get() = player.speed
     override val pitch: Float get() = 1f
     override val itemCount: Int get() = current.queue.size
@@ -115,7 +119,7 @@ object IosPlayerController : PlayerController {
     private val blocked get() = !allowInternalSync && shouldBlockPlaybackChanges?.invoke() == true
 
     override fun playQueue(queue: Queue) {
-        if (!blocked) player.playQueue(queue)
+        if (!blocked) player.local { player.playQueue(queue) }
     }
 
     /** [playQueue] with the shuffle chosen for the new queue; null keeps it only when the setting asks for it. */
@@ -124,11 +128,11 @@ object IosPlayerController : PlayerController {
     }
 
     override fun playNext(items: List<MediaMetadata>) {
-        if (!blocked) player.playNext(items.map { it.toPlayerTrack() })
+        if (!blocked) player.local { player.playNext(items.map { it.toPlayerTrack() }) }
     }
 
     override fun addToQueue(items: List<MediaMetadata>) {
-        if (!blocked) player.addToQueue(items.map { it.toPlayerTrack() })
+        if (!blocked) player.local { player.addToQueue(items.map { it.toPlayerTrack() }) }
     }
 
     override fun startRadioSeamlessly() {
@@ -136,23 +140,25 @@ object IosPlayerController : PlayerController {
     }
 
     override fun togglePlayPause() {
-        if (!blocked) player.togglePlayPause()
+        if (!blocked) player.local { player.togglePlayPause() }
     }
 
-    override fun play() = player.resume()
+    override fun play() = player.local { player.resume() }
 
-    override fun pause() = player.pause()
+    override fun pause() = player.local { player.pause() }
 
-    override fun stop() = player.stop()
+    override fun stop() = player.local { player.stop() }
 
-    override fun seekTo(position: Long) = player.seek(position / 1000.0)
+    override fun seekTo(position: Long) = player.local { player.seek(position / 1000.0) }
 
     override fun seekToNext() {
-        player.next()
+        player.local { player.next() }
         onSkipNext?.invoke()
     }
 
-    override fun seekToPrevious() {
+    override fun seekToPrevious() = player.local { seekToPreviousHere() }
+
+    private fun seekToPreviousHere() {
         val state = current
         if (state.positionSeconds > 3 || state.index <= 0) {
             player.seek(0.0)
@@ -165,10 +171,10 @@ object IosPlayerController : PlayerController {
     }
 
     override fun setShuffle(enabled: Boolean) {
-        if (current.shuffle != enabled) player.toggleShuffle()
+        if (current.shuffle != enabled) player.local { player.toggleShuffle() }
     }
 
-    override fun setRepeatMode(mode: RepeatMode) = player.setRepeatMode(mode)
+    override fun setRepeatMode(mode: RepeatMode) = player.local { player.setRepeatMode(mode) }
 
     override fun setPlaybackSpeed(speed: Float, pitch: Float) = player.setSpeed(speed)
 
@@ -181,20 +187,22 @@ object IosPlayerController : PlayerController {
     override fun clearUserQueue() = Unit
 
     override fun skipToQueueItem(index: Int) {
-        if (!blocked) player.jumpTo(index)
+        if (!blocked) player.local { player.jumpTo(index) }
     }
 
     override fun moveQueueItem(from: Int, to: Int, toUserQueue: Boolean) {
-        if (!blocked) player.moveQueueItem(from, to)
+        if (!blocked) player.local { player.moveQueueItem(from, to) }
     }
 
     override fun restoreQueueItem(index: Int, item: MediaMetadata) {
-        if (!blocked) player.edit { it.withInserted(index, listOf(item.toPlayerTrack())) }
+        if (!blocked) player.local { player.edit { it.withInserted(index, listOf(item.toPlayerTrack())) } }
     }
 
     override fun itemAt(index: Int): MediaMetadata? = current.withShuffle(false).queue.getOrNull(index)?.toMediaMetadata()
 
-    override fun setQueue(items: List<MediaMetadata>, startIndex: Int, positionMs: Long) {
+    override fun setQueue(items: List<MediaMetadata>, startIndex: Int, positionMs: Long) = player.local { setQueueHere(items, startIndex, positionMs) }
+
+    private fun setQueueHere(items: List<MediaMetadata>, startIndex: Int, positionMs: Long) {
         if (items.isEmpty()) return player.stop()
         val shuffled = current.shuffle
         // Shuffle only reorders what follows the start track, so the unshuffled start index is also the playback index.
@@ -218,7 +226,7 @@ object IosPlayerController : PlayerController {
     override fun removeItems(fromIndex: Int, toIndex: Int) =
         player.edit { state -> state.editUnshuffled { it.withRemovedRange(fromIndex, toIndex) } }
 
-    override fun clearQueue() = player.stop()
+    override fun clearQueue() = player.local { player.stop() }
 
     override fun setQueueTitle(title: String?) {
         player.queueTitle.value = title

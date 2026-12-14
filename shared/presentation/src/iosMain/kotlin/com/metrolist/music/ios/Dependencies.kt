@@ -91,6 +91,7 @@ fun doInitKoin() {
     // Neither feature has run on a device yet; a failure here must not take the launch down with it.
     runCatching {
         SharedDependencies.connectPlayback.attach(IosPlayerController)
+        IosPlayer.attachConnect(SharedDependencies.connectPlayback)
         SharedDependencies.listenTogetherManager.run {
             initialize()
             setPlayerConnection(IosPlayerController)

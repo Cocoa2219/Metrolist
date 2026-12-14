@@ -78,7 +78,13 @@ struct MiniPlayerLabels: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     // Only sideways: accents and descenders may still reach past the line.
                     .mask(Rectangle().padding(.vertical, -8))
-                if let artist: String = track.artist {
+                if let target: ConnectDeviceRow = NowPlayingSession.shared.remoteDevice() {
+                    // As Spotify: the device played on takes the artist's place.
+                    Label(ConnectKt.playingOnText(deviceName: target.name), systemImage: NowPlayingRouteRow.remoteImage)
+                        .font(subtitleFont)
+                        .foregroundStyle(.tint)
+                        .lineLimit(1)
+                } else if let artist: String = track.artist {
                     Text(verbatim: artist)
                         .font(subtitleFont)
                         .foregroundStyle(.secondary)
@@ -86,6 +92,8 @@ struct MiniPlayerLabels: View {
                         .contentTransition(.opacity)
                         .miniPlayerSharedPart()
                 }
+            } else if NowPlayingSession.shared.devicesPlaying > 0 {
+                ConnectDevicesPlayingButton(count: NowPlayingSession.shared.devicesPlaying, font: titleFont)
             } else {
                 Text("not_playing")
                     .font(titleFont)
@@ -94,6 +102,35 @@ struct MiniPlayerLabels: View {
             }
         }
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+    }
+}
+
+/// Stands in for the idle text while nothing plays here and linked devices do: opens the output list,
+/// where one of them can be picked, so that its playback shows here without playing anything first.
+struct ConnectDevicesPlayingButton: View {
+    let count: Int
+    let font: Font
+
+    @Environment(PlayerModel.self) private var player: PlayerModel
+    @State private var showPicker: Bool = false
+
+    var body: some View {
+        Button {
+            showPicker = true
+        } label: {
+            Label(String.localizedStringWithFormat(NSLocalizedString("connect_devices_playing", comment: ""), count), systemImage: NowPlayingRouteRow.remoteImage)
+                .font(font)
+                .foregroundStyle(.tint)
+                .lineLimit(1)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showPicker) {
+            NowPlayingRoutePicker()
+                .environment(player)
+                .presentationCompactAdaptation(.popover)
+                .presentationBackground(NowPlayingSession.shared.knockout.opacity(0.8))
+        }
     }
 }
 

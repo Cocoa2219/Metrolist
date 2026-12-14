@@ -133,12 +133,18 @@ final class NowPlayingSession {
     /// The route picker had no control to send the tap to, so its own glyph has to take touches.
     private(set) var routeListUnreachable: Bool = false
 
-    /// The linked device that plays while this one does not: where playback was moved to.
-    func remoteDevice(localPlaying: Bool) -> ConnectDeviceRow? {
-        if localPlaying {
-            return nil
-        }
-        return devices.first { (device: ConnectDeviceRow) -> Bool in device.online && device.isPlaying }
+    /// The synced group this device is in, and how far ahead it plays there.
+    private(set) var ownGroupId: String?
+    private(set) var ownSyncOffsetMs: Int32 = 0
+
+    /// The linked device the app plays on: Now Playing shows and controls it, and the volume is its own.
+    func remoteDevice() -> ConnectDeviceRow? {
+        devices.first { (device: ConnectDeviceRow) -> Bool in device.isTarget }
+    }
+
+    /// Linked devices playing right now, offered by the mini player while nothing plays here.
+    var devicesPlaying: Int {
+        devices.filter { (device: ConnectDeviceRow) -> Bool in device.linked && device.online && device.isPlaying }.count
     }
 
     /// Sets the system volume, or the volume of `remote` when a Connect device plays.
@@ -194,6 +200,8 @@ final class NowPlayingSession {
         for await state in ConnectKt.outputState() {
             devices = state.devices
             linkPrompt = state.linkPrompt
+            ownGroupId = state.ownGroupId
+            ownSyncOffsetMs = state.ownSyncOffsetMs
         }
     }
 
@@ -1987,7 +1995,7 @@ struct NowPlayingVolume: View {
 
     var body: some View {
         let session: NowPlayingSession = NowPlayingSession.shared
-        let remote: ConnectDeviceRow? = session.remoteDevice(localPlaying: player.isPlaying)
+        let remote: ConnectDeviceRow? = session.remoteDevice()
         let level: Double = dragLevel ?? remote.map { (device: ConnectDeviceRow) -> Double in Double(device.volume) } ?? session.volume
         HStack(spacing: 10) {
             endButton(systemImage: "speaker.fill", target: 0, remote: remote)
@@ -2168,7 +2176,7 @@ struct NowPlayingRouteButton: View {
     @ViewBuilder
     private var content: some View {
         let session: NowPlayingSession = NowPlayingSession.shared
-        let remote: ConnectDeviceRow? = session.remoteDevice(localPlaying: player.isPlaying)
+        let remote: ConnectDeviceRow? = session.remoteDevice()
         let name: String = remote?.name ?? session.outputName
         let systemImage: String = remote == nil ? session.outputImage : NowPlayingRouteRow.remoteImage
         if inline {
@@ -2210,15 +2218,15 @@ struct NowPlayingRoutePicker: View {
 
     var body: some View {
         let session: NowPlayingSession = NowPlayingSession.shared
-        let remote: ConnectDeviceRow? = session.remoteDevice(localPlaying: player.isPlaying)
+        let remote: ConnectDeviceRow? = session.remoteDevice()
         let online: [ConnectDeviceRow] = session.devices.filter { (device: ConnectDeviceRow) -> Bool in device.linked && device.online }
         let level: Double = dragLevel ?? remote.map { (device: ConnectDeviceRow) -> Double in Double(device.volume) } ?? session.volume
         VStack(alignment: .leading, spacing: 0) {
             header
             VStack(spacing: 10) {
                 Button {
-                    if let remote: ConnectDeviceRow = remote {
-                        ConnectKt.movePlaybackHere(deviceId: remote.id)
+                    if remote != nil {
+                        ConnectKt.selectThisDevice()
                     } else {
                         session.showSystemRoutes()
                     }
@@ -2240,21 +2248,35 @@ struct NowPlayingRoutePicker: View {
                         .allowsHitTesting(remote != nil || session.routeListUnreachable)
                 }
                 .modifier(volumeControl(isActive: remote == nil, remote: nil, level: level))
+                .contextMenu {
+                    if session.ownGroupId != nil {
+                        Button(role: .destructive) {
+                            ConnectKt.leaveGroup()
+                        } label: {
+                            Label("connect_leave_group", systemImage: "minus.circle")
+                        }
+                        syncOffsetMenu(deviceId: nil, current: session.ownSyncOffsetMs)
+                    }
+                }
                 ForEach(online, id: \.id) { (device: ConnectDeviceRow) in
                     Button {
-                        if device.id != remote?.id {
-                            ConnectKt.movePlaybackTo(deviceId: device.id)
+                        if !device.isTarget {
+                            ConnectKt.selectDevice(deviceId: device.id)
                         }
                     } label: {
                         NowPlayingRouteRow(
                             name: device.name,
                             systemImage: NowPlayingRouteRow.remoteImage,
-                            isSelected: device.id == remote?.id,
-                            level: level
+                            isSelected: device.isTarget,
+                            level: level,
+                            subtitle: subtitle(of: device)
                         )
                     }
                     .buttonStyle(.plain)
-                    .modifier(volumeControl(isActive: device.id == remote?.id, remote: device, level: level))
+                    .modifier(volumeControl(isActive: device.isTarget, remote: device, level: level))
+                    .contextMenu {
+                        deviceMenu(device)
+                    }
                 }
             }
             .animation(.snappy, value: remote?.id)
@@ -2287,6 +2309,81 @@ struct NowPlayingRoutePicker: View {
             if !isDragging, let reported: Float = remote?.volume, let released: Double = dragLevel, abs(Double(reported) - released) < 0.011 {
                 dragLevel = nil
             }
+        }
+    }
+
+    /// What the device plays, or that it is in this device's synced group.
+    private func subtitle(of device: ConnectDeviceRow) -> String? {
+        if let group: String = device.groupId, group == NowPlayingSession.shared.ownGroupId {
+            return String(localized: "connect_group")
+        }
+        guard let title: String = device.trackTitle else { return nil }
+        guard let artist: String = device.trackArtist, !artist.isEmpty else { return title }
+        return title + " · " + artist
+    }
+
+    /// A long press on a device: its own play / pause and skip, copying what plays here to it, and syncing.
+    @ViewBuilder
+    private func deviceMenu(_ device: ConnectDeviceRow) -> some View {
+        if device.trackTitle != nil {
+            Button {
+                ConnectKt.togglePlayPauseOn(deviceId: device.id)
+            } label: {
+                Label(LocalizedStringKey(device.isPlaying ? "pause" : "play"), systemImage: device.isPlaying ? "pause.fill" : "play.fill")
+            }
+            Button {
+                ConnectKt.nextOn(deviceId: device.id)
+            } label: {
+                Label("next", systemImage: "forward.fill")
+            }
+        }
+        if remoteIsNone && player.hasTrack {
+            Button {
+                ConnectKt.copyPlaybackTo(deviceId: device.id)
+            } label: {
+                Label(String(format: String(localized: "connect_copy_to"), device.name), systemImage: "plus.square.on.square")
+            }
+        }
+        if let group: String = device.groupId, group == NowPlayingSession.shared.ownGroupId {
+            Button(role: .destructive) {
+                ConnectKt.removeFromGroup(deviceId: device.id)
+            } label: {
+                Label("connect_remove_from_group", systemImage: "minus.circle")
+            }
+            syncOffsetMenu(deviceId: device.id, current: device.syncOffsetMs)
+        } else {
+            Button {
+                ConnectKt.syncWith(deviceId: device.id)
+            } label: {
+                Label("connect_sync_with", systemImage: "link")
+            }
+        }
+    }
+
+    /// Copying only makes sense while this device plays itself.
+    private var remoteIsNone: Bool {
+        NowPlayingSession.shared.remoteDevice() == nil
+    }
+
+    /// How far ahead a device plays in a synced group, to make up for output latency such as Bluetooth.
+    private func syncOffsetMenu(deviceId: String?, current: Int32) -> some View {
+        let limit: Int32 = ConnectKt.MAX_SYNC_OFFSET_MS
+        let choices: [Int32] = Array(Set(Array(stride(from: -limit, through: limit, by: 50)) + [current])).sorted()
+        return Menu {
+            Picker(
+                selection: Binding<Int32>(
+                    get: { current },
+                    set: { (value: Int32) in ConnectKt.setSyncOffset(deviceId: deviceId, offsetMs: value) }
+                )
+            ) {
+                ForEach(choices, id: \.self) { (ms: Int32) in
+                    Text(verbatim: (ms > 0 ? "+" : "") + String(ms) + " ms").tag(ms)
+                }
+            } label: {
+                EmptyView()
+            }
+        } label: {
+            Label(String(format: String(localized: "connect_sync_offset"), current), systemImage: "timer")
         }
     }
 
@@ -2431,15 +2528,25 @@ struct NowPlayingRouteRow: View {
     let isSelected: Bool
     /// The output's volume, 0...1; drawn as a fill on the selected row.
     var level: Double = 0
+    /// For a Connect device: what it plays.
+    var subtitle: String?
 
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: systemImage)
                 .font(.system(size: 17))
                 .frame(width: 24)
-            Text(verbatim: name)
-                .font(isSelected ? Font.body.weight(.medium) : Font.body)
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(verbatim: name)
+                    .font(isSelected ? Font.body.weight(.medium) : Font.body)
+                    .lineLimit(1)
+                if let subtitle: String {
+                    Text(verbatim: subtitle)
+                        .font(Font.caption)
+                        .foregroundStyle(Color.white.opacity(0.7))
+                        .lineLimit(1)
+                }
+            }
             Spacer(minLength: 8)
             if isSelected {
                 Image(systemName: "checkmark")

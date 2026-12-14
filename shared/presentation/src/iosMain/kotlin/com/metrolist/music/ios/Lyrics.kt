@@ -12,7 +12,9 @@ import com.metrolist.music.lyrics.isTtml
 import com.metrolist.music.lyrics.lyricsQuality
 import com.metrolist.music.lyrics.lyricsTextLooksSynced
 import com.metrolist.music.lyrics.normalizeIsrc
-import com.metrolist.music.playback.IosPlayerController
+import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.playback.IosPlayer
+import com.metrolist.music.playback.toMediaMetadata
 import com.metrolist.music.viewmodels.parseLyricsEntries
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +75,9 @@ fun lyrics(trackId: String): Flow<LyricsState> =
         lyricsOffset(trackId),
     ) { state, offset -> state.shifted(offset) }
 
+/** The shown track when it is [trackId]: on this device, or on the Connect device the app plays on. */
+private fun shownMetadata(trackId: String): MediaMetadata? = IosPlayer.state.value.current?.takeIf { it.id == trackId }?.toMediaMetadata()
+
 private fun storedLyrics(trackId: String): Flow<LyricsState> =
     flow {
         val database = SharedDependencies.database
@@ -81,7 +86,7 @@ private fun storedLyrics(trackId: String): Flow<LyricsState> =
                 emit(withContext(Dispatchers.Default) { stored.toState() })
                 return@collect
             }
-            val metadata = IosPlayerController.mediaMetadata.value?.takeIf { it.id == trackId }
+            val metadata = shownMetadata(trackId)
             if (metadata == null) {
                 emit(LyricsState(isLoading = false))
                 return@collect
@@ -154,7 +159,7 @@ private fun lyricsOffset(trackId: String): Flow<Int> =
 suspend fun setLyricsOffset(trackId: String, offsetMs: Int) {
     val database = SharedDependencies.database
     if (database.songEntity(trackId) == null) {
-        IosPlayerController.mediaMetadata.value?.takeIf { it.id == trackId }?.let { database.insert(it) }
+        shownMetadata(trackId)?.let { database.insert(it) }
     }
     database.updateLyricsOffset(trackId, offsetMs.coerceIn(-MAX_LYRICS_OFFSET_MS, MAX_LYRICS_OFFSET_MS))
 }
@@ -198,7 +203,7 @@ fun searchLyrics(trackId: String, title: String, artist: String, isrc: String): 
             normalizeIsrc(isrc)?.let { code ->
                 LrcRedLyricsProvider.getLyricsByIsrc(code).onSuccess { add(LrcRedLyricsProvider.name, it) }
             }
-            val metadata = IosPlayerController.mediaMetadata.value?.takeIf { it.id == trackId }
+            val metadata = shownMetadata(trackId)
             SharedDependencies.lyricsHelper.getAllLyrics(trackId, title, artist, metadata?.duration ?: -1, metadata?.album?.title) {
                 add(it.providerName, it.lyrics)
             }
