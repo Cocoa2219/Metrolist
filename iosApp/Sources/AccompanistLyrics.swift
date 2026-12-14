@@ -1589,7 +1589,8 @@ private struct AccompanistItemView: View, Equatable {
             }
             .padding(.vertical, 8)
             .opacity(0.6)
-            .transition(.modifier(active: AccompanistReveal(progress: 0, anchor: anchor), identity: AccompanistReveal(progress: 1, anchor: anchor)))
+            // Android's LyricsReveal from the corner it grows out of: its height opens too, so the lines move with it.
+            .transition(.modifier(active: AccompanistRevealing(progress: 0, anchor: anchor), identity: AccompanistRevealing(progress: 1, anchor: anchor)))
         }
     }
 }
@@ -1617,6 +1618,8 @@ private struct AccompanistReveal: ViewModifier, Animatable {
 /// Android's LyricsReveal: the height opens with the progress, the content centred in it, scaled, faded and sharpened.
 private struct AccompanistRevealing: ViewModifier, Animatable {
     var progress: CGFloat
+    /// Where it scales from; its y is also where the content sits in the opening height.
+    var anchor: UnitPoint = .center
 
     var animatableData: CGFloat {
         get { progress }
@@ -1624,15 +1627,16 @@ private struct AccompanistRevealing: ViewModifier, Animatable {
     }
 
     func body(content: Content) -> some View {
-        AccompanistRevealHeight(progress: progress) {
-            content.modifier(AccompanistReveal(progress: progress, anchor: .center))
+        AccompanistRevealHeight(progress: progress, pivot: anchor.y) {
+            content.modifier(AccompanistReveal(progress: progress, anchor: anchor))
         }
     }
 }
 
-/// The content's own height times the progress, the content centred in it.
+/// The content's own height times the progress; `pivot` 0 keeps its top in place, 1 its bottom.
 private struct AccompanistRevealHeight: Layout {
     var progress: CGFloat
+    var pivot: CGFloat = 0.5
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let content: LayoutSubview = subviews.first else { return CGSize.zero }
@@ -1643,7 +1647,7 @@ private struct AccompanistRevealHeight: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard let content: LayoutSubview = subviews.first else { return }
         let size: CGSize = content.sizeThatFits(proposal)
-        content.place(at: CGPoint(x: bounds.minX, y: bounds.minY + (bounds.height - size.height) / 2), proposal: ProposedViewSize(size))
+        content.place(at: CGPoint(x: bounds.minX, y: bounds.minY + (bounds.height - size.height) * pivot), proposal: ProposedViewSize(size))
     }
 }
 
