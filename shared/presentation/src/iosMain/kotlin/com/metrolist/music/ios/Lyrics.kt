@@ -19,10 +19,19 @@ import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.playback.IosPlayer
 import com.metrolist.music.playback.toMediaMetadata
 import com.metrolist.music.viewmodels.parseLyricsEntries
+import com.mocharealm.accompanist.lyrics.core.model.SyncedLyrics
+import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeAlignment
+import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeLine
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeSyllable
-import com.mocharealm.accompanist.lyrics.core.utils.PhoneticLanguageHint
-import com.mocharealm.accompanist.lyrics.core.utils.PhoneticRequest
-import com.mocharealm.accompanist.lyrics.core.utils.PhoneticTextRange
+import com.mocharealm.accompanist.lyrics.core.utils.withPhonetics
+import kotlinx.cinterop.BetaInteropApi
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.useContents
+import platform.Foundation.NSMakeRange
+import platform.Foundation.NSString
+import platform.Foundation.NSStringEnumerationByWords
+import platform.Foundation.create
+import platform.Foundation.enumerateSubstringsInRange
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -223,32 +232,48 @@ private fun LyricLine.engineCaptions(languageTag: String): List<LyricWord> {
             splitTimedWord(core, parts, start, end, core.length < word.text.length)
         }
     }
-    // As Android's CjkProfile, a word has one caption however its timing is cut: readings are asked for the
-    // engine's words over the whole line, which read apart by construction, and each goes on the syllable its
-    // word starts in. Per syllable, a timing cut inside a word left readings split, merged or marked "_".
-    var offset = 0
-    val readings = wordReadings(syllables.joinToString("") { it.content }, languageTag)
-    return syllables.map { syllable ->
-        val from = offset
-        offset += syllable.content.length
-        val caption = readings.filter { it.first in from until offset }.joinToString(" ") { it.second }.ifBlank { null }
-        LyricWord(syllable.content, syllable.start / 1000.0, syllable.end / 1000.0, caption)
+    val start = (startSeconds * 1000).toInt()
+    val line = KaraokeLine.MainKaraokeLine(
+        syllables, null, KaraokeAlignment.Unspecified, start, (endSeconds * 1000).toInt().coerceAtLeast(start), null,
+        languageTag = languageTag,
+    )
+    val captioned = (SyncedLyrics(listOf(line)).withPhonetics(LyricsPhonetics).lines.firstOrNull() as? KaraokeLine)?.syllables ?: syllables
+    return captionGroups(captioned, languageTag).flatMap { group ->
+        // Accompanist's LyricsProfile.joinedPhonetic: a group's captions as one, on its first syllable.
+        val caption = buildString {
+            for (syllable in group) {
+                val text = syllable.phonetic ?: continue
+                if (isNotEmpty() && text.isNotEmpty()) append(syllable.phoneticSeparatorBefore)
+                append(text)
+            }
+        }.ifBlank { null }
+        group.mapIndexed { i, it -> LyricWord(it.content, it.start / 1000.0, it.end / 1000.0, caption.takeIf { i == 0 }) }
     }
 }
 
-/** Each engine word's reading, by where the word starts in [text]. */
-private fun wordReadings(text: String, languageTag: String): List<Pair<Int, String>> {
-    val core = text.trimEnd()
-    if (core.isBlank()) return emptyList()
-    val words = LyricsPhonetics.wordRanges(core, languageTag) ?: listOf(core.indices)
-    val request = PhoneticRequest(
-        core,
-        listOf(PhoneticLanguageHint(PhoneticTextRange(0, core.length), languageTag)),
-        words.map { PhoneticTextRange(it.first, it.last + 1) },
-    )
-    return words.zip(LyricsPhonetics.resolve(request).projections).mapNotNull { (range, projection) ->
-        projection.phonetic?.replace("_", "")?.trim()?.takeIf(String::isNotEmpty)?.let { range.first to it }
+/**
+ * Accompanist's caption groups: Chinese and Japanese by dictionary word (CjkProfile, ICU's word breaks
+ * on Android, the system's here), others up to a space (LyricsProfile).
+ */
+@OptIn(BetaInteropApi::class, ExperimentalForeignApi::class)
+private fun captionGroups(syllables: List<KaraokeSyllable>, languageTag: String): List<List<KaraokeSyllable>> {
+    val text = syllables.joinToString("") { it.content }
+    val words = mutableSetOf(0)
+    if (languageTag != LyricsPhonetics.KOREAN) {
+        val string = NSString.create(string = text)
+        string.enumerateSubstringsInRange(NSMakeRange(0u, string.length), NSStringEnumerationByWords) { _, range, _, _ ->
+            range.useContents { words += location.toInt(); words += (location + length).toInt() }
+        }
     }
+    val groups = mutableListOf<MutableList<KaraokeSyllable>>()
+    var offset = 0
+    for (syllable in syllables) {
+        val spaced = groups.lastOrNull()?.last()?.content?.lastOrNull()?.isWhitespace() == true
+        if (groups.isEmpty() || spaced || (languageTag != LyricsPhonetics.KOREAN && offset in words)) groups += mutableListOf<KaraokeSyllable>()
+        groups.last() += syllable
+        offset += syllable.content.length
+    }
+    return groups
 }
 
 /** Times each part of a word by its share of the word's characters; the word's own start and end are kept. */
