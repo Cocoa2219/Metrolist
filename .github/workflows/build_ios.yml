@@ -79,6 +79,23 @@ jobs:
           name: Metrolist-unsigned-ipa
           path: build/ipa/Metrolist-unsigned.ipa
 
+      # Names the app's functions in the performance overlay's recordings.
+      - name: Collect symbols
+        continue-on-error: true
+        run: |
+          dsym=build/ios/Build/Products/Release-iphoneos/Metrolist.app.dSYM
+          mkdir -p build/symbols
+          xcrun dwarfdump --uuid "$dsym" > build/symbols/uuid.txt
+          nm -n --defined-only "$dsym/Contents/Resources/DWARF/Metrolist" | xcrun swift-demangle --simplified > build/symbols/Metrolist.symbols.txt
+          ditto -c -k --keepParent "$dsym" build/symbols/Metrolist.app.dSYM.zip
+
+      - name: Upload symbols
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: Metrolist-symbols
+          path: build/symbols/
+
       - name: Test shared code on the simulator
         run: ./gradlew --console=plain --continue :shared:core:iosSimulatorArm64Test :shared:data:iosSimulatorArm64Test :shared:playback:iosSimulatorArm64Test :shared:presentation:iosSimulatorArm64Test
 

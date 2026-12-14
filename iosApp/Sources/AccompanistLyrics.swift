@@ -1160,6 +1160,9 @@ final class AccompanistScroller {
     }
 
     private func frame(at time: CFTimeInterval) {
+        Perf.frame(.scroll)
+        let started: CFTimeInterval = Perf.begin()
+        defer { Perf.end(.scroll, since: started) }
         let dt: Double = lastFrame == 0 ? 1.0 / 60 : time - lastFrame
         lastFrame = time
         if let leader {
@@ -1428,7 +1431,9 @@ struct AccompanistLyricsLines: View {
             if let laidOut = AccompanistLyricsLines.laidOut, laidOut.key == key {
                 items = laidOut.items
             } else {
-                items = AccompanistLayout.items(lines: key.lines, width: key.width, fontSize: key.fontSize, lineHeight: key.lineHeight, agents: key.agents, captionSize: key.captionSize)
+                items = Perf.measure(.layout) {
+                    AccompanistLayout.items(lines: key.lines, width: key.width, fontSize: key.fontSize, lineHeight: key.lineHeight, agents: key.agents, captionSize: key.captionSize)
+                }
                 AccompanistLyricsLines.laidOut = (key: key, items: items)
             }
             scroller.reset(count: items.count)
@@ -1588,6 +1593,7 @@ private struct AccompanistItemView: View, Equatable {
     }
 
     var body: some View {
+        let _ = Perf.tick(.rows)
         VStack(alignment: .leading, spacing: 0) {
             if let dots {
                 AccompanistDots(
@@ -1604,6 +1610,7 @@ private struct AccompanistItemView: View, Equatable {
             Button(action: onTap) {
                 // A line without word times has nothing that moves between focus changes.
                 TimelineView(.animation(paused: !(focused && running && item.text.animated))) { context in
+                    let _ = Perf.frame(.lyrics)
                     line(at: clock.ms(at: context.date))
                 }
             }
@@ -1796,6 +1803,7 @@ private struct AccompanistTextView: View, Animatable {
     private static let margin: CGFloat = 24
 
     var body: some View {
+        let _ = Perf.tick(.text)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(text.rows.indices, id: \.self) { (index: Int) in
                 row(text.rows[index])

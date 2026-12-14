@@ -1949,6 +1949,13 @@ private struct AboutSettingsPage: View {
             } footer: {
                 Text("credits_license_desc")
             }
+            Section {
+                Toggle(isOn: Binding(get: { PerfMonitor.shared.enabled }, set: { PerfMonitor.shared.enabled = $0 })) {
+                    Text(verbatim: "Performance overlay")
+                }
+            } footer: {
+                Text(verbatim: "Frame pacing, CPU and heat, and a main-thread profiler whose recording can be shared.")
+            }
         }
         .navigationTitle("about")
         .navigationBarTitleDisplayMode(.inline)

@@ -38,6 +38,8 @@ targets:
         FRAMEWORK_SEARCH_PATHS: $(SRCROOT)/../shared/presentation/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)
         OTHER_LDFLAGS: $(inherited) -framework Shared
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+        # The performance overlay's recordings are named from the dSYM.
+        DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
     dependencies:
       - target: MetrolistShare
     preBuildScripts:

@@ -66,6 +66,9 @@ struct RootView: View {
             await AppSettings.shared.observe()
         }
         .task {
+            PerfMonitor.shared.attach()
+        }
+        .task {
             await NowPlayingSession.shared.observeSleepTimer()
         }
         .task {
