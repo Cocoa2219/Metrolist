@@ -101,8 +101,9 @@ class PlayerConnection(
             null
         }
 
-    val player: ExoPlayer
-        get() = getPlayerSafe()
+    /** The local player, or the stand-in for the Connect device this device controls. */
+    val player: Player
+        get() = service.remotePlayer.value ?: getPlayerSafe()
 
     /** Tracks whether player initialization completed successfully */
     private val isPlayerInitialized = MutableStateFlow(service.isPlayerReady.value)
@@ -255,7 +256,7 @@ class PlayerConnection(
 
     init {
         scope.launch {
-            service.playerFlow.collect { newPlayer ->
+            combine(service.playerFlow, service.remotePlayer) { local, remote -> remote ?: local }.collect { newPlayer ->
                 if (newPlayer != null && newPlayer != attachedPlayer) {
                     updateAttachedPlayer(newPlayer)
                 }
@@ -267,7 +268,7 @@ class PlayerConnection(
         }
         scope.launch {
             service.userQueueVersion.collect {
-                getPlayerOrNull()?.let(::refreshQueue)
+                attachedPlayer?.let(::refreshQueue)
             }
         }
 
@@ -590,6 +591,7 @@ class PlayerConnection(
                 castHandler.skipToNext()
                 return
             }
+            service.remotePlayer.value?.let { return it.seekToNext() }
             player.seekToNext()
             if (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) {
                 player.prepare()
@@ -611,6 +613,8 @@ class PlayerConnection(
                 castHandler.skipToPrevious()
                 return
             }
+            // The device keeps its own history, so it decides between restarting and going back.
+            service.remotePlayer.value?.let { return it.seekToPrevious() }
 
             // Logic to mimic standard seekToPrevious behavior but with explicit callbacks
             // If we are more than 3 seconds in, just restart the song

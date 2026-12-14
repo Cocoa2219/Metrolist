@@ -54,7 +54,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -68,12 +70,14 @@ import com.metrolist.music.connect.ConnectPlayback
 import com.metrolist.music.connect.proto.DeviceState
 import com.metrolist.music.connect.proto.Track
 import com.metrolist.music.constants.ConnectEnabledKey
+import com.metrolist.music.extensions.metadata
+import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.utils.makeTimeString
 import com.metrolist.music.utils.rememberPreference
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
-/** Opens the Devices sheet. Shown only while Connect is enabled. */
+/** Opens the Devices sheet. Shown only while Connect is enabled; names the device while playing on another one. */
 @Composable
 fun ConnectDevicesButton(
     tint: Color,
@@ -84,13 +88,79 @@ fun ConnectDevicesButton(
     if (!enabled) return
     val states by playback.remoteStates.collectAsStateWithLifecycle()
     val group by playback.group.collectAsStateWithLifecycle()
+    val targetName = connectTargetName()
     var showSheet by remember { mutableStateOf(false) }
-    IconButton(onClick = { showSheet = true }, modifier = modifier) {
-        Icon(
-            painter = painterResource(R.drawable.devices),
-            contentDescription = stringResource(R.string.connect_devices),
-            tint = if (group != null || states.isNotEmpty()) MaterialTheme.colorScheme.primary else tint,
-        )
+    if (targetName != null) {
+        TextButton(onClick = { showSheet = true }, modifier = modifier) {
+            PlayingOn(targetName, MaterialTheme.colorScheme.primary, MaterialTheme.typography.labelLarge)
+        }
+    } else {
+        IconButton(onClick = { showSheet = true }, modifier = modifier) {
+            Icon(
+                painter = painterResource(R.drawable.devices),
+                contentDescription = stringResource(R.string.connect_devices),
+                tint = if (group != null || states.isNotEmpty()) MaterialTheme.colorScheme.primary else tint,
+            )
+        }
+    }
+    if (showSheet) ConnectDevicesSheet(playback, onDismiss = { showSheet = false })
+}
+
+/** The name of the device this device plays on, or null while it plays here. */
+@Composable
+fun connectTargetName(): String? {
+    val playback = LocalConnectPlayback.current ?: return null
+    val target by playback.target.collectAsStateWithLifecycle()
+    val devices by playback.manager.devices.collectAsStateWithLifecycle()
+    val id = target ?: return null
+    return devices.firstOrNull { it.id == id }?.name ?: id
+}
+
+/** "Playing on [name]", as the mini player shows it in place of the artist. */
+@Composable
+fun PlayingOn(
+    name: String,
+    color: Color,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Icon(painterResource(R.drawable.devices), contentDescription = null, tint = color, modifier = Modifier.size(14.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(stringResource(R.string.connect_playing_on, name), color = color, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/**
+ * Stands in for the mini player while nothing plays here and other devices are online, so playback
+ * on them can be picked up without first playing something on this device.
+ */
+@Composable
+fun ConnectDevicesBar(modifier: Modifier = Modifier) {
+    val playback = LocalConnectPlayback.current ?: return
+    val states by playback.remoteStates.collectAsStateWithLifecycle()
+    val playing = states.values.count { it.playing }
+    var showSheet by remember { mutableStateOf(false) }
+    Surface(
+        onClick = { showSheet = true },
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(R.drawable.devices), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(12.dp))
+            Text(
+                if (playing > 0) {
+                    pluralStringResource(R.plurals.connect_devices_playing, playing, playing)
+                } else {
+                    pluralStringResource(R.plurals.connect_devices_online, states.size, states.size)
+                },
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(painterResource(R.drawable.expand_less), contentDescription = null)
+        }
     }
     if (showSheet) ConnectDevicesSheet(playback, onDismiss = { showSheet = false })
 }
@@ -104,6 +174,7 @@ fun ConnectDevicesSheet(
     val states by playback.remoteStates.collectAsStateWithLifecycle()
     val devices by playback.manager.devices.collectAsStateWithLifecycle()
     val ownGroup by playback.group.collectAsStateWithLifecycle()
+    val target by playback.target.collectAsStateWithLifecycle()
     var remoteFor by remember { mutableStateOf<String?>(null) }
     val own = playback.ownId
     val thisDevice = stringResource(R.string.connect_this_device)
@@ -131,9 +202,9 @@ fun ConnectDevicesSheet(
                     ?: members.first()
                 GroupCard(playback, members, leader, states, names)
             }
-            if (own !in grouped) LocalDeviceCard(playback)
+            if (own !in grouped) LocalDeviceCard(playback, selected = target == null)
             states.keys.filter { it !in grouped }.forEach { id ->
-                RemoteDeviceCard(playback, id, names[id] ?: id, states.getValue(id), onOpenRemote = { remoteFor = id })
+                RemoteDeviceCard(playback, id, names[id] ?: id, states.getValue(id), selected = target == id, onOpenRemote = { remoteFor = id })
             }
             if (states.isEmpty()) {
                 Text(
@@ -150,14 +221,37 @@ fun ConnectDevicesSheet(
 }
 
 @Composable
-private fun DeviceCard(content: @Composable ColumnScope.() -> Unit) =
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-        shape = RoundedCornerShape(20.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
+private fun DeviceCard(
+    selected: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors =
+        CardDefaults.cardColors(
+            containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+        )
+    val shape = RoundedCornerShape(20.dp)
+    val body: @Composable ColumnScope.() -> Unit = {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
     }
+    if (onClick == null) {
+        Card(colors = colors, shape = shape, modifier = Modifier.fillMaxWidth(), content = body)
+    } else {
+        Card(onClick = onClick, colors = colors, shape = shape, modifier = Modifier.fillMaxWidth(), content = body)
+    }
+}
+
+/** What this device's own player holds; while it plays on another device the player UI shows that one instead. */
+@Composable
+private fun localNowPlaying(playback: ConnectPlayback): Pair<MediaMetadata?, Boolean> {
+    val playerConnection = LocalPlayerConnection.current ?: return null to false
+    val target by playback.target.collectAsStateWithLifecycle()
+    val metadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
+    val playing by playerConnection.isPlaying.collectAsStateWithLifecycle()
+    if (target == null) return metadata to playing
+    val local = playerConnection.service.player
+    return local.currentMediaItem?.metadata to local.playWhenReady
+}
 
 @Composable
 private fun NowPlayingRow(
@@ -212,11 +306,12 @@ private fun DeviceName(name: String) =
     Text(name, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
 
 @Composable
-private fun LocalDeviceCard(playback: ConnectPlayback) {
-    val playerConnection = LocalPlayerConnection.current ?: return
-    val metadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
-    val playing by playerConnection.isPlaying.collectAsStateWithLifecycle()
-    DeviceCard {
+private fun LocalDeviceCard(
+    playback: ConnectPlayback,
+    selected: Boolean,
+) {
+    val (metadata, playing) = localNowPlaying(playback)
+    DeviceCard(selected, onClick = { playback.select(playback.ownId) }) {
         DeviceName(stringResource(R.string.connect_this_device))
         NowPlayingRow(
             title = metadata?.title,
@@ -235,10 +330,11 @@ private fun RemoteDeviceCard(
     id: String,
     name: String,
     state: DeviceState,
+    selected: Boolean,
     onOpenRemote: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
-    DeviceCard {
+    DeviceCard(selected, onClick = { playback.select(id) }) {
         DeviceName(name)
         NowPlayingRow(
             title = state.track?.title,
@@ -281,9 +377,7 @@ private fun GroupCard(
     names: Map<String, String>,
 ) {
     val own = playback.ownId
-    val playerConnection = LocalPlayerConnection.current ?: return
-    val localMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
-    val localPlaying by playerConnection.isPlaying.collectAsStateWithLifecycle()
+    val (localMetadata, localPlaying) = localNowPlaying(playback)
     val leaderState = states[leader]
     val playing = if (leader == own) localPlaying else leaderState?.playing == true
     DeviceCard {

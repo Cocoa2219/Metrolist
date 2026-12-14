@@ -856,18 +856,25 @@ class MainActivity : FragmentActivity() {
                 val playerReady by playerReadyState
                 val activePlayerConnection = if (playerReady) playerConnection else null
 
+                val connectEnabled by rememberPreference(com.metrolist.music.constants.ConnectEnabledKey, defaultValue = false)
+                val connectStates by connectPlayback.remoteStates.collectAsStateWithLifecycle()
+                val connectTarget by connectPlayback.target.collectAsStateWithLifecycle()
+                val showConnectBar =
+                    connectEnabled && connectTarget == null && connectStates.isNotEmpty() && playerBottomSheetState.isDismissed
+
                 val playerAwareWindowInsets =
                     remember(
                         bottomInset,
                         shouldShowNavigationBar,
                         playerBottomSheetState.isDismissed,
                         showRail,
+                        showConnectBar,
                     ) {
                         var bottom = bottomInset
                         if (shouldShowNavigationBar && !showRail) {
                             bottom += NavigationBarHeight
                         }
-                        if (!playerBottomSheetState.isDismissed) bottom += MiniPlayerHeight
+                        if (!playerBottomSheetState.isDismissed || showConnectBar) bottom += MiniPlayerHeight
                         windowsInsets
                             .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
                             .add(WindowInsets(top = AppBarHeight, bottom = bottom))
@@ -938,6 +945,23 @@ class MainActivity : FragmentActivity() {
                     if (playerBottomSheetState.isDismissed) {
                         playerBottomSheetState.collapseSoft()
                     }
+                }
+
+                // A device picked in Connect shows in the player even while nothing plays here.
+                val remotePlayer by (activePlayerConnection?.service?.remotePlayer ?: remember { kotlinx.coroutines.flow.MutableStateFlow<com.metrolist.music.connect.RemoteConnectPlayer?>(null) })
+                    .collectAsStateWithLifecycle()
+                val hasMetadata = activePlayerConnection?.mediaMetadata?.collectAsStateWithLifecycle()?.value != null
+                var showedRemote by remember { mutableStateOf(false) }
+                LaunchedEffect(remotePlayer, hasMetadata) {
+                    val show =
+                        when {
+                            remotePlayer != null -> hasMetadata.also { showedRemote = true }
+                            showedRemote -> (runCatching { activePlayerConnection?.player?.currentMediaItem }.getOrNull() != null)
+                                .also { showedRemote = false }
+                            else -> return@LaunchedEffect
+                        }
+                    if (show && playerBottomSheetState.isDismissed) playerBottomSheetState.collapseSoft()
+                    if (!show && !playerBottomSheetState.isDismissed) playerBottomSheetState.dismiss()
                 }
 
                 DisposableEffect(activePlayerConnection, playerBottomSheetState) {
@@ -1208,6 +1232,13 @@ class MainActivity : FragmentActivity() {
                                             pureBlack = pureBlack,
                                         )
                                     }
+                                    if (showConnectBar) {
+                                        com.metrolist.music.ui.connect.ConnectDevicesBar(
+                                            Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .padding(bottom = bottomInset + (if (!showRail && shouldShowNavigationBar) navPadding else 0.dp)),
+                                        )
+                                    }
 
                                     AppNavigationBar(
                                         navigationItems = navigationItems,
@@ -1270,6 +1301,13 @@ class MainActivity : FragmentActivity() {
                                             pureBlack = pureBlack,
                                         )
                                     }
+                                        if (showConnectBar) {
+                                            com.metrolist.music.ui.connect.ConnectDevicesBar(
+                                                Modifier
+                                                    .align(Alignment.BottomCenter)
+                                                    .padding(bottom = bottomInset + (if (!showRail && shouldShowNavigationBar) navPadding else 0.dp)),
+                                            )
+                                        }
                                 }
 
                                 Box(

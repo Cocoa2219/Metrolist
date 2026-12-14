@@ -105,6 +105,9 @@ import com.metrolist.lastfm.LastFM
 import com.metrolist.music.MainActivity
 import com.metrolist.music.R
 import com.metrolist.music.connect.MusicServiceConnectPlayer
+import com.metrolist.music.connect.RemoteConnectPlayer
+import com.metrolist.music.connect.isRemotePlayable
+import com.metrolist.music.connect.toTrack
 import com.metrolist.music.constants.AddToPlaylistPosition
 import com.metrolist.music.constants.AddToPlaylistPositionKey
 import com.metrolist.music.constants.AndroidAutoTargetPlaylistKey
@@ -413,6 +416,11 @@ class MusicService :
 
     private val _playerFlow = MutableStateFlow<ExoPlayer?>(null)
     val playerFlow = _playerFlow.asStateFlow()
+
+    private val _remotePlayer = MutableStateFlow<RemoteConnectPlayer?>(null)
+
+    /** Set while this device controls another Connect device, in place of [player] for the session and UI. */
+    val remotePlayer = _remotePlayer.asStateFlow()
 
     private val playerSilenceProcessors = HashMap<Player, SilenceDetectorAudioProcessor>()
 
@@ -746,6 +754,14 @@ class MusicService :
         } ?: com.metrolist.music.constants.AudioQuality.AUTO
         playerVolume = MutableStateFlow((startupPrefs!![PlayerVolumeKey] ?: 1f).coerceIn(0f, 1f))
         connectPlayback.attach(MusicServiceConnectPlayer(this))
+        scope.launch {
+            connectPlayback.target.collect { target ->
+                _remotePlayer.value?.release()
+                val remote = target?.let { RemoteConnectPlayer(connectPlayback, it, mainLooper, scope) }
+                _remotePlayer.value = remote
+                mediaSession?.let { (it as MediaSession).player = remote ?: player }
+            }
+        }
 
         initializeCast()
 
@@ -984,7 +1000,7 @@ class MusicService :
                 sleepTimer?.player = newPlayer
 
                 try {
-                    mediaSession?.let { (it as MediaSession).player = newPlayer }
+                    mediaSession?.let { (it as MediaSession).player = _remotePlayer.value ?: newPlayer }
                 } catch (e: Exception) {
                     Timber.tag(TAG).e(e, "Failed to swap player in MediaSession")
                 }
@@ -1781,6 +1797,11 @@ class MusicService :
             return
         }
 
+        _remotePlayer.value?.let { remote ->
+            if (!restoringQueue) playQueueOn(remote, queue, playWhenReady)
+            return
+        }
+
         currentQueue = queue
         queueTitle = null
         val persistShuffleAcrossQueues = dataStore.get(PersistentShuffleAcrossQueuesKey, false)
@@ -1853,6 +1874,31 @@ class MusicService :
                 applyShuffleOrder(dataStore.get(ShufflePlaylistFirstKey, false))
             }
             userQueueVersion.value++
+        }
+    }
+
+    private fun playQueueOn(
+        remote: RemoteConnectPlayer,
+        queue: Queue,
+        playWhenReady: Boolean,
+    ) {
+        scope.launch(SilentHandler) {
+            val status =
+                withContext(Dispatchers.IO) {
+                    queue
+                        .getInitialStatus()
+                        .filterExplicit(dataStore.get(HideExplicitKey, false))
+                        .filterVideoSongs(dataStore.get(HideVideoSongsKey, false))
+                }
+            val items = status.items.drop(status.mediaItemIndex.coerceAtLeast(0))
+            if (items.none { it.toTrack().isRemotePlayable() }) {
+                // Local files only play here.
+                connectPlayback.controlLocally()
+                remotePlayer.first { it == null }
+                playQueue(queue, playWhenReady)
+                return@launch
+            }
+            if (_remotePlayer.value === remote) remote.setMediaItems(items.map { it.toMediaItem() }, 0, status.position)
         }
     }
 
@@ -2044,6 +2090,7 @@ class MusicService :
     }
 
     fun playNext(items: List<MediaItem>) {
+        _remotePlayer.value?.let { return it.addMediaItems(1, items) }
         // If queue is empty or player is idle, play immediately instead
         if (player.mediaItemCount == 0 || player.playbackState == STATE_IDLE) {
             player.setMediaItems(items.map { it.withQueueSection(QueueSection.NONE) })
@@ -2057,6 +2104,7 @@ class MusicService :
     }
 
     fun addToQueue(items: List<MediaItem>) {
+        _remotePlayer.value?.let { return it.addMediaItems(items) }
         if (player.mediaItemCount == 0) {
             player.addMediaItems(items.map { it.withQueueSection(QueueSection.NONE) })
             player.prepare()
@@ -2099,6 +2147,7 @@ class MusicService :
      * jumping anywhere else keeps the user queue up next.
      */
     fun skipToQueueItem(index: Int) {
+        _remotePlayer.value?.let { return it.seekToDefaultPosition(index) }
         if (index !in 0 until player.mediaItemCount) return
         val current = player.currentMediaItemIndex
         val target =
@@ -4177,6 +4226,7 @@ class MusicService :
     override fun onDestroy() {
         isRunning = false
         connectPlayback.detach()
+        _remotePlayer.value?.release()
 
         if (!::player.isInitialized) {
             try {
@@ -4854,7 +4904,7 @@ class MusicService :
         sleepTimer?.player = player
 
         try {
-            mediaSession?.let { (it as MediaSession).player = player }
+            mediaSession?.let { (it as MediaSession).player = _remotePlayer.value ?: player }
         } catch (e: Exception) {
             timber.log.Timber.e(e, "Failed to swap player in MediaSession")
         }
