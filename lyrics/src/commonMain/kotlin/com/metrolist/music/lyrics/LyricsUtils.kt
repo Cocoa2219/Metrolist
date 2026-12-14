@@ -689,7 +689,7 @@ object LyricsUtils {
 
                     if (wordTimestamps != null) {
                         result.addAll(entries.map { entry ->
-                            LyricsEntry(entry.time, entry.text, wordTimestamps, agent = entry.agent, isBackground = entry.isBackground)
+                            LyricsEntry(entry.time, entry.text, wordTimestamps.spacedAs(entry.text), agent = entry.agent, isBackground = entry.isBackground)
                         })
                     } else {
                         result.addAll(entries)
@@ -699,6 +699,17 @@ object LyricsUtils {
             i++
         }
         return result.sorted()
+    }
+
+    /** Spaces between words as the line's text has them: syllables of one word, and CJK, have none. */
+    private fun List<WordTimestamp>.spacedAs(text: String): List<WordTimestamp> {
+        var at = 0
+        return map { word ->
+            val found = text.indexOf(word.text, at)
+            if (found < 0) return this
+            at = found + word.text.length
+            word.copy(hasTrailingSpace = text.getOrNull(at)?.isWhitespace() == true)
+        }
     }
 
     private fun parseWordTimestamps(data: String): List<WordTimestamp>? {

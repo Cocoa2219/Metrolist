@@ -406,7 +406,8 @@ object Paxsenix {
                     else -> "{agent:v1}"
                 }
 
-                val lineText = line.text.joinToString(" ") { it.text }
+                // A syllable marked part runs into the next one: Japanese is sung one character at a time.
+                val lineText = line.text.joinToString("") { if (it.part) it.text else "${it.text} " }.trim()
 
                 if (lineText.isNotBlank()) {
                     appendLine("[${minutes.padZero(2)}:${seconds.padZero(2)}.${centiseconds.padZero(2)}]$agent$lineText")
