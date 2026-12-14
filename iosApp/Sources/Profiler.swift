@@ -22,7 +22,7 @@ enum PerfSection: Int, CaseIterable {
 }
 
 enum PerfTrack: Int, CaseIterable {
-    /// The sung line's timeline: one tick per frame SwiftUI draws it.
+    /// The main thread's frame pacing while a line is sung, from a display link the profiler alone runs.
     case lyrics
     /// The follow scroll's display link.
     case scroll

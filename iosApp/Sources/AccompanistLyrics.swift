@@ -131,6 +131,10 @@ struct AccompanistText {
     let captionHeight: CGFloat
     /// The rows as laid out without the captions widening their words: Android's compact variant.
     var compactRows: [AccompanistRow]? = nil
+    /// The fonts above, for the sung line's layers.
+    var uiFont: UIFont = UIFont.systemFont(ofSize: 17)
+    var rubyUIFont: UIFont = UIFont.systemFont(ofSize: 17)
+    var captionUIFont: UIFont = UIFont.systemFont(ofSize: 17)
 
     /// Its words carry their own captions, which stand in for the line's romanization.
     var captioned: Bool {
@@ -566,7 +570,10 @@ enum AccompanistLayout {
             rubyHeight: rubies.isEmpty ? 0 : rubyFont.lineHeight,
             captionFont: Font(captionFont as CTFont),
             captionHeight: pieces.contains { (piece: Piece) -> Bool in piece.phonetic != nil } ? captionFont.lineHeight + 4 : 0,
-            compactRows: compactRows
+            compactRows: compactRows,
+            uiFont: font,
+            rubyUIFont: rubyFont,
+            captionUIFont: captionFont
         )
     }
 
@@ -1709,8 +1716,8 @@ private struct AccompanistItemView: View, Equatable {
             }
             Button(action: onTap) {
                 // A line without word times has nothing that moves between focus changes.
-                TimelineView(.animation(paused: !(focused && running && item.text.animated))) { context in
-                    let _ = Perf.frame(.lyrics)
+                // The sung words move on Core Animation's clock: the line itself only changes as its background vocals come and go.
+                TimelineView(AccompanistLineSchedule(paused: !(focused && running && item.text.animated), clock: clock, boundaries: boundaries)) { context in
                     line(at: clock.ms(at: context.date))
                 }
             }
@@ -1725,6 +1732,10 @@ private struct AccompanistItemView: View, Equatable {
                 content.blur(radius: manual || !near || reduceTransparency || contrast == ColorSchemeContrast.increased ? 0 : blurRadius)
             }
         }
+    }
+
+    private var boundaries: [Double] {
+        (item.before + item.after).flatMap { (vocal: AccompanistVocal) -> [Double] in [vocal.visibleFrom, vocal.visibleUntil] }
     }
 
     /// Android's radius is in pixels and drawn in steps of two.
@@ -1744,7 +1755,7 @@ private struct AccompanistItemView: View, Equatable {
             ForEach(item.before.indices, id: \.self) { (index: Int) in
                 vocal(item.before[index], time: time)
             }
-            AccompanistTextView(text: item.text, time: time, scale: displayScale, captions: showsRomanization ? 1 : 0, furigana: showsFurigana ? 1 : 0, ink: ink)
+            AccompanistTextView(text: item.text, time: time, scale: displayScale, captions: showsRomanization ? 1 : 0, furigana: showsFurigana ? 1 : 0, ink: ink, clock: clock, running: running)
             captions(romanization: item.text.captioned ? nil : item.romanization, translation: translation, text: item.text, rightAligned: item.rightAligned)
             ForEach(item.after.indices, id: \.self) { (index: Int) in
                 vocal(item.after[index], time: time)
@@ -1799,7 +1810,7 @@ private struct AccompanistItemView: View, Equatable {
         let shown: Bool = vocal.visibleFrom <= time && time < vocal.visibleUntil
         let anchor: UnitPoint = UnitPoint(x: vocal.rightAligned ? 1 : 0, y: vocal.fromBottom ? 1 : 0)
         return VStack(alignment: vocal.rightAligned ? HorizontalAlignment.trailing : HorizontalAlignment.leading, spacing: 0) {
-            AccompanistTextView(text: vocal.text, time: time, scale: displayScale, captions: showsRomanization ? 1 : 0, furigana: showsFurigana ? 1 : 0, ink: ink)
+            AccompanistTextView(text: vocal.text, time: time, scale: displayScale, captions: showsRomanization ? 1 : 0, furigana: showsFurigana ? 1 : 0, ink: ink, clock: clock, running: running)
             captions(romanization: vocal.text.captioned ? nil : vocal.romanization, translation: vocal.source < vocalTranslations.count ? vocalTranslations[vocal.source] : nil, text: vocal.text, rightAligned: vocal.rightAligned)
         }
         .padding(.vertical, 8)
@@ -1890,6 +1901,8 @@ private struct AccompanistTextView: View, Animatable {
     /// The same for the furigana over the rows.
     var furigana: CGFloat
     let ink: Color
+    let clock: AccompanistClock
+    let running: Bool
 
     var animatableData: AnimatablePair<CGFloat, CGFloat> {
         get { AnimatablePair(captions, furigana) }
@@ -1900,14 +1913,16 @@ private struct AccompanistTextView: View, Animatable {
     }
 
     /// Room around a row for its rising, swelling and glowing words, which its fill mask must not cut.
-    private static let margin: CGFloat = 24
+    static let margin: CGFloat = 24
 
     var body: some View {
         let _ = Perf.tick(.text)
         let rows: [AccompanistRow] = text.rows(at: min(1, max(0, captions)))
+        // While a toggle animates, the rows are drawn here frame by frame, so the fill reads the clock itself.
+        let time: Double = self.time.isFinite && !settled ? clock.ms(at: Date.now) : self.time
         VStack(alignment: .leading, spacing: 0) {
             ForEach(rows.indices, id: \.self) { (index: Int) in
-                band(rows[index])
+                band(rows[index], time: time)
                     // Android's wrappedRowSpacing: 8 more under a captioned row that another row follows.
                     .padding(.bottom, rows[index].captioned && index < rows.count - 1 ? 8 * min(1, max(0, captions)) : 0)
             }
@@ -1915,23 +1930,33 @@ private struct AccompanistTextView: View, Animatable {
         .frame(width: text.width, alignment: .leading)
     }
 
+    private var settled: Bool {
+        (captions == 0 || captions == 1) && (furigana == 0 || furigana == 1)
+    }
+
     @ViewBuilder
-    private func band(_ row: AccompanistRow) -> some View {
+    private func band(_ row: AccompanistRow, time: Double) -> some View {
         if row.reveal < 1 {
-            self.row(row)
+            self.row(row, time: time)
                 .padding(.leading, row.x)
                 .modifier(AccompanistRevealing(progress: row.reveal, anchor: .top))
         } else {
-            self.row(row)
+            self.row(row, time: time)
                 .padding(.leading, row.x)
         }
     }
 
     @ViewBuilder
-    private func row(_ row: AccompanistRow) -> some View {
+    private func row(_ row: AccompanistRow, time: Double) -> some View {
         // Furigana and captions sit on their units, so such a row is drawn unit by unit even at rest.
-        if time.isFinite || row.ruby || row.captioned {
-            liveRow(row)
+        if time.isFinite && text.animated && settled {
+            let top: CGFloat = row.ruby ? text.rubyHeight * furigana : 0
+            let height: CGFloat = top + text.rowHeight + (row.captioned ? text.captionHeight * captions : 0)
+            AccompanistLayerRow(row: row, text: text, time: time, top: top, height: height, captions: captions == 1, furigana: furigana == 1, ink: ink, scale: scale, clock: clock, running: running)
+                .frame(width: row.width, height: height)
+                .allowsHitTesting(false)
+        } else if time.isFinite || row.ruby || row.captioned {
+            liveRow(row, time: time)
         } else {
             // Over or still to come: every word is at rest, so the row is one text, 4 px low and dim until sung.
             let waiting: Bool = text.animated && time < 0
@@ -1946,12 +1971,12 @@ private struct AccompanistTextView: View, Animatable {
     }
 
     @ViewBuilder
-    private func liveRow(_ row: AccompanistRow) -> some View {
+    private func liveRow(_ row: AccompanistRow, time: Double) -> some View {
         let top: CGFloat = row.ruby ? text.rubyHeight * min(1, max(0, furigana)) : 0
         let height: CGFloat = top + text.rowHeight + (row.captioned ? text.captionHeight * min(1, max(0, captions)) : 0)
         let words = ZStack(alignment: .topLeading) {
             ForEach(row.units.indices, id: \.self) { (index: Int) in
-                unit(row.units[index], top: top, height: height)
+                unit(row.units[index], top: top, height: height, time: time)
             }
         }
         .frame(width: row.width, height: height, alignment: .topLeading)
@@ -1990,12 +2015,12 @@ private struct AccompanistTextView: View, Animatable {
         )
     }
 
-    private func unit(_ unit: AccompanistUnit, top: CGFloat, height: CGFloat) -> some View {
+    private func unit(_ unit: AccompanistUnit, top: CGFloat, height: CGFloat, time: Double) -> some View {
         // Words start 4 px low and rise over 700 ms.
-        let rise: CGFloat = CGFloat(progress(from: unit.rise, over: 700))
+        let rise: CGFloat = CGFloat(progress(from: unit.rise, over: 700, at: time))
         let lift: CGFloat = text.animated ? 4 * (1 - rise) * (1 - rise) / scale : 0
-        let swell: CGFloat = CGFloat(progress(from: unit.effectStart, over: unit.effectDuration))
-        let glowProgress: CGFloat = unit.glowStart.map { (start: Double) -> CGFloat in CGFloat(progress(from: start, over: unit.effectDuration)) } ?? swell
+        let swell: CGFloat = CGFloat(progress(from: unit.effectStart, over: unit.effectDuration, at: time))
+        let glowProgress: CGFloat = unit.glowStart.map { (start: Double) -> CGFloat in CGFloat(progress(from: start, over: unit.effectDuration, at: time)) } ?? swell
         // Rises to full by 30 % of the word and fades from 70 %, in 64 steps.
         let glow: CGFloat = unit.glow ? (min(1, glowProgress * (1 - glowProgress) / 0.21) * 64).rounded(.down) / 64 : 0
         // Furigana over the kanji and the caption under the word move with it.
@@ -2049,7 +2074,7 @@ private struct AccompanistTextView: View, Animatable {
         .transformEffect(CGAffineTransform(translationX: 0, y: lift))
     }
 
-    private func progress(from start: Double, over duration: Double) -> Double {
+    private func progress(from start: Double, over duration: Double, at time: Double) -> Double {
         min(1, max(0, (time - start) / max(1, duration)))
     }
 }
@@ -2066,6 +2091,294 @@ private struct AccompanistGlow: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// Updates the sung line when one of its background vocals comes or goes, and twice a second so its
+/// layers' clock keeps to the player's, through rate changes and seeks that move no line.
+private struct AccompanistLineSchedule: TimelineSchedule {
+    let paused: Bool
+    let clock: AccompanistClock
+    /// Playback times in ms.
+    let boundaries: [Double]
+
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> Entries {
+        Entries(schedule: self, start: startDate, origin: clock.ms(at: startDate), date: nil)
+    }
+
+    struct Entries: Sequence, IteratorProtocol {
+        let schedule: AccompanistLineSchedule
+        let start: Date
+        let origin: Double
+        var date: Date?
+
+        mutating func next() -> Date? {
+            guard let date else {
+                self.date = start
+                return start
+            }
+            guard !schedule.paused else { return nil }
+            let at: Double = origin + date.timeIntervalSince(start) * 1000
+            let boundary: Double = schedule.boundaries.filter { (boundary: Double) -> Bool in boundary > at + 1 }.min() ?? Double.infinity
+            let next: Date = date.addingTimeInterval(min(0.5, max(1.0 / 120, (boundary - at) / 1000)))
+            self.date = next
+            return next
+        }
+    }
+}
+
+/// A sung row on Core Animation: its words' rise, swell and glow and its fill are layer animations on a
+/// clock that runs with playback, so the render server draws them without the main thread.
+private struct AccompanistLayerRow: UIViewRepresentable {
+    let row: AccompanistRow
+    let text: AccompanistText
+    /// Changes with every update, each of which sets the layers' clock to the player's again.
+    let time: Double
+    let top: CGFloat
+    let height: CGFloat
+    let captions: Bool
+    let furigana: Bool
+    let ink: Color
+    let scale: CGFloat
+    let clock: AccompanistClock
+    let running: Bool
+
+    func makeUIView(context: Context) -> AccompanistLayerView {
+        AccompanistLayerView()
+    }
+
+    func updateUIView(_ uiView: AccompanistLayerView, context: Context) {
+        uiView.show(self)
+    }
+}
+
+private final class AccompanistLayerView: UIView {
+    /// Its time is the playback position in seconds, plus one, as an animation can't begin at 0.
+    private let clockLayer: CALayer = CALayer()
+    private let words: CALayer = CALayer()
+    private var key: Int?
+    private var link: CADisplayLink?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        layer.addSublayer(clockLayer)
+        clockLayer.addSublayer(words)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            link?.invalidate()
+            link = nil
+        }
+    }
+
+    func show(_ line: AccompanistLayerRow) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let key: Int = AccompanistLayerView.key(line)
+        if key != self.key {
+            self.key = key
+            build(line)
+        }
+        clockLayer.speed = line.running ? 1 : 0
+        clockLayer.timeOffset = AccompanistLayerView.seconds(line.clock.ms(at: Date.now))
+        clockLayer.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil)
+        CATransaction.commit()
+        trackFrames()
+    }
+
+    private static func seconds(_ ms: Double) -> CFTimeInterval {
+        ms / 1000 + 1
+    }
+
+    private static func key(_ line: AccompanistLayerRow) -> Int {
+        var hasher: Hasher = Hasher()
+        for unit in line.row.units {
+            hasher.combine(unit.text)
+            hasher.combine(unit.start)
+            hasher.combine(unit.end)
+            hasher.combine(unit.x)
+            hasher.combine(unit.width)
+            hasher.combine(unit.caption)
+            hasher.combine(unit.rubies.count)
+        }
+        hasher.combine(line.row.width)
+        hasher.combine(line.top)
+        hasher.combine(line.height)
+        hasher.combine(line.captions)
+        hasher.combine(line.furigana)
+        hasher.combine(line.scale)
+        hasher.combine(line.text.fontSize)
+        hasher.combine(line.ink)
+        return hasher.finalize()
+    }
+
+    private func build(_ line: AccompanistLayerRow) {
+        let row: AccompanistRow = line.row
+        let text: AccompanistText = line.text
+        let ink: UIColor = UIColor(line.ink).resolvedColor(with: traitCollection)
+        clockLayer.frame = CGRect(x: 0, y: 0, width: row.width, height: line.height)
+        words.frame = clockLayer.bounds
+        words.sublayers?.forEach { (sublayer: CALayer) in sublayer.removeFromSuperlayer() }
+        for unit in row.units {
+            // As the SwiftUI unit: the glow and swell on the word, its 4 px rise over them.
+            let rise: CALayer = CALayer()
+            rise.frame = CGRect(x: unit.x, y: 0, width: unit.width, height: line.height)
+            let body: CALayer = CALayer()
+            body.anchorPoint = CGPoint(x: unit.pivot / max(1, unit.width), y: (line.top + text.rowHeight) / max(1, line.height))
+            body.frame = rise.bounds
+            // Drawn finer for a swelling word, which would otherwise blur at its peak.
+            let detail: CGFloat = line.scale * (1 + max(0, unit.swell))
+            if let shaped = unit.shaped {
+                body.addSublayer(AccompanistLayerView.label(shaped, font: text.uiFont, ink: ink, scale: detail, x: unit.shapedOffset, y: line.top, band: text.rowHeight, clip: unit.width))
+            } else {
+                body.addSublayer(AccompanistLayerView.label(unit.text, font: text.uiFont, ink: ink, scale: detail, x: 0, y: line.top, band: text.rowHeight, clip: nil))
+            }
+            if line.furigana {
+                for ruby in unit.rubies {
+                    body.addSublayer(AccompanistLayerView.label(ruby.text, font: text.rubyUIFont, ink: ink, scale: detail, x: ruby.x + (ruby.base - ruby.width) / 2, y: line.top - text.rubyHeight, band: nil, clip: nil))
+                }
+            }
+            if line.captions, let caption = unit.caption {
+                body.addSublayer(AccompanistLayerView.label(caption, font: text.captionUIFont, ink: ink, scale: detail, x: unit.captionX, y: line.top + text.rowHeight + 4, band: nil, clip: nil))
+            }
+            if unit.glow {
+                // Rises to full by 30 % of the word and fades from 70 %.
+                let ramp: [Double] = (0...8).map { (step: Int) -> Double in 0.3 * Double(step) / 8 }
+                let times: [Double] = ramp + ramp.reversed().map { (p: Double) -> Double in 1 - p }
+                let glow: [Double] = times.map { (p: Double) -> Double in min(1, p * (1 - p) / 0.21) }
+                let start: Double = unit.glowStart ?? unit.effectStart
+                body.shadowColor = ink.cgColor
+                body.shadowOffset = CGSize.zero
+                body.shadowOpacity = 0
+                body.add(AccompanistLayerView.keyframes("shadowOpacity", start: start, duration: unit.effectDuration, times: times, values: glow.map { (value: Double) -> Double in 0.4 * value }), forKey: "glow")
+                body.add(AccompanistLayerView.keyframes("shadowRadius", start: start, duration: unit.effectDuration, times: times, values: glow.map { (value: Double) -> Double in 10 * value / Double(line.scale) }), forKey: "glowRadius")
+            }
+            if unit.swell > 0 {
+                let times: [Double] = (0...16).map { (step: Int) -> Double in Double(step) / 16 }
+                let values: [Double] = times.map { (p: Double) -> Double in 1 + 4 * Double(unit.swell) * p * (1 - p) }
+                body.add(AccompanistLayerView.keyframes("transform.scale", start: unit.effectStart, duration: unit.effectDuration, times: times, values: values), forKey: "swell")
+            }
+            if text.animated {
+                // Words start 4 px low and rise over 700 ms, easing out as (1 - progress)².
+                let lift: CABasicAnimation = CABasicAnimation(keyPath: "transform.translation.y")
+                lift.fromValue = 4 / line.scale
+                lift.toValue = 0
+                lift.beginTime = AccompanistLayerView.seconds(unit.rise)
+                lift.duration = 0.7
+                lift.timingFunction = CAMediaTimingFunction(controlPoints: 1.0 / 3, 2.0 / 3, 2.0 / 3, 1)
+                lift.fillMode = CAMediaTimingFillMode.both
+                lift.isRemovedOnCompletion = false
+                rise.add(lift, forKey: "rise")
+            }
+            rise.addSublayer(body)
+            words.addSublayer(rise)
+        }
+        // The fill: lit to its centre and 20 % past it, the captions on their own track below the words.
+        let margin: CGFloat = AccompanistTextView.margin
+        let mask: CALayer = CALayer()
+        mask.frame = words.bounds.insetBy(dx: -margin, dy: -margin)
+        let upper: CGFloat = row.captioned ? margin + line.top + text.rowHeight : mask.bounds.height
+        mask.addSublayer(sweep(line, y: 0, height: upper) { (time: Double) -> CGFloat in
+            AccompanistLayout.sweepCentre(of: row, at: time, fade: text.fade, rtl: text.rtl)
+        })
+        if row.captioned {
+            mask.addSublayer(sweep(line, y: upper, height: mask.bounds.height - upper) { (time: Double) -> CGFloat in
+                AccompanistLayout.captionSweepCentre(of: row, at: time, fade: text.fade, rtl: text.rtl)
+            })
+        }
+        words.mask = mask
+    }
+
+    /// A band of the fill, its soft edge one "M" wide moved along the centre the SwiftUI row computes: that
+    /// is straight between the units' starts and ends, so it is followed exactly from them.
+    private func sweep(_ line: AccompanistLayerRow, y: CGFloat, height: CGFloat, centre: @escaping (Double) -> CGFloat) -> CALayer {
+        let row: AccompanistRow = line.row
+        let fade: CGFloat = line.text.fade
+        let margin: CGFloat = AccompanistTextView.margin
+        let rtl: Bool = line.text.rtl
+        let width: CGFloat = 4 * (row.width + 2 * margin + fade)
+        let lit: CGColor = UIColor.white.cgColor
+        let unlit: CGColor = UIColor.white.withAlphaComponent(0.2).cgColor
+        let gradient: CAGradientLayer = CAGradientLayer()
+        gradient.colors = rtl ? [unlit, lit] : [lit, unlit]
+        gradient.startPoint = CGPoint(x: (width - fade) / 2 / width, y: 0.5)
+        gradient.endPoint = CGPoint(x: (width + fade) / 2 / width, y: 0.5)
+        gradient.bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        // Once the row is sung it is drawn unmasked, all lit.
+        let done: CGFloat = rtl ? -margin - fade : row.width + margin + fade
+        func x(_ time: Double) -> CGFloat {
+            (time >= row.sweepEnd ? done : centre(time)) + margin
+        }
+        var marks: [Double] = Array(Set(row.units.flatMap { (unit: AccompanistUnit) -> [Double] in [unit.start, unit.end] } + [row.sweepEnd])).sorted()
+        if marks.isEmpty {
+            marks = [row.sweepEnd]
+        }
+        var times: [Double] = []
+        var values: [Double] = []
+        for mark in marks {
+            for time in [mark - 0.01, mark] {
+                times.append(max(time, times.last ?? time))
+                values.append(Double(x(time)))
+            }
+        }
+        gradient.position = CGPoint(x: x(marks[marks.count - 1]), y: y + height / 2)
+        let first: Double = times[0]
+        let span: Double = max(0.01, times[times.count - 1] - first)
+        gradient.add(AccompanistLayerView.keyframes("position.x", start: first, duration: span, times: times.map { (time: Double) -> Double in (time - first) / span }, values: values, exact: true), forKey: "sweep")
+        return gradient
+    }
+
+    private static func keyframes(_ keyPath: String, start: Double, duration: Double, times: [Double], values: [Double], exact: Bool = false) -> CAKeyframeAnimation {
+        let animation: CAKeyframeAnimation = CAKeyframeAnimation(keyPath: keyPath)
+        animation.values = values
+        animation.keyTimes = times.map { (time: Double) -> NSNumber in NSNumber(value: time) }
+        animation.beginTime = seconds(start)
+        animation.duration = (exact ? duration : max(1, duration)) / 1000
+        animation.calculationMode = CAAnimationCalculationMode.linear
+        animation.fillMode = CAMediaTimingFillMode.both
+        animation.isRemovedOnCompletion = false
+        return animation
+    }
+
+    /// Text as SwiftUI sets it: centred in `band` when there is one, else from `y`; cut to `clip` points
+    /// wide when given, the text drawn `x` into it.
+    private static func label(_ string: String, font: UIFont, ink: UIColor, scale: CGFloat, x: CGFloat, y: CGFloat, band: CGFloat?, clip: CGFloat?) -> CALayer {
+        let attributes: [NSAttributedString.Key: Any] = [NSAttributedString.Key.font: font, NSAttributedString.Key.foregroundColor: ink]
+        let measured: CGSize = (string as NSString).size(withAttributes: attributes)
+        let size: CGSize = CGSize(width: ceil(measured.width), height: ceil(measured.height))
+        let top: CGFloat = band.map { (band: CGFloat) -> CGFloat in y + (band - size.height) / 2 } ?? y
+        let frame: CGRect = clip.map { (clip: CGFloat) -> CGRect in CGRect(x: 0, y: top, width: clip, height: size.height) }
+            ?? CGRect(x: x, y: top, width: size.width, height: size.height)
+        let format: UIGraphicsImageRendererFormat = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        format.opaque = false
+        let image: UIImage = UIGraphicsImageRenderer(size: frame.size, format: format).image { (_: UIGraphicsImageRendererContext) in
+            (string as NSString).draw(at: CGPoint(x: clip == nil ? 0 : x, y: 0), withAttributes: attributes)
+        }
+        let layer: CALayer = CALayer()
+        layer.frame = frame
+        layer.contents = image.cgImage
+        layer.contentsScale = scale
+        return layer
+    }
+
+    /// The profiler's lyrics track: the main thread's frame pacing while a row is sung.
+    private func trackFrames() {
+        guard Perf.enabled, link == nil, window != nil else { return }
+        let frames: AccompanistFrames = AccompanistFrames { (_: CFTimeInterval) in
+            Perf.frame(.lyrics)
+        }
+        let link: CADisplayLink = CADisplayLink(target: frames, selector: #selector(AccompanistFrames.step(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+        link.add(to: RunLoop.main, forMode: RunLoop.Mode.common)
+        self.link = link
     }
 }
 
