@@ -1955,6 +1955,9 @@ private struct AccompanistTextView: View, Animatable {
             AccompanistLayerRow(row: row, text: text, time: time, top: top, height: height, captions: captions == 1, furigana: furigana == 1, ink: ink, scale: scale, clock: clock, running: running)
                 .frame(width: row.width, height: height)
                 .allowsHitTesting(false)
+                .accessibilityRepresentation {
+                    Text(verbatim: row.text)
+                }
         } else if time.isFinite || row.ruby || row.captioned {
             liveRow(row, time: time)
         } else {
@@ -2157,6 +2160,7 @@ private final class AccompanistLayerView: UIView {
     private let clockLayer: CALayer = CALayer()
     private let words: CALayer = CALayer()
     private var key: Int?
+    private var line: AccompanistLayerRow?
     private var link: CADisplayLink?
 
     override init(frame: CGRect) {
@@ -2164,6 +2168,7 @@ private final class AccompanistLayerView: UIView {
         isUserInteractionEnabled = false
         layer.addSublayer(clockLayer)
         clockLayer.addSublayer(words)
+        NotificationCenter.default.addObserver(self, selector: #selector(restore), name: UIApplication.willEnterForegroundNotification, object: nil)
     }
 
     required init?(coder: NSCoder) {
@@ -2175,20 +2180,37 @@ private final class AccompanistLayerView: UIView {
         if window == nil {
             link?.invalidate()
             link = nil
+        } else {
+            restore()
+        }
+    }
+
+    /// The system drops a layer's animations when the app leaves the screen or the view its window.
+    @objc private func restore() {
+        key = nil
+        if let line {
+            show(line)
         }
     }
 
     func show(_ line: AccompanistLayerRow) {
+        self.line = line
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let key: Int = AccompanistLayerView.key(line)
-        if key != self.key {
+        let built: Bool = key != self.key
+        if built {
             self.key = key
             build(line)
         }
-        clockLayer.speed = line.running ? 1 : 0
-        clockLayer.timeOffset = AccompanistLayerView.seconds(line.clock.ms(at: Date.now))
-        clockLayer.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil)
+        // Set again only when it has drifted, so the fill never steps.
+        let speed: Float = line.running ? max(0.1, IosPlayerController.shared.speed) : 0
+        let target: CFTimeInterval = AccompanistLayerView.seconds(line.clock.ms(at: Date.now))
+        if built || clockLayer.speed != speed || abs(clockLayer.convertTime(CACurrentMediaTime(), from: nil) - target) > 0.05 {
+            clockLayer.speed = speed
+            clockLayer.timeOffset = target
+            clockLayer.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil)
+        }
         CATransaction.commit()
         trackFrames()
     }
