@@ -1508,17 +1508,20 @@ private struct AccompanistItemView: View, Equatable {
         let romanized: Bool = showsRomanization && romanization != nil
         let translated: Bool = showsTranslation && translation != nil
         if romanization != nil || translation != nil {
-            let anchor: UnitPoint = UnitPoint(x: rightAligned ? 1 : 0, y: 0)
-            VStack(alignment: rightAligned ? HorizontalAlignment.trailing : HorizontalAlignment.leading, spacing: 0) {
+            // Left-aligned under the line's left edge, a right-hand line's too.
+            let left: CGFloat = rightAligned ? (text.rows.map { (row: AccompanistRow) -> CGFloat in row.x }.min() ?? 0) : 0
+            let anchor: UnitPoint = UnitPoint(x: 0, y: 0)
+            VStack(alignment: HorizontalAlignment.leading, spacing: 0) {
                 if romanized, let romanization {
-                    caption(romanization, weight: Font.Weight.semibold, opacity: 1, width: text.width, rightAligned: rightAligned)
+                    caption(romanization, weight: Font.Weight.semibold, opacity: 1, width: text.width - left, rightAligned: false)
                         .transition(.modifier(active: AccompanistReveal(progress: 0, anchor: anchor), identity: AccompanistReveal(progress: 1, anchor: anchor)))
                 }
                 if translated, let translation {
-                    caption(translation, weight: Font.Weight.bold, opacity: 0.6, width: text.width, rightAligned: rightAligned)
+                    caption(translation, weight: Font.Weight.bold, opacity: 0.6, width: text.width - left, rightAligned: rightAligned)
                         .transition(.modifier(active: AccompanistReveal(progress: 0, anchor: anchor), identity: AccompanistReveal(progress: 1, anchor: anchor)))
                 }
             }
+            .padding(.leading, left)
             .padding(.top, romanized || translated ? 8 : 0)
         }
     }

@@ -1093,23 +1093,25 @@ struct NowPlayingStackedLayout: View {
                     .padding(.bottom, isPad ? 15.5 : 10)
                     .transition(.opacity)
             }
-            if !(lyrics && session.controlsHidden) {
-                VStack(spacing: 0) {
-                    NowPlayingControlStack(
-                        showsModes: true,
-                        // Tighter on Phone so that shuffle and repeat fit beside the transport; with the modes the row is
-                        // 4.32 pitches wide, and narrow Stage Manager windows shrink it, or it widens the whole stack.
-                        pitch: min(isPad ? NowPlayingMetrics.padTransportPitch : 76, max(0, width - 2 * (showsArtwork ? columnMargin : margin)) / 4.32)
-                    )
-                    .padding(.horizontal, showsArtwork ? columnMargin : margin)
-                    NowPlayingBottomBar(isPad: isPad, pitch: min(NowPlayingMetrics.phoneBottomPitch, max(0, width - 2 * margin) / 3))
-                        .padding(.horizontal, margin)
-                        .padding(.top, isPad ? 16 : 10)
-                        .padding(.bottom, isPad ? 14 : 4)
-                }
-                .transition(.opacity)
+            VStack(spacing: 0) {
+                NowPlayingControlStack(
+                    showsModes: true,
+                    // Tighter on Phone so that shuffle and repeat fit beside the transport; with the modes the row is
+                    // 4.32 pitches wide, and narrow Stage Manager windows shrink it, or it widens the whole stack.
+                    pitch: min(isPad ? NowPlayingMetrics.padTransportPitch : 76, max(0, width - 2 * (showsArtwork ? columnMargin : margin)) / 4.32)
+                )
+                .padding(.horizontal, showsArtwork ? columnMargin : margin)
+                NowPlayingBottomBar(isPad: isPad, pitch: min(NowPlayingMetrics.phoneBottomPitch, max(0, width - 2 * margin) / 3))
+                    .padding(.horizontal, margin)
+                    .padding(.top, isPad ? 16 : 10)
+                    .padding(.bottom, isPad ? 14 : 4)
             }
+            // Faded, not removed: the lyrics keep their height, so their focus line stays where it is.
+            .opacity(lyrics && session.controlsHidden ? 0 : 1)
+            .allowsHitTesting(!(lyrics && session.controlsHidden))
         }
+        // Where the faded controls were, a tap only brings them back.
+        .contentShape(.rect)
         .simultaneousGesture(TapGesture().onEnded { session.wake() })
         .task(id: [session.inputs, lyrics ? 1 : 0, player.isPlaying ? 1 : 0, app.showNowPlaying ? 1 : 0]) {
             guard app.showNowPlaying, lyrics, player.isPlaying, !UIAccessibility.isVoiceOverRunning else {
