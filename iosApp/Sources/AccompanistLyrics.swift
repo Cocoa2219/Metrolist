@@ -1291,11 +1291,19 @@ final class AccompanistScroller {
         }
         if trailing {
             advance(dt)
-            for (row, p) in positions.enumerated() where row < offsets.count {
-                let y: CGFloat = CGFloat(base - p)
-                if offsets[row].y != y {
+            // Each write redraws the list, so only rows on or near the screen move, and only by whole pixels;
+            // the rest keep their offset until they come near or the trail rests.
+            let pixel: CGFloat = max(1, scrollView?.traitCollection.displayScale ?? 2)
+            let low: CGFloat = CGFloat(value) - anchor - viewport / 2
+            let high: CGFloat = CGFloat(value) - anchor + viewport * 3 / 2
+            var top: CGFloat = 0
+            for (row, p) in positions.enumerated() where row < offsets.count && row < heights.count {
+                let y: CGFloat = (CGFloat(base - p) * pixel).rounded() / pixel
+                let bottom: CGFloat = top + heights[row]
+                if bottom + y >= low && top + y <= high && offsets[row].y != y {
                     offsets[row].y = y
                 }
+                top = bottom + spacing
             }
         }
         if leader == nil && !trailing {
