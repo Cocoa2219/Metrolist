@@ -130,6 +130,7 @@ struct MainTabs: View {
     @Environment(AppModel.self) private var app: AppModel
     @Environment(PlayerModel.self) private var player: PlayerModel
     @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
+    @Environment(\.colorScheme) private var colorScheme: ColorScheme
     @AppStorage("tabs.customization") private var customization: TabViewCustomization
 
     var body: some View {
@@ -273,7 +274,9 @@ struct MainTabs: View {
         .tabViewStyle(.sidebarAdaptable)
         .tabViewCustomization($customization)
         .tabViewSidebarBottomBar {
+            // The bar's own host misses the window's dark mode, which left the name black.
             SidebarAccountRow()
+                .environment(\.colorScheme, colorScheme)
         }
         .tabBarMinimizeBehavior(.onScrollDown)
     }
@@ -506,6 +509,7 @@ struct SidebarAccountRow: View {
                 Spacer(minLength: 0)
             }
             .font(Theme.Fonts.miniPlayerTitle)
+            .foregroundStyle(Color.primary)
             .padding(.horizontal, 24)
             .padding(.top, 16)
             .padding(.bottom, 12)
