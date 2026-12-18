@@ -45,6 +45,7 @@ struct LyricsView: View {
                 AccompanistLyricsLines(lines: lines, showsTranslation: showsTranslation, showsRomanization: showsRomanization, showsFurigana: AppSettings.shared.isOn(BoolSetting.lyricsFurigana), margin: max(margin, 16), onShare: { (line: LyricLine) in share(from: line) })
                     // On under the controls, which are drawn over it.
                     .padding(.bottom, -controlsInset)
+                    .opacity(PerfMonitor.shared.off == PerfEffect.lyrics ? 0 : 1)
             } else {
                 LyricsLines(
                     lines: LyricsView.flattened(lines),

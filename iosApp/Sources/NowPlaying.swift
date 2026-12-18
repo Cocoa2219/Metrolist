@@ -991,7 +991,7 @@ struct NowPlayingBackdrop: View {
             if style == "DYNAMIC" {
                 DynamicBackground(
                     url: player.current?.artworkUrl,
-                    paused: !player.isPlaying || reduceMotion || still,
+                    paused: !player.isPlaying || reduceMotion || still || PerfMonitor.shared.off == PerfEffect.background,
                     speed: settings.float(FloatSetting.dynamicBackgroundSpeed),
                     warp: settings.float(FloatSetting.dynamicBackgroundWarp),
                     saturation: settings.float(FloatSetting.dynamicBackgroundSaturation),

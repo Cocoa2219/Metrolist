@@ -152,6 +152,7 @@ struct MainTabs: View {
     private var sheets: some View {
         @Bindable var app: AppModel = app
         return layout
+            .opacity(PerfMonitor.shared.off == PerfEffect.shell ? 0 : 1)
             // Now Playing is an overlay, not a cover: it grows out of the mini player and shrinks back into it.
             .overlay {
                 NowPlayingHost()

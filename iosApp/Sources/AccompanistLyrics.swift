@@ -1709,6 +1709,7 @@ private struct AccompanistItemView: View, Equatable {
 
     var body: some View {
         let _ = Perf.tick(.rows)
+        let sharp: Bool = PerfMonitor.shared.off == PerfEffect.blur
         VStack(alignment: .leading, spacing: 0) {
             if let dots {
                 AccompanistDots(
@@ -1737,7 +1738,7 @@ private struct AccompanistItemView: View, Equatable {
                 content.scaleEffect(focused ? 1 : 0.98, anchor: item.rightAligned ? UnitPoint.bottomTrailing : UnitPoint.bottomLeading)
             }
             .animation(Animation.timingCurve(0.4, 0, 0.2, 1, duration: manual ? 0.1 : 0.3)) { content in
-                content.blur(radius: manual || !near || reduceTransparency || contrast == ColorSchemeContrast.increased ? 0 : blurRadius)
+                content.blur(radius: manual || !near || reduceTransparency || contrast == ColorSchemeContrast.increased || sharp ? 0 : blurRadius)
             }
         }
     }
@@ -2246,6 +2247,8 @@ private final class AccompanistLayerView: UIView {
         hasher.combine(line.scale)
         hasher.combine(line.text.fontSize)
         hasher.combine(line.ink)
+        // A sweep's window without the glow or the fill builds the row again.
+        hasher.combine(PerfMonitor.shared.off)
         return hasher.finalize()
     }
 
@@ -2278,7 +2281,7 @@ private final class AccompanistLayerView: UIView {
             if line.captions, let caption = unit.caption {
                 body.addSublayer(AccompanistLayerView.label(caption, font: text.captionUIFont, ink: ink, scale: detail, x: unit.captionX, y: line.top + text.rowHeight + 4, band: nil, clip: nil))
             }
-            if unit.glow {
+            if unit.glow && PerfMonitor.shared.off != PerfEffect.glow {
                 // Rises to full by 30 % of the word and fades from 70 %.
                 let ramp: [Double] = (0...8).map { (step: Int) -> Double in 0.3 * Double(step) / 8 }
                 let times: [Double] = ramp + ramp.reversed().map { (p: Double) -> Double in 1 - p }
@@ -2323,7 +2326,7 @@ private final class AccompanistLayerView: UIView {
                 AccompanistLayout.captionSweepCentre(of: row, at: time, fade: text.fade, rtl: text.rtl)
             })
         }
-        words.mask = mask
+        words.mask = PerfMonitor.shared.off == PerfEffect.fill ? nil : mask
     }
 
     /// A band of the fill, its soft edge one "M" wide moved along the centre the SwiftUI row computes: that

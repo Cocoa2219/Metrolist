@@ -1,5 +1,7 @@
 import Darwin
 import MachO
+import Metal
+import os
 import QuartzCore
 import SwiftUI
 import UIKit
@@ -7,6 +9,8 @@ import UIKit
 // The debug performance overlay (Settings > About): the lyrics' frame pacing, CPU, heat, time spent in the
 // lyrics' own sections, and a sampling profiler of the main thread. A recording names the system's functions
 // on the device; the app's own are named afterwards from the build's symbols, which CI uploads with the IPA.
+// The render server's work is in no thread of the app: a sweep records while one effect after another is not
+// drawn, and the frames that reach the screen are timed, to see what each costs it.
 
 enum PerfSection: Int, CaseIterable {
     case layout, scroll, rows, text
@@ -26,8 +30,29 @@ enum PerfTrack: Int, CaseIterable {
     case lyrics
     /// The follow scroll's display link.
     case scroll
+    /// The render server's frame pacing: when the frames of a pixel the profiler presents on every refresh
+    /// reached the screen.
+    case glass
 
-    var label: String { self == .lyrics ? "lyrics" : "scroll" }
+    var label: String { String(describing: self) }
+}
+
+/// What a sweep draws without, one at a time.
+enum PerfEffect: Int, CaseIterable {
+    /// The dynamic background's warp: it stays, still.
+    case background
+    /// Everything under Now Playing.
+    case shell
+    /// The whole list of lines.
+    case lyrics
+    /// The blur of the lines that are not sung.
+    case blur
+    /// The sung words' glow.
+    case glow
+    /// The sung row's fill.
+    case fill
+
+    var label: String { String(describing: self) }
 }
 
 /// Counters written on the main thread and read and cleared by the overlay twice a second; free while off.
@@ -71,10 +96,10 @@ enum Perf {
         count[section.rawValue] += 1
     }
 
-    static func frame(_ track: PerfTrack) {
+    static func frame(_ track: PerfTrack, at time: CFTimeInterval? = nil) {
         guard enabled else { return }
         let index: Int = track.rawValue
-        let now: CFTimeInterval = CACurrentMediaTime()
+        let now: CFTimeInterval = time ?? CACurrentMediaTime()
         let interval: Double = now - last[index]
         // Two lines sung together tick in the same frame.
         guard interval > 0.002 else { return }
@@ -165,6 +190,9 @@ final class PerfMonitor {
     private(set) var recording: Bool = false
     private(set) var saving: Bool = false
     private(set) var recorded: URL?
+    /// The effect a sweep is drawing without; the views that draw it read this.
+    private(set) var off: PerfEffect?
+    private(set) var sweeping: Bool = false
     /// Where the overlay's box is on screen: its window takes touches there only.
     @ObservationIgnored var overlayFrame: CGRect = CGRect.zero
 
@@ -172,19 +200,43 @@ final class PerfMonitor {
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var lastUpdate: CFTimeInterval = 0
     @ObservationIgnored private var summary: PerfSummary = PerfSummary()
+    @ObservationIgnored private var glass: PerfGlass?
+    /// A sweep's measured windows so far, the window being drawn, and the half seconds it has been.
+    @ObservationIgnored private var windows: [PerfSummary] = []
+    @ObservationIgnored private var sweepWindow: Int = 0
+    @ObservationIgnored private var sweepPhase: Int = 0
     /// Taken on the main thread, which the profiler samples.
     @ObservationIgnored private let mainThread: thread_act_t = mach_thread_self()
+
+    /// All effects drawn, then without each in turn, and all of that twice, so that a passage of the song is not
+    /// taken for an effect. A window is drawn for a second before it is measured for three, in the overlay's half seconds.
+    private static let variants: [PerfEffect?] = [nil] + PerfEffect.allCases.map { (effect: PerfEffect) -> PerfEffect? in effect }
+    private static let sweepRounds: Int = 2
+    private static let settle: Int = 2
+    private static let period: Int = 8
 
     /// Shows the overlay at launch when it was left on.
     func attach() {
         if enabled { show() }
     }
 
+    /// Records through every window, then stops by itself.
+    func sweep() {
+        guard !recording, !saving else { return }
+        toggleRecording()
+        sweeping = true
+    }
+
     func toggleRecording() {
         if recording {
             recording = false
             saving = true
-            let header: String = summary.text
+            let header: String = device + "\n" + summary.text + windows.enumerated().map { (entry: (offset: Int, element: PerfSummary)) -> String in
+                "\nwindow \(entry.offset + 1) \(PerfMonitor.variant(entry.offset)?.label ?? "none"): " + entry.element.text.replacingOccurrences(of: "\n", with: "; ")
+            }.joined()
+            sweeping = false
+            off = nil
+            StackSampler.shared.tag = 0
             Task.detached {
                 let url: URL? = StackSampler.shared.stop(header: header)
                 await MainActor.run {
@@ -195,8 +247,50 @@ final class PerfMonitor {
         } else if !saving {
             recorded = nil
             summary = PerfSummary()
+            windows = []
+            sweepWindow = 0
+            sweepPhase = 0
             StackSampler.shared.start(thread: mainThread)
             recording = true
+        }
+    }
+
+    private static func variant(_ window: Int) -> PerfEffect? {
+        variants[window % variants.count]
+    }
+
+    /// What a recording ran on: Low Power Mode, a 60 Hz screen or a smaller window change every number in it.
+    private var device: String {
+        var system: utsname = utsname()
+        uname(&system)
+        let model: String = withUnsafeBytes(of: &system.machine) { (raw: UnsafeRawBufferPointer) -> String in
+            String(decoding: raw.prefix { (byte: UInt8) -> Bool in byte != 0 }, as: UTF8.self)
+        }
+        let screen: UIScreen? = window?.windowScene?.screen
+        let pixels: CGSize = screen?.nativeBounds.size ?? CGSize.zero
+        let points: CGSize = window?.bounds.size ?? CGSize.zero
+        return "device \(model), \(ProcessInfo.processInfo.operatingSystemVersionString), low power \(ProcessInfo.processInfo.isLowPowerModeEnabled ? "on" : "off"), "
+            + "screen \(screen?.maximumFramesPerSecond ?? 0) Hz \(Int(pixels.width))x\(Int(pixels.height)) px, window \(Int(points.width))x\(Int(points.height)) pt"
+    }
+
+    /// The half second that just ended was drawn as the sweep's window was.
+    private func advanceSweep(seconds: Double, cpu: Double, main: Double, thermal: String) {
+        if sweepPhase >= PerfMonitor.settle {
+            windows[windows.count - 1].add(seconds: seconds, cpu: cpu, main: main, thermal: thermal)
+        }
+        sweepPhase += 1
+        if sweepPhase == PerfMonitor.settle {
+            windows.append(PerfSummary())
+            StackSampler.shared.tag = UInt64(sweepWindow + 1)
+        } else if sweepPhase == PerfMonitor.period {
+            sweepPhase = 0
+            sweepWindow += 1
+            StackSampler.shared.tag = 0
+            if sweepWindow == PerfMonitor.variants.count * PerfMonitor.sweepRounds {
+                toggleRecording()
+            } else {
+                off = PerfMonitor.variant(sweepWindow)
+            }
         }
     }
 
@@ -215,6 +309,7 @@ final class PerfMonitor {
         window.backgroundColor = UIColor.clear
         window.isHidden = false
         self.window = window
+        glass = PerfGlass(in: window.layer)
         Perf.reset()
         lastUpdate = CACurrentMediaTime()
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { (_: Timer) in
@@ -227,6 +322,8 @@ final class PerfMonitor {
     private func hide() {
         timer?.invalidate()
         timer = nil
+        glass?.stop()
+        glass = nil
         window?.isHidden = true
         window = nil
         if recording { toggleRecording() }
@@ -236,6 +333,9 @@ final class PerfMonitor {
         let now: CFTimeInterval = CACurrentMediaTime()
         let elapsed: Double = max(0.001, now - lastUpdate)
         lastUpdate = now
+        for time in glass?.drain() ?? [] {
+            Perf.frame(PerfTrack.glass, at: time)
+        }
         let usage: (total: Double, main: Double) = PerfMonitor.cpu(main: mainThread)
         let thermal: String = PerfMonitor.label(ProcessInfo.processInfo.thermalState)
         var out: [String] = []
@@ -250,6 +350,10 @@ final class PerfMonitor {
         if recording {
             summary.add(seconds: elapsed, cpu: usage.total, main: usage.main, thermal: thermal)
             out.append("rec \(StackSampler.shared.samples) samples\(StackSampler.shared.full ? " (full)" : "")")
+            if sweeping {
+                out.append("sweep \(sweepWindow + 1)/\(PerfMonitor.variants.count * PerfMonitor.sweepRounds) without \(off?.label ?? "none")")
+                advanceSweep(seconds: elapsed, cpu: usage.total, main: usage.main, thermal: thermal)
+            }
         }
         Perf.reset()
         lines = out
@@ -319,6 +423,12 @@ private struct PerfOverlay: View {
                         .foregroundStyle(monitor.recording ? Color.red : Color.white)
                 }
                 .disabled(monitor.saving)
+                Button {
+                    monitor.sweep()
+                } label: {
+                    Text(verbatim: "Sweep")
+                }
+                .disabled(monitor.recording || monitor.saving)
                 if let url = monitor.recorded {
                     ShareLink(item: url) {
                         Text(verbatim: "Share")
@@ -353,10 +463,80 @@ private struct PerfOverlay: View {
     }
 }
 
+/// A pixel of Metal in the overlay, presented on every refresh from a thread of its own. The system reports when
+/// each of its frames was shown: frames further apart than a refresh are frames the render server was late with,
+/// whatever the main thread was doing.
+private final class PerfGlass: NSObject, @unchecked Sendable {
+    private let layer: CAMetalLayer = CAMetalLayer()
+    private var queue: MTLCommandQueue?
+    private var running: Bool = true
+    private let shown: OSAllocatedUnfairLock<[CFTimeInterval]> = OSAllocatedUnfairLock(initialState: [])
+
+    init(in host: CALayer) {
+        super.init()
+        guard let device: MTLDevice = MTLCreateSystemDefaultDevice() else { return }
+        queue = device.makeCommandQueue()
+        layer.device = device
+        layer.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+        layer.drawableSize = CGSize(width: 1, height: 1)
+        layer.isOpaque = false
+        host.addSublayer(layer)
+        let thread: Thread = Thread { [self] in
+            let link: CADisplayLink = CADisplayLink(target: self, selector: #selector(PerfGlass.step(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 120, maximum: 120, preferred: 120)
+            link.add(to: RunLoop.current, forMode: RunLoop.Mode.default)
+            CFRunLoopRun()
+        }
+        thread.name = "Metrolist profiler glass"
+        thread.start()
+    }
+
+    func stop() {
+        running = false
+        layer.removeFromSuperlayer()
+    }
+
+    /// The times frames were shown since the last call, on the clock of `CACurrentMediaTime`.
+    func drain() -> [CFTimeInterval] {
+        shown.withLock { (times: inout [CFTimeInterval]) -> [CFTimeInterval] in
+            let taken: [CFTimeInterval] = times
+            times.removeAll(keepingCapacity: true)
+            return taken
+        }
+    }
+
+    @objc private func step(_ link: CADisplayLink) {
+        guard running else {
+            link.invalidate()
+            CFRunLoopStop(CFRunLoopGetCurrent())
+            return
+        }
+        guard let queue, let drawable: CAMetalDrawable = layer.nextDrawable(), let buffer: MTLCommandBuffer = queue.makeCommandBuffer() else { return }
+        let pass: MTLRenderPassDescriptor = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = drawable.texture
+        pass.colorAttachments[0].loadAction = MTLLoadAction.clear
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        pass.colorAttachments[0].storeAction = MTLStoreAction.store
+        buffer.makeRenderCommandEncoder(descriptor: pass)?.endEncoding()
+        let record: OSAllocatedUnfairLock<[CFTimeInterval]> = shown
+        drawable.addPresentedHandler { (frame: MTLDrawable) in
+            // Zero for a frame that was never shown.
+            let time: CFTimeInterval = frame.presentedTime
+            if time > 0 {
+                record.withLock { (times: inout [CFTimeInterval]) in times.append(time) }
+            }
+        }
+        buffer.present(drawable)
+        buffer.commit()
+    }
+}
+
 /// Samples the main thread's stack about 1000 times a second: suspends it, reads its registers, walks its
 /// frame pointers, resumes it. Nothing is allocated or locked while it is suspended, which could deadlock.
 final class StackSampler: @unchecked Sendable {
     static let shared: StackSampler = StackSampler()
+    /// The sweep's window the samples are taken in, 0 outside any; kept with each sample.
+    var tag: UInt64 = 0
 
     /// Words of [depth, pc, return addresses...]: 32 MB, a minute or more.
     private let capacity: Int = 4_000_000
@@ -383,6 +563,7 @@ final class StackSampler: @unchecked Sendable {
         used = 0
         samples = 0
         full = false
+        tag = 0
         running = true
         started = CACurrentMediaTime()
         let sampler: Thread = Thread { [self] in
@@ -431,7 +612,7 @@ final class StackSampler: @unchecked Sendable {
                         if next <= fp { break }
                         fp = next
                     }
-                    buffer[head] = depth
+                    buffer[head] = depth | (tag << 32)
                     samples += 1
                 }
                 thread_resume(target)
@@ -447,7 +628,8 @@ final class StackSampler: @unchecked Sendable {
     }
 
     /// Stops sampling and writes the recording: its totals, the images its addresses fall in, the stacks with how
-    /// often each was seen, leaf first, and what the device could name of each address.
+    /// often each was seen, leaf first, and what the device could name of each address. A sweep's stacks are
+    /// listed by window, as `stacks 3`; those taken while a window settled, or outside a sweep, as `stacks`.
     func stop(header: String) -> URL? {
         guard running else { return nil }
         running = false
@@ -458,13 +640,15 @@ final class StackSampler: @unchecked Sendable {
             self.buffer = nil
         }
         let seconds: Double = CACurrentMediaTime() - started
-        var stacks: [[UInt64]: Int] = [:]
+        var stacks: [UInt64: [[UInt64]: Int]] = [:]
+        var addresses: Set<UInt64> = []
         var index: Int = 0
         let end: Int = used
         while index < end {
-            let depth: Int = Int(buffer[index])
+            let depth: Int = Int(buffer[index] & 0xFFFF_FFFF)
             let stack: [UInt64] = Array(UnsafeBufferPointer(start: buffer + index + 1, count: depth))
-            stacks[stack, default: 0] += 1
+            stacks[buffer[index] >> 32, default: [:]][stack, default: 0] += 1
+            addresses.formUnion(stack)
             index += depth + 1
         }
         var images: [UInt: (slide: Int, name: String, uuid: String)] = [:]
@@ -474,7 +658,7 @@ final class StackSampler: @unchecked Sendable {
         }
         var referenced: Set<UInt> = []
         var symbols: [String] = []
-        for address in Set(stacks.keys.flatMap { $0 }).sorted() {
+        for address in addresses.sorted() {
             var info: Dl_info = Dl_info()
             guard dladdr(UnsafeRawPointer(bitPattern: UInt(address)), &info) != 0 else {
                 symbols.append(String(format: "%llx ? ? ?", address))
@@ -493,15 +677,24 @@ final class StackSampler: @unchecked Sendable {
             "commit \((info["MetrolistCommit"] as? String) ?? "?")",
             String(format: "sampled %.1f s, %d samples, %.0f /s%@", seconds, samples, Double(samples) / max(0.001, seconds), full ? ", buffer full" : ""),
             header,
-            "images",
         ]
+        // Whether the system's own names for its stripped functions can be read here.
+        for directory in ["/System/Library/Caches/com.apple.dyld", "/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld"] {
+            let path: String = directory + "/dyld_shared_cache_arm64e.symbols"
+            let magic: Data? = try? FileHandle(forReadingAtPath: path)?.read(upToCount: 15)
+            let found: String = magic.map { (data: Data) -> String in String(decoding: data, as: UTF8.self) } ?? "unreadable"
+            out.append("system names \(path): \(found)")
+        }
+        out.append("images")
         for base in referenced.sorted() {
             guard let image = images[base] else { continue }
             out.append(String(format: "%lx %lx %@ %@", base, image.slide, image.uuid, image.name))
         }
-        out.append("stacks")
-        for (stack, count) in stacks.sorted(by: { $0.value > $1.value }) {
-            out.append("\(count) " + stack.map { String($0, radix: 16) }.joined(separator: " "))
+        for window in stacks.keys.sorted() {
+            out.append(window == 0 ? "stacks" : "stacks \(window)")
+            for (stack, count) in (stacks[window] ?? [:]).sorted(by: { $0.value > $1.value }) {
+                out.append("\(count) " + stack.map { String($0, radix: 16) }.joined(separator: " "))
+            }
         }
         out.append("symbols")
         out.append(contentsOf: symbols)
