@@ -658,6 +658,8 @@ final class StackSampler: @unchecked Sendable {
         }
         var referenced: Set<UInt> = []
         var symbols: [String] = []
+        // The system's functions whose names it keeps out of the process: their lines and their unslid starts.
+        var stripped: [(line: Int, start: UInt64)] = []
         for address in addresses.sorted() {
             var info: Dl_info = Dl_info()
             guard dladdr(UnsafeRawPointer(bitPattern: UInt(address)), &info) != 0 else {
@@ -669,7 +671,16 @@ final class StackSampler: @unchecked Sendable {
             let slide: Int = images[base]?.slide ?? 0
             let image: String = info.dli_fname.map { (name: UnsafePointer<CChar>) -> String in (String(cString: name) as NSString).lastPathComponent } ?? "?"
             let symbol: String = info.dli_sname.map { (name: UnsafePointer<CChar>) -> String in String(cString: name) } ?? "?"
+            if symbol == "<redacted>", let found = info.dli_saddr {
+                stripped.append((symbols.count, UInt64(UInt(bitPattern: found)) &- UInt64(bitPattern: Int64(slide))))
+            }
             symbols.append(String(format: "%llx %llx %@ %@", address, UInt64(bitPattern: Int64(bitPattern: address) &- Int64(slide)), image, symbol))
+        }
+        let names: [UInt64: String] = StackSampler.systemNames(Set(stripped.map { (entry: (line: Int, start: UInt64)) -> UInt64 in entry.start }))
+        for entry in stripped {
+            if let name: String = names[entry.start] {
+                symbols[entry.line] = symbols[entry.line].replacingOccurrences(of: "<redacted>", with: name)
+            }
         }
         let info: [String: Any] = Bundle.main.infoDictionary ?? [:]
         var out: [String] = [
@@ -678,9 +689,8 @@ final class StackSampler: @unchecked Sendable {
             String(format: "sampled %.1f s, %d samples, %.0f /s%@", seconds, samples, Double(samples) / max(0.001, seconds), full ? ", buffer full" : ""),
             header,
         ]
-        // Whether the system's own names for its stripped functions can be read here.
-        for directory in ["/System/Library/Caches/com.apple.dyld", "/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld"] {
-            let path: String = directory + "/dyld_shared_cache_arm64e.symbols"
+        out.append("system names \(names.count) of \(stripped.count)")
+        for path in StackSampler.symbolFiles {
             let magic: Data? = try? FileHandle(forReadingAtPath: path)?.read(upToCount: 15)
             let found: String = magic.map { (data: Data) -> String in String(decoding: data, as: UTF8.self) } ?? "unreadable"
             out.append("system names \(path): \(found)")
@@ -707,6 +717,41 @@ final class StackSampler: @unchecked Sendable {
         } catch {
             return nil
         }
+    }
+
+    /// Where the system keeps the names of the functions it strips from its shared cache.
+    private static let symbolFiles: [String] = ["/System/Library/Caches/com.apple.dyld", "/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld"]
+        .map { (directory: String) -> String in directory + "/dyld_shared_cache_arm64e.symbols" }
+
+    /// The names of the stripped functions that start at these unslid addresses. Empty when the system's file
+    /// cannot be read from the app.
+    private static func systemNames(_ starts: Set<UInt64>) -> [UInt64: String] {
+        var names: [UInt64: String] = [:]
+        for path in symbolFiles where names.isEmpty && !starts.isEmpty {
+            guard let file: Data = try? Data(contentsOf: URL(fileURLWithPath: path), options: Data.ReadingOptions.alwaysMapped) else { continue }
+            file.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+                let size: UInt64 = UInt64(raw.count)
+                func read(_ offset: UInt64, bytes: UInt64) -> UInt64? {
+                    guard offset < size, size - offset >= bytes else { return nil }
+                    return bytes == 4 ? UInt64(raw.loadUnaligned(fromByteOffset: Int(offset), as: UInt32.self)) : raw.loadUnaligned(fromByteOffset: Int(offset), as: UInt64.self)
+                }
+                // dyld_cache_header.localSymbolsOffset, then dyld_cache_local_symbols_info: where its nlist_64s
+                // are, how many, and where their strings are, all from there.
+                guard let chunk: UInt64 = read(72, bytes: 8), chunk < size,
+                      let nlists: UInt64 = read(chunk, bytes: 4), let count: UInt64 = read(chunk + 4, bytes: 4),
+                      let strings: UInt64 = read(chunk + 8, bytes: 4), chunk + nlists + count * 16 <= size else { return }
+                for symbol in 0..<count {
+                    // nlist_64: its name's offset in the strings, then its address.
+                    let nlist: UInt64 = chunk + nlists + symbol * 16
+                    guard let address: UInt64 = read(nlist + 8, bytes: 8), starts.contains(address),
+                          let name: UInt64 = read(nlist, bytes: 4), chunk + strings + name < size else { continue }
+                    let text: String = String(decoding: raw[Int(chunk + strings + name)...].prefix { (byte: UInt8) -> Bool in byte != 0 }, as: UTF8.self)
+                    // As `dladdr` names them: without the linker's underscore.
+                    names[address] = text.hasPrefix("_") ? String(text.dropFirst()) : text
+                }
+            }
+        }
+        return names
     }
 
     private static func uuid(of header: UnsafePointer<mach_header>) -> String {
