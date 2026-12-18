@@ -49,6 +49,8 @@ enum PerfEffect: Int, CaseIterable {
     case player
     /// The whole list of lines.
     case lyrics
+    /// The sung row's Core Animation view: SwiftUI draws the row instead, its fill in steps.
+    case platform
     /// The blur of the lines that are not sung.
     case blur
     /// The sung words' glow.
@@ -75,6 +77,9 @@ enum Perf {
     nonisolated(unsafe) static var draws: [Int: (count: Int, time: Double, worst: Double)] = [:]
     /// How long the GPU took to start on the profiler's own frames: how many, the seconds in all and the longest.
     nonisolated(unsafe) static var gpu: (count: Int, time: Double, worst: Double) = (count: 0, time: 0, worst: 0)
+    /// All processes' CPU on all cores over the last half second, the app's included, in percent of one core: what
+    /// is not the app's is mostly the render server's. Negative where the system does not tell.
+    nonisolated(unsafe) static var system: Double = -1
 
     /// Times `-[RBLayer display]`: SwiftUI's Metal-drawn layers (shader effects, mesh gradients, canvases) are
     /// drawn there, inside Core Animation's commit, and that is where a draw waits for a surface to draw into.
@@ -183,6 +188,8 @@ private struct PerfSummary {
     var count: [Int] = Array(repeating: 0, count: PerfSection.allCases.count)
     var cpu: Double = 0
     var mainCPU: Double = 0
+    var system: Double = 0
+    var systemSeconds: Double = 0
     var thermal: [String] = []
     var draws: [Int: (count: Int, time: Double, worst: Double)] = [:]
     var gpu: (count: Int, time: Double, worst: Double) = (count: 0, time: 0, worst: 0)
@@ -191,6 +198,10 @@ private struct PerfSummary {
         seconds += elapsed
         cpu += total * elapsed
         mainCPU += main * elapsed
+        if Perf.system >= 0 {
+            system += Perf.system * elapsed
+            systemSeconds += elapsed
+        }
         if thermal.last != state { thermal.append(state) }
         for index in frames.indices {
             frames[index] += Perf.frames[index]
@@ -216,7 +227,8 @@ private struct PerfSummary {
             let index: Int = track.rawValue
             lines.append(String(format: "frames %@ %.1f fps, late %d, dropped %d, worst %.1f ms, of %d", track.label, Double(frames[index]) / span, late[index], dropped[index], worst[index] * 1000, frames[index]))
         }
-        lines.append(String(format: "cpu app %.0f%%, main %.0f%%", cpu / span, mainCPU / span))
+        let all: String = systemSeconds > 0 ? String(format: "%.0f%%", system / systemSeconds) : "?"
+        lines.append(String(format: "cpu app %.0f%%, main %.0f%%, system %@", cpu / span, mainCPU / span, all))
         lines.append("thermal \(thermal.joined(separator: " > "))")
         for section in PerfSection.allCases {
             let index: Int = section.rawValue
@@ -260,6 +272,7 @@ final class PerfMonitor {
     @ObservationIgnored private var window: UIWindow?
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var lastUpdate: CFTimeInterval = 0
+    @ObservationIgnored private var lastTicks: (busy: Double, all: Double)?
     @ObservationIgnored private var summary: PerfSummary = PerfSummary()
     @ObservationIgnored private var glass: PerfGlass?
     /// A sweep's measured windows so far, the window being drawn, and the half seconds it has been.
@@ -345,26 +358,40 @@ final class PerfMonitor {
     private var settings: String {
         let app: AppSettings = AppSettings.shared
         let style: AccompanistStyle = AccompanistStyle.current
+        func shown(_ key: String) -> Bool {
+            UserDefaults.standard.object(forKey: key) as? Bool ?? true
+        }
+        // A row with furigana or word captions is drawn unit by unit.
         let parts: [String] = [
             "background \(app.text(TextSetting.playerBackgroundStyle))",
             "accompanist \(app.isOn(BoolSetting.accompanistLyrics) ? "on" : "off")",
             "blur \(style.blur ? "on" : "off") \(style.blurStrength)",
             "additive \(style.additive ? "on" : "off")",
             "font \(style.fontSize)",
+            "furigana \(app.isOn(BoolSetting.lyricsFurigana) ? "on" : "off")",
+            "romanization \(shown("lyrics.showsRomanization") ? "on" : "off")",
+            "translation \(shown("lyrics.showsTranslation") ? "on" : "off")",
             "draws \(Perf.timesDraws ? "timed" : "not timed")",
         ]
         return "settings " + parts.joined(separator: ", ")
     }
 
     /// What the render server is given to draw in the app's windows, as `name`: how many layers, how many of them
-    /// under no hidden or clear layer, those that cost it more than a blend (how many, how many of them on screen
-    /// and the megapixels they cover there) and the commonest classes. A sweep's windows tell whose each is.
+    /// under no hidden or clear layer, those that cost it more than a blend (how many, how many of them on screen,
+    /// the megapixels they cover there and the largest's pixels) and the commonest classes. A sweep's windows tell
+    /// whose each is.
     private func census(_ name: String) -> String {
         let renderBox: AnyClass? = NSClassFromString("RBLayer")
         let backdrop: AnyClass? = NSClassFromString("CABackdropLayer")
         var total: Int = 0
         var drawn: Int = 0
-        var kinds: [String: (count: Int, shown: Int, pixels: Double)] = [:]
+        struct Kind {
+            var count: Int = 0
+            var shown: Int = 0
+            var pixels: Double = 0
+            var largest: CGSize = CGSize.zero
+        }
+        var kinds: [String: Kind] = [:]
         var classes: [String: Int] = [:]
         func walk(_ layer: CALayer, _ root: CALayer, _ scale: CGFloat, _ parent: Bool) {
             total += 1
@@ -381,10 +408,18 @@ final class PerfMonitor {
                 if let backdrop, layer.isKind(of: backdrop) { found.append("CABackdropLayer") }
                 if !found.isEmpty {
                     let rect: CGRect = layer.convert(layer.bounds, to: root).intersection(root.bounds)
-                    let pixels: Double = rect.isNull ? 0 : Double(rect.width * rect.height * scale * scale)
+                    let seen: Bool = !rect.isNull && rect.width.isFinite && rect.height.isFinite
+                    let size: CGSize = seen ? CGSize(width: rect.width * scale, height: rect.height * scale) : CGSize.zero
+                    let pixels: Double = Double(size.width * size.height)
                     for kind in found {
-                        let old: (count: Int, shown: Int, pixels: Double) = kinds[kind] ?? (count: 0, shown: 0, pixels: 0)
-                        kinds[kind] = (count: old.count + 1, shown: old.shown + (pixels > 0 ? 1 : 0), pixels: old.pixels + pixels)
+                        var entry: Kind = kinds[kind] ?? Kind()
+                        entry.count += 1
+                        entry.shown += pixels > 0 ? 1 : 0
+                        entry.pixels += pixels
+                        if pixels > Double(entry.largest.width * entry.largest.height) {
+                            entry.largest = size
+                        }
+                        kinds[kind] = entry
                     }
                 }
             }
@@ -395,8 +430,9 @@ final class PerfMonitor {
         for window in self.window?.windowScene?.windows ?? [] where window !== self.window {
             walk(window.layer, window.layer, window.traitCollection.displayScale, true)
         }
-        var parts: [String] = kinds.sorted(by: { $0.value.pixels > $1.value.pixels }).map { (kind: (key: String, value: (count: Int, shown: Int, pixels: Double))) -> String in
-            String(format: "%@ %d (%d on screen, %.1f MP)", kind.key, kind.value.count, kind.value.shown, kind.value.pixels / 1_000_000)
+        var parts: [String] = kinds.sorted(by: { $0.value.pixels > $1.value.pixels }).map { (kind: (key: String, value: Kind)) -> String in
+            let largest: String = "\(Int(kind.value.largest.width))x\(Int(kind.value.largest.height))"
+            return String(format: "%@ %d (%d on screen, %.1f MP, largest %@)", kind.key, kind.value.count, kind.value.shown, kind.value.pixels / 1_000_000, largest)
         }
         // Swift's class names end in what tells them apart.
         let common: [String] = classes.sorted(by: { $0.value > $1.value }).prefix(10).map { (entry: (key: String, value: Int)) -> String in
@@ -488,13 +524,21 @@ final class PerfMonitor {
             Perf.gpu = (count: Perf.gpu.count + 1, time: Perf.gpu.time + wait, worst: max(Perf.gpu.worst, wait))
         }
         let usage: (total: Double, main: Double) = PerfMonitor.cpu(main: mainThread)
+        let ticks: (busy: Double, all: Double)? = PerfMonitor.systemTicks()
+        if let ticks, let last: (busy: Double, all: Double) = lastTicks, ticks.all > last.all {
+            Perf.system = (ticks.busy - last.busy) / (ticks.all - last.all) * Double(ProcessInfo.processInfo.activeProcessorCount) * 100
+        } else {
+            Perf.system = -1
+        }
+        lastTicks = ticks
         let thermal: String = PerfMonitor.label(ProcessInfo.processInfo.thermalState)
         var out: [String] = []
         for track in PerfTrack.allCases {
             let index: Int = track.rawValue
             out.append(String(format: "%@ %3.0f fps late %d drop %d worst %.0fms", track.label, Double(Perf.frames[index]) / elapsed, Perf.late[index], Perf.dropped[index], Perf.worst[index] * 1000))
         }
-        out.append(String(format: "cpu %3.0f%% main %3.0f%% %@", usage.total, usage.main, thermal))
+        let system: String = Perf.system < 0 ? "?" : String(format: "%.0f%%", Perf.system)
+        out.append(String(format: "cpu %3.0f%% main %3.0f%% system %@ %@", usage.total, usage.main, system, thermal))
         out.append(String(format: "gpu wait %.1fms worst %.1fms", Perf.gpu.time * 1000 / Double(max(1, Perf.gpu.count)), Perf.gpu.worst * 1000))
         if let top: (key: Int, value: (count: Int, time: Double, worst: Double)) = Perf.draws.max(by: { $0.value.time < $1.value.time }) {
             out.append(String(format: "draw %@ %.0f /s %.1fms", Perf.size(top.key), Double(top.value.count) / elapsed, top.value.time * 1000 / Double(top.value.count)))
@@ -536,6 +580,23 @@ final class PerfMonitor {
         }
         vm_deallocate(mach_task_self_, vm_address_t(UInt(bitPattern: list)), vm_size_t(Int(count) * MemoryLayout<thread_act_t>.stride))
         return (total, usage(of: main))
+    }
+
+    private static let host: mach_port_t = mach_host_self()
+
+    /// The ticks all cores have been busy and have run in all; nil where the system does not tell.
+    private static func systemTicks() -> (busy: Double, all: Double)? {
+        var load: host_cpu_load_info = host_cpu_load_info()
+        var count: mach_msg_type_number_t = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info>.size / MemoryLayout<integer_t>.size)
+        let result: kern_return_t = withUnsafeMutablePointer(to: &load) { (pointer: UnsafeMutablePointer<host_cpu_load_info>) -> kern_return_t in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { (raw: UnsafeMutablePointer<integer_t>) -> kern_return_t in
+                host_statistics(PerfMonitor.host, host_flavor_t(HOST_CPU_LOAD_INFO), raw, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return nil }
+        // User, system, idle, nice.
+        let busy: Double = Double(load.cpu_ticks.0) + Double(load.cpu_ticks.1) + Double(load.cpu_ticks.3)
+        return (busy: busy, all: busy + Double(load.cpu_ticks.2))
     }
 
     private static func usage(of thread: thread_act_t) -> Double {

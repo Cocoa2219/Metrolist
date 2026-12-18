@@ -1958,7 +1958,7 @@ private struct AccompanistTextView: View, Animatable {
     @ViewBuilder
     private func row(_ row: AccompanistRow, time: Double) -> some View {
         // Furigana and captions sit on their units, so such a row is drawn unit by unit even at rest.
-        if time.isFinite && text.animated && settled {
+        if time.isFinite && text.animated && settled && PerfMonitor.shared.off != PerfEffect.platform {
             let top: CGFloat = row.ruby ? text.rubyHeight * furigana : 0
             let height: CGFloat = top + text.rowHeight + (row.captioned ? text.captionHeight * captions : 0)
             AccompanistLayerRow(row: row, text: text, time: time, top: top, height: height, captions: captions == 1, furigana: furigana == 1, ink: ink, scale: scale, clock: clock, running: running)
