@@ -3,6 +3,7 @@ import MachO
 import Metal
 import os
 import QuartzCore
+import Shared
 import SwiftUI
 import UIKit
 
@@ -10,7 +11,8 @@ import UIKit
 // lyrics' own sections, and a sampling profiler of the main thread. A recording names the system's functions
 // on the device; the app's own are named afterwards from the build's symbols, which CI uploads with the IPA.
 // The render server's work is in no thread of the app: a sweep records while one effect after another is not
-// drawn, and the frames that reach the screen are timed, to see what each costs it.
+// drawn, and the frames that reach the screen are timed, to see what each costs it. A recording also lists what
+// the server is given to draw, and how long the main thread spent in RenderBox's draws of SwiftUI's Metal layers.
 
 enum PerfSection: Int, CaseIterable {
     case layout, scroll, rows, text
@@ -43,6 +45,8 @@ enum PerfEffect: Int, CaseIterable {
     case background
     /// Everything under Now Playing.
     case shell
+    /// Now Playing's artwork, controls and lyrics: its backdrop stays.
+    case player
     /// The whole list of lines.
     case lyrics
     /// The blur of the lines that are not sung.
@@ -66,6 +70,46 @@ enum Perf {
     nonisolated(unsafe) static var late: [Int] = Array(repeating: 0, count: PerfTrack.allCases.count)
     nonisolated(unsafe) static var dropped: [Int] = Array(repeating: 0, count: PerfTrack.allCases.count)
     nonisolated(unsafe) static var worst: [Double] = Array(repeating: 0, count: PerfTrack.allCases.count)
+    /// RenderBox's draws on the main thread, by the layer's size (width << 20 | height, in pixels): how many,
+    /// the seconds they took and the longest.
+    nonisolated(unsafe) static var draws: [Int: (count: Int, time: Double, worst: Double)] = [:]
+    /// How long the GPU took to start on the profiler's own frames: how many, the seconds in all and the longest.
+    nonisolated(unsafe) static var gpu: (count: Int, time: Double, worst: Double) = (count: 0, time: 0, worst: 0)
+
+    /// Times `-[RBLayer display]`: SwiftUI's Metal-drawn layers (shader effects, mesh gradients, canvases) are
+    /// drawn there, inside Core Animation's commit, and that is where a draw waits for a surface to draw into.
+    /// False where RenderBox has no such method to time.
+    static let timesDraws: Bool = {
+        let display: Selector = #selector(CALayer.display)
+        guard let type: AnyClass = NSClassFromString("RBLayer"),
+              let method: Method = class_getInstanceMethod(type, display),
+              let plain: Method = class_getInstanceMethod(CALayer.self, display),
+              method_getImplementation(method) != method_getImplementation(plain) else { return false }
+        typealias Display = @convention(c) (CALayer, Selector) -> Void
+        let original: Display = unsafeBitCast(method_getImplementation(method), to: Display.self)
+        let timed: @convention(block) (CALayer) -> Void = { (layer: CALayer) in
+            guard Perf.enabled, Thread.isMainThread else {
+                original(layer, display)
+                return
+            }
+            let start: CFTimeInterval = CACurrentMediaTime()
+            original(layer, display)
+            let seconds: Double = CACurrentMediaTime() - start
+            let width: CGFloat = layer.bounds.width * layer.contentsScale
+            let height: CGFloat = layer.bounds.height * layer.contentsScale
+            guard width >= 0, width < 1_000_000, height >= 0, height < 1_000_000 else { return }
+            let key: Int = Int(width) << 20 | Int(height)
+            let old: (count: Int, time: Double, worst: Double) = Perf.draws[key] ?? (count: 0, time: 0, worst: 0)
+            Perf.draws[key] = (count: old.count + 1, time: old.time + seconds, worst: max(old.worst, seconds))
+        }
+        _ = method_setImplementation(method, imp_implementationWithBlock(unsafeBitCast(timed, to: AnyObject.self)))
+        return true
+    }()
+
+    /// "2732x2048 px" for a key of `draws`.
+    static func size(_ key: Int) -> String {
+        "\(key >> 20)x\(key & 0xFFFFF) px"
+    }
 
     @inline(__always)
     static func measure<T>(_ section: PerfSection, _ body: () throws -> T) rethrows -> T {
@@ -123,6 +167,8 @@ enum Perf {
             dropped[index] = 0
             worst[index] = 0
         }
+        draws.removeAll(keepingCapacity: true)
+        gpu = (count: 0, time: 0, worst: 0)
     }
 }
 
@@ -138,6 +184,8 @@ private struct PerfSummary {
     var cpu: Double = 0
     var mainCPU: Double = 0
     var thermal: [String] = []
+    var draws: [Int: (count: Int, time: Double, worst: Double)] = [:]
+    var gpu: (count: Int, time: Double, worst: Double) = (count: 0, time: 0, worst: 0)
 
     mutating func add(seconds elapsed: Double, cpu total: Double, main: Double, thermal state: String) {
         seconds += elapsed
@@ -154,6 +202,11 @@ private struct PerfSummary {
             time[index] += Perf.time[index]
             count[index] += Perf.count[index]
         }
+        for (size, draw) in Perf.draws {
+            let old: (count: Int, time: Double, worst: Double) = draws[size] ?? (count: 0, time: 0, worst: 0)
+            draws[size] = (count: old.count + draw.count, time: old.time + draw.time, worst: max(old.worst, draw.worst))
+        }
+        gpu = (count: gpu.count + Perf.gpu.count, time: gpu.time + Perf.gpu.time, worst: max(gpu.worst, Perf.gpu.worst))
     }
 
     var text: String {
@@ -168,6 +221,14 @@ private struct PerfSummary {
         for section in PerfSection.allCases {
             let index: Int = section.rawValue
             lines.append(String(format: "section %@ %.2f ms/s, %.1f /s", section.label, time[index] * 1000 / span, Double(count[index]) / span))
+        }
+        lines.append(String(format: "gpu wait %.2f ms, worst %.1f ms, of %d", gpu.time * 1000 / Double(max(1, gpu.count)), gpu.worst * 1000, gpu.count))
+        let drawn: Int = draws.values.reduce(0) { (sum: Int, draw: (count: Int, time: Double, worst: Double)) -> Int in sum + draw.count }
+        let spent: Double = draws.values.reduce(0) { (sum: Double, draw: (count: Int, time: Double, worst: Double)) -> Double in sum + draw.time }
+        lines.append(String(format: "draws %.1f /s, %.1f ms/s", Double(drawn) / span, spent * 1000 / span))
+        // The sizes most time went to: the same few layers are drawn again and again.
+        for (size, draw) in draws.sorted(by: { $0.value.time > $1.value.time }).prefix(4) {
+            lines.append(String(format: "draw %@ %.1f /s, %.2f ms each, worst %.1f ms", Perf.size(size), Double(draw.count) / span, draw.time * 1000 / Double(draw.count), draw.worst * 1000))
         }
         return lines.joined(separator: "\n")
     }
@@ -203,6 +264,8 @@ final class PerfMonitor {
     @ObservationIgnored private var glass: PerfGlass?
     /// A sweep's measured windows so far, the window being drawn, and the half seconds it has been.
     @ObservationIgnored private var windows: [PerfSummary] = []
+    /// What the render server was given to draw: in each of a sweep's windows, or when a recording stopped.
+    @ObservationIgnored private var censuses: [String] = []
     @ObservationIgnored private var sweepWindow: Int = 0
     @ObservationIgnored private var sweepPhase: Int = 0
     /// Taken on the main thread, which the profiler samples.
@@ -231,7 +294,11 @@ final class PerfMonitor {
         if recording {
             recording = false
             saving = true
-            let header: String = device + "\n" + summary.text + windows.enumerated().map { (entry: (offset: Int, element: PerfSummary)) -> String in
+            if censuses.isEmpty {
+                censuses.append(census("none"))
+            }
+            let head: [String] = [device, settings] + censuses + [summary.text]
+            let header: String = head.joined(separator: "\n") + windows.enumerated().map { (entry: (offset: Int, element: PerfSummary)) -> String in
                 "\nwindow \(entry.offset + 1) \(PerfMonitor.variant(entry.offset)?.label ?? "none"): " + entry.element.text.replacingOccurrences(of: "\n", with: "; ")
             }.joined()
             sweeping = false
@@ -248,6 +315,7 @@ final class PerfMonitor {
             recorded = nil
             summary = PerfSummary()
             windows = []
+            censuses = []
             sweepWindow = 0
             sweepPhase = 0
             StackSampler.shared.start(thread: mainThread)
@@ -273,12 +341,90 @@ final class PerfMonitor {
             + "screen \(screen?.maximumFramesPerSecond ?? 0) Hz \(Int(pixels.width))x\(Int(pixels.height)) px, window \(Int(points.width))x\(Int(points.height)) pt"
     }
 
+    /// The settings that decide which effects are drawn at all.
+    private var settings: String {
+        let app: AppSettings = AppSettings.shared
+        let style: AccompanistStyle = AccompanistStyle.current
+        let parts: [String] = [
+            "background \(app.text(TextSetting.playerBackgroundStyle))",
+            "accompanist \(app.isOn(BoolSetting.accompanistLyrics) ? "on" : "off")",
+            "blur \(style.blur ? "on" : "off") \(style.blurStrength)",
+            "additive \(style.additive ? "on" : "off")",
+            "font \(style.fontSize)",
+            "draws \(Perf.timesDraws ? "timed" : "not timed")",
+        ]
+        return "settings " + parts.joined(separator: ", ")
+    }
+
+    /// What the render server is given to draw in the app's windows, as `name`: how many layers, how many of them
+    /// under no hidden or clear layer, those that cost it more than a blend (how many, how many of them on screen
+    /// and the megapixels they cover there) and the commonest classes. A sweep's windows tell whose each is.
+    private func census(_ name: String) -> String {
+        let renderBox: AnyClass? = NSClassFromString("RBLayer")
+        let backdrop: AnyClass? = NSClassFromString("CABackdropLayer")
+        var total: Int = 0
+        var drawn: Int = 0
+        var kinds: [String: (count: Int, shown: Int, pixels: Double)] = [:]
+        var classes: [String: Int] = [:]
+        func walk(_ layer: CALayer, _ root: CALayer, _ scale: CGFloat, _ parent: Bool) {
+            total += 1
+            let visible: Bool = parent && !layer.isHidden && layer.opacity > 0
+            if visible {
+                drawn += 1
+                classes[NSStringFromClass(Swift.type(of: layer)), default: 0] += 1
+                var found: [String] = (layer.filters ?? []).map { (filter: Any) -> String in "filter " + PerfMonitor.name(of: filter) }
+                if let blend: Any = layer.compositingFilter { found.append("blend " + PerfMonitor.name(of: blend)) }
+                if layer.mask != nil { found.append("mask") }
+                if layer.shadowOpacity > 0 && layer.shadowPath == nil { found.append("shadow") }
+                if layer.shouldRasterize { found.append("rasterized") }
+                if let renderBox, layer.isKind(of: renderBox) { found.append("RBLayer") }
+                if let backdrop, layer.isKind(of: backdrop) { found.append("CABackdropLayer") }
+                if !found.isEmpty {
+                    let rect: CGRect = layer.convert(layer.bounds, to: root).intersection(root.bounds)
+                    let pixels: Double = rect.isNull ? 0 : Double(rect.width * rect.height * scale * scale)
+                    for kind in found {
+                        let old: (count: Int, shown: Int, pixels: Double) = kinds[kind] ?? (count: 0, shown: 0, pixels: 0)
+                        kinds[kind] = (count: old.count + 1, shown: old.shown + (pixels > 0 ? 1 : 0), pixels: old.pixels + pixels)
+                    }
+                }
+            }
+            for sublayer in layer.sublayers ?? [] {
+                walk(sublayer, root, scale, visible)
+            }
+        }
+        for window in self.window?.windowScene?.windows ?? [] where window !== self.window {
+            walk(window.layer, window.layer, window.traitCollection.displayScale, true)
+        }
+        var parts: [String] = kinds.sorted(by: { $0.value.pixels > $1.value.pixels }).map { (kind: (key: String, value: (count: Int, shown: Int, pixels: Double))) -> String in
+            String(format: "%@ %d (%d on screen, %.1f MP)", kind.key, kind.value.count, kind.value.shown, kind.value.pixels / 1_000_000)
+        }
+        // Swift's class names end in what tells them apart.
+        let common: [String] = classes.sorted(by: { $0.value > $1.value }).prefix(10).map { (entry: (key: String, value: Int)) -> String in
+            "\(entry.key.suffix(40)) \(entry.value)"
+        }
+        parts.append("classes " + common.joined(separator: ", "))
+        return "layers \(name): \(total), drawn \(drawn); " + parts.joined(separator: "; ")
+    }
+
+    /// A filter as Core Animation names it: "gaussianBlur", "plusL".
+    private static func name(of filter: Any) -> String {
+        if let text: String = filter as? String { return text }
+        if let object: NSObject = filter as? NSObject, object.responds(to: NSSelectorFromString("type")), let type: String = object.value(forKey: "type") as? String {
+            return type
+        }
+        return String(describing: Swift.type(of: filter))
+    }
+
     /// The half second that just ended was drawn as the sweep's window was.
     private func advanceSweep(seconds: Double, cpu: Double, main: Double, thermal: String) {
         if sweepPhase >= PerfMonitor.settle {
             windows[windows.count - 1].add(seconds: seconds, cpu: cpu, main: main, thermal: thermal)
         }
         sweepPhase += 1
+        // Half a second into a window of the first round: its effect is gone, and the walk is over before it is measured.
+        if sweepPhase == PerfMonitor.settle - 1, sweepWindow < PerfMonitor.variants.count {
+            censuses.append(census(off?.label ?? "none"))
+        }
         if sweepPhase == PerfMonitor.settle {
             windows.append(PerfSummary())
             StackSampler.shared.tag = UInt64(sweepWindow + 1)
@@ -310,6 +456,7 @@ final class PerfMonitor {
         window.isHidden = false
         self.window = window
         glass = PerfGlass(in: window.layer)
+        _ = Perf.timesDraws
         Perf.reset()
         lastUpdate = CACurrentMediaTime()
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { (_: Timer) in
@@ -333,8 +480,12 @@ final class PerfMonitor {
         let now: CFTimeInterval = CACurrentMediaTime()
         let elapsed: Double = max(0.001, now - lastUpdate)
         lastUpdate = now
-        for time in glass?.drain() ?? [] {
+        let probe: (shown: [CFTimeInterval], waits: [Double])? = glass?.drain()
+        for time in probe?.shown ?? [] {
             Perf.frame(PerfTrack.glass, at: time)
+        }
+        for wait in probe?.waits ?? [] {
+            Perf.gpu = (count: Perf.gpu.count + 1, time: Perf.gpu.time + wait, worst: max(Perf.gpu.worst, wait))
         }
         let usage: (total: Double, main: Double) = PerfMonitor.cpu(main: mainThread)
         let thermal: String = PerfMonitor.label(ProcessInfo.processInfo.thermalState)
@@ -344,6 +495,10 @@ final class PerfMonitor {
             out.append(String(format: "%@ %3.0f fps late %d drop %d worst %.0fms", track.label, Double(Perf.frames[index]) / elapsed, Perf.late[index], Perf.dropped[index], Perf.worst[index] * 1000))
         }
         out.append(String(format: "cpu %3.0f%% main %3.0f%% %@", usage.total, usage.main, thermal))
+        out.append(String(format: "gpu wait %.1fms worst %.1fms", Perf.gpu.time * 1000 / Double(max(1, Perf.gpu.count)), Perf.gpu.worst * 1000))
+        if let top: (key: Int, value: (count: Int, time: Double, worst: Double)) = Perf.draws.max(by: { $0.value.time < $1.value.time }) {
+            out.append(String(format: "draw %@ %.0f /s %.1fms", Perf.size(top.key), Double(top.value.count) / elapsed, top.value.time * 1000 / Double(top.value.count)))
+        }
         out.append(PerfSection.allCases.map { (section: PerfSection) -> String in
             String(format: "%@ %.1fms %.0f", section.label, Perf.time[section.rawValue] * 1000 / elapsed, Double(Perf.count[section.rawValue]) / elapsed)
         }.joined(separator: "  "))
@@ -465,12 +620,14 @@ private struct PerfOverlay: View {
 
 /// A pixel of Metal in the overlay, presented on every refresh from a thread of its own. The system reports when
 /// each of its frames was shown: frames further apart than a refresh are frames the render server was late with,
-/// whatever the main thread was doing.
+/// whatever the main thread was doing. It also reports when the GPU started on each: drawing a pixel takes the
+/// GPU no time, so a frame it starts on late waited behind other work, which is how busy the GPU is.
 private final class PerfGlass: NSObject, @unchecked Sendable {
     private let layer: CAMetalLayer = CAMetalLayer()
     private var queue: MTLCommandQueue?
     private var running: Bool = true
     private let shown: OSAllocatedUnfairLock<[CFTimeInterval]> = OSAllocatedUnfairLock(initialState: [])
+    private let waits: OSAllocatedUnfairLock<[Double]> = OSAllocatedUnfairLock(initialState: [])
 
     init(in host: CALayer) {
         super.init()
@@ -496,11 +653,16 @@ private final class PerfGlass: NSObject, @unchecked Sendable {
         layer.removeFromSuperlayer()
     }
 
-    /// The times frames were shown since the last call, on the clock of `CACurrentMediaTime`.
-    func drain() -> [CFTimeInterval] {
-        shown.withLock { (times: inout [CFTimeInterval]) -> [CFTimeInterval] in
-            let taken: [CFTimeInterval] = times
-            times.removeAll(keepingCapacity: true)
+    /// Since the last call: the times frames were shown, on the clock of `CACurrentMediaTime`, and the seconds
+    /// from handing each frame to the GPU until it started on it.
+    func drain() -> (shown: [CFTimeInterval], waits: [Double]) {
+        (shown: PerfGlass.take(shown), waits: PerfGlass.take(waits))
+    }
+
+    private static func take(_ values: OSAllocatedUnfairLock<[Double]>) -> [Double] {
+        values.withLock { (kept: inout [Double]) -> [Double] in
+            let taken: [Double] = kept
+            kept.removeAll(keepingCapacity: true)
             return taken
         }
     }
@@ -524,6 +686,15 @@ private final class PerfGlass: NSObject, @unchecked Sendable {
             let time: CFTimeInterval = frame.presentedTime
             if time > 0 {
                 record.withLock { (times: inout [CFTimeInterval]) in times.append(time) }
+            }
+        }
+        let handed: CFTimeInterval = CACurrentMediaTime()
+        let delays: OSAllocatedUnfairLock<[Double]> = waits
+        buffer.addCompletedHandler { (done: MTLCommandBuffer) in
+            // Zero for a frame the GPU never ran.
+            let started: CFTimeInterval = done.gpuStartTime
+            if started > handed {
+                delays.withLock { (kept: inout [Double]) in kept.append(started - handed) }
             }
         }
         buffer.present(drawable)

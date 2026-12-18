@@ -572,7 +572,7 @@ struct NowPlayingSurface: ViewModifier, Animatable {
                 .environment(\.colorScheme, ColorScheme.dark)
                 .opacity(backdrop)
             content
-                .opacity(foreground)
+                .opacity(PerfMonitor.shared.off == PerfEffect.player ? 0 : foreground)
         }
         .contentShape(.rect)
         .modifier(NowPlayingDrag())
