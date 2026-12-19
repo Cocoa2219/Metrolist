@@ -53,6 +53,8 @@ enum PerfEffect: Int, CaseIterable {
     case platform
     /// The blur of the lines that are not sung.
     case blur
+    /// A line blurred as one layer: each of its texts is blurred on its own instead, as it was.
+    case group
     /// The sung words' glow.
     case glow
     /// The sung row's fill.
@@ -393,6 +395,12 @@ final class PerfMonitor {
         }
         var kinds: [String: Kind] = [:]
         var classes: [String: Int] = [:]
+        // A layer without a size of its own, as a group's may be, covers what is in it.
+        func extent(_ layer: CALayer, _ root: CALayer) -> CGRect {
+            let own: CGRect = layer.convert(layer.bounds, to: root)
+            if !own.isEmpty { return own }
+            return (layer.sublayers ?? []).reduce(CGRect.null) { (rect: CGRect, sublayer: CALayer) -> CGRect in rect.union(extent(sublayer, root)) }
+        }
         func walk(_ layer: CALayer, _ root: CALayer, _ scale: CGFloat, _ parent: Bool) {
             total += 1
             let visible: Bool = parent && !layer.isHidden && layer.opacity > 0
@@ -407,7 +415,7 @@ final class PerfMonitor {
                 if let renderBox, layer.isKind(of: renderBox) { found.append("RBLayer") }
                 if let backdrop, layer.isKind(of: backdrop) { found.append("CABackdropLayer") }
                 if !found.isEmpty {
-                    let rect: CGRect = layer.convert(layer.bounds, to: root).intersection(root.bounds)
+                    let rect: CGRect = extent(layer, root).intersection(root.bounds)
                     let seen: Bool = !rect.isNull && rect.width.isFinite && rect.height.isFinite
                     let size: CGSize = seen ? CGSize(width: rect.width * scale, height: rect.height * scale) : CGSize.zero
                     let pixels: Double = Double(size.width * size.height)

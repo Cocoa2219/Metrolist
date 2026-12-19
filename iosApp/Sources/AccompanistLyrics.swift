@@ -1710,6 +1710,7 @@ private struct AccompanistItemView: View, Equatable {
     var body: some View {
         let _ = Perf.tick(.rows)
         let sharp: Bool = PerfMonitor.shared.off == PerfEffect.blur
+        let split: Bool = PerfMonitor.shared.off == PerfEffect.group
         VStack(alignment: .leading, spacing: 0) {
             if let dots {
                 AccompanistDots(
@@ -1738,7 +1739,15 @@ private struct AccompanistItemView: View, Equatable {
                 content.scaleEffect(focused ? 1 : 0.98, anchor: item.rightAligned ? UnitPoint.bottomTrailing : UnitPoint.bottomLeading)
             }
             .animation(Animation.timingCurve(0.4, 0, 0.2, 1, duration: manual ? 0.1 : 0.3)) { content in
-                content.blur(radius: manual || !near || reduceTransparency || contrast == ColorSchemeContrast.increased || sharp ? 0 : blurRadius)
+                let radius: CGFloat = manual || !near || reduceTransparency || contrast == ColorSchemeContrast.increased || sharp ? 0 : blurRadius
+                // One blurred layer a line, as Android's. Ungrouped, every text of the line is blurred on its own:
+                // a dozen layers a line with furigana or captions, each blurred again by the render server on
+                // every frame, which it then cannot draw in time.
+                if split {
+                    content.blur(radius: radius)
+                } else {
+                    content.compositingGroup().blur(radius: radius)
+                }
             }
         }
     }
