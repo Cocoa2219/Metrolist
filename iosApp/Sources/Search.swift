@@ -77,6 +77,7 @@ enum SearchFilterChip: Hashable, CaseIterable {
 struct SearchView: View {
     @Environment(AppModel.self) private var app: AppModel
     @Environment(\.horizontalSizeClass) private var sizeClass: UserInterfaceSizeClass?
+    @Environment(\.tabBarPlacement) private var placement: TabBarPlacement?
 
     @State private var query: String = ""
     /// The query the user confirmed (return key, suggestion or "see all"); typing on makes it stale.
@@ -140,8 +141,10 @@ struct SearchView: View {
             .toolbar {
                 AccountToolbarItem()
             }
-            // Wide windows show no title and no account button here, so the bar would be an empty row.
-            .toolbarVisibility(isRegular ? Visibility.hidden : Visibility.automatic, for: .navigationBar)
+            // Beside a sidebar the bar would be an empty row. Under the top tab bar it stays, as on the
+            // other tabs: the tab bar shares its row, and hiding it lost the tab bar's room after a pop
+            // and dropped a pushed page's bar to the row below.
+            .toolbarVisibility(placement == TabBarPlacement.sidebar ? Visibility.hidden : Visibility.automatic, for: .navigationBar)
     }
 
     /// A List for the system swipe actions on the result rows; every piece of the page is a row of it.
