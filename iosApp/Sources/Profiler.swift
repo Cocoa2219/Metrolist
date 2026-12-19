@@ -57,8 +57,6 @@ enum PerfEffect: Int, CaseIterable {
     case timeline
     /// The backdrop over a clear view of its own: it is laid out with the player instead, as it was.
     case backdrop
-    /// The dynamic background in Now Playing's view graph: it is drawn in a view graph of its own instead.
-    case hosted
     /// A line blurred as one layer: each of its texts is blurred on its own instead, as it was.
     case group
     /// The sung words' glow.
@@ -67,23 +65,6 @@ enum PerfEffect: Int, CaseIterable {
     case fill
 
     var label: String { String(describing: self) }
-}
-
-/// Draws `content` in a view graph of its own, so that what it redraws on every frame is none of the graph around
-/// it. Only a sweep's window uses it, to compare.
-struct OwnGraph<Content: View>: UIViewControllerRepresentable {
-    let content: Content
-
-    func makeUIViewController(context: Context) -> UIHostingController<Content> {
-        let controller: UIHostingController<Content> = UIHostingController(rootView: content)
-        controller.view.backgroundColor = UIColor.clear
-        controller.safeAreaRegions = []
-        return controller
-    }
-
-    func updateUIViewController(_ controller: UIHostingController<Content>, context: Context) {
-        controller.rootView = content
-    }
 }
 
 /// The overlay's parts, each shown unless it is switched off in the settings.

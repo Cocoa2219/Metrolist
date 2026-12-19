@@ -949,8 +949,9 @@ struct NowPlayingBackdrop: View {
 
     var body: some View {
         // Over a clear view of its own size, the backdrop takes no part in what the player beside it is laid out
-        // with. Each frame the warp draws costs the main thread 5 ms of SwiftUI going over its graph (f5d8cad);
-        // whether this ends it is what a sweep measures: its `backdrop` window lays the backdrop out as it was.
+        // with. Laid out with the player, every frame the warp draws had SwiftUI go over the player's layout:
+        // 30 to 37 % of the main thread's samples were AttributeGraph's own, and 14 to 21 % this way (52d7571's
+        // sweep, whose `backdrop` window lays the backdrop out as it was).
         if PerfMonitor.shared.off == PerfEffect.backdrop {
             layers
         } else {
@@ -1003,7 +1004,7 @@ struct NowPlayingBackdrop: View {
                     .transition(.opacity)
             }
             if style == "DYNAMIC" {
-                let warp: DynamicBackground = DynamicBackground(
+                DynamicBackground(
                     url: player.current?.artworkUrl,
                     paused: !player.isPlaying || reduceMotion || still || PerfMonitor.shared.off == PerfEffect.background,
                     speed: settings.float(FloatSetting.dynamicBackgroundSpeed),
@@ -1013,14 +1014,6 @@ struct NowPlayingBackdrop: View {
                     blurPasses: Int(settings.float(FloatSetting.dynamicBackgroundBlur).rounded()),
                     beat: beat
                 )
-                Group {
-                    if PerfMonitor.shared.off == PerfEffect.hosted {
-                        OwnGraph(content: warp)
-                            .allowsHitTesting(false)
-                    } else {
-                        warp
-                    }
-                }
                 .transition(.opacity)
             }
             Color.black.opacity(NowPlayingBackdrop.scrim(
