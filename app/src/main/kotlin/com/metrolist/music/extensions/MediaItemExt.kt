@@ -15,7 +15,6 @@ import com.metrolist.innertube.models.SongItem
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.toMediaMetadata
-import com.metrolist.music.utils.ArtistNameAliases
 
 val MediaItem.metadata: MediaMetadata?
     get() = localConfiguration?.tag as? MediaMetadata
@@ -50,14 +49,6 @@ fun MediaMetadata.toMediaItem(): MediaItem {
                 })
                 .build(),
         ).build()
-}
-
-fun MediaMetadata.withResolvedArtistNameAliases(): MediaMetadata {
-    val resolvedArtists =
-        artists.map { artist ->
-            artist.copy(name = ArtistNameAliases.resolve(artist.id, artist.name))
-        }
-    return if (resolvedArtists == artists) this else copy(artists = resolvedArtists)
 }
 
 fun MediaItem.withUpdatedMetadata(updatedMetadata: MediaMetadata): MediaItem {

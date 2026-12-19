@@ -1,0 +1,443 @@
+import Shared
+import SwiftUI
+
+/// The queue, embedded in Now Playing (white on the artwork colours): mode pills, the tracks already
+/// played (above the fold; scroll up), "Next up" with drag to reorder and swipe to remove, and the
+/// autoplay continuation.
+struct QueueView: View {
+    var margin: CGFloat = 30
+    /// iPad: the pills sit in the header, rows are 56 pt apart and separated by hairlines.
+    var wide: Bool = false
+
+    @Environment(AppModel.self) private var app: AppModel
+    @Environment(PlayerModel.self) private var player: PlayerModel
+    @Environment(\.nowPlayingShown) private var shown: Bool
+    // Snapshots of the queue, refreshed only when it changes; `player.state` itself changes twice a
+    // second, which would rebuild the list under a drag.
+    @State private var history: [PlayerTrack] = IosPlayer.shared.state.value.history
+    @State private var upcoming: [PlayerTrack] = IosPlayer.shared.state.value.upcoming
+    @State private var autoplayQueue: [PlayerTrack] = IosPlayer.shared.state.value.autoplayQueue
+
+    private static let nextID: String = "queue-next-up"
+
+    var body: some View {
+        list
+        // Not while Now Playing is closed (it stays built): the queue is read again when it opens.
+        .task(id: shown) {
+            guard shown else { return }
+            for await state in IosPlayer.shared.state {
+                let newHistory: [PlayerTrack] = state.history
+                if newHistory != history {
+                    history = newHistory
+                }
+                let newUpcoming: [PlayerTrack] = state.upcoming
+                if newUpcoming != upcoming {
+                    upcoming = newUpcoming
+                }
+                let newAutoplay: [PlayerTrack] = state.autoplayQueue
+                if newAutoplay != autoplayQueue {
+                    autoplayQueue = newAutoplay
+                }
+            }
+        }
+    }
+
+    private var list: some View {
+        ScrollViewReader { proxy in
+            List {
+                historyRows
+                QueueHeader(canClear: !upcoming.isEmpty)
+                    .modifier(chrome(separator: false, vertical: 10))
+                    .id(QueueView.nextID)
+                upcomingRows
+                autoplayRows
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .scrollIndicators(.hidden)
+            .environment(\.defaultMinListRowHeight, 1)
+            .nowPlayingPanelList()
+            // A short fixed fade: a share of the height hid a whole row on a tall list.
+            .mask {
+                VStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(colors: [Color.black, Color.clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 24)
+                }
+            }
+            .task {
+                // The list opens on "Next up"; history is above it. One turn of the run loop, once the list is laid out.
+                await Task.yield()
+                proxy.scrollTo(QueueView.nextID, anchor: .top)
+            }
+            .onChange(of: history.count) { _, _ in
+                proxy.scrollTo(QueueView.nextID, anchor: .top)
+            }
+            // The list stays built while Now Playing is closed: each open lands on "Next up" again.
+            .onChange(of: shown) { _, now in
+                if now {
+                    proxy.scrollTo(QueueView.nextID, anchor: .top)
+                }
+            }
+        }
+    }
+
+    private func chrome(separator: Bool, vertical: CGFloat) -> QueueRowChrome {
+        QueueRowChrome(margin: margin, vertical: vertical, showsSeparator: separator)
+    }
+
+    private var rowPadding: CGFloat {
+        wide ? 4 : 8
+    }
+
+    @ViewBuilder
+    private var historyRows: some View {
+        if !history.isEmpty {
+            QueueSectionLabel(title: Text("history"), systemImage: "clock")
+                .modifier(chrome(separator: false, vertical: 8))
+            ForEach(QueueEntry.entries(history)) { (entry: QueueEntry) in
+                QueueRow(track: entry.track, wide: wide, showsHandle: false)
+                    .opacity(0.6)
+                    .onTapGesture {
+                        if !player.isGuest {
+                            IosPlayer.shared.jumpTo(index: Int32(entry.index))
+                        }
+                    }
+                    .modifier(QueueRowCard(track: entry.track) {
+                        historyMenu(entry)
+                    })
+                    .modifier(chrome(separator: wide, vertical: rowPadding))
+            }
+        }
+    }
+
+    /// A played track moves to right after the current one, or leaves the queue.
+    private func historyMenu(_ entry: QueueEntry) -> some View {
+        let index: Int32 = Int32(entry.index)
+        return ItemMenu(
+            item: PlaybackKt.itemOf(track: entry.track),
+            app: app,
+            player: player,
+            showsAddToQueue: false,
+            onPlayNext: {
+                IosPlayer.shared.moveQueueItem(from: index, to: IosPlayer.shared.state.value.index)
+            },
+            removal: player.isGuest ? nil : ItemRemoval(title: "remove_from_queue") {
+                removeFromQueue(at: index, track: entry.track)
+            }
+        )
+    }
+
+    @ViewBuilder
+    private var upcomingRows: some View {
+        if upcoming.isEmpty {
+            Text("queue_nothing_queued")
+                .font(Theme.Fonts.rowSubtitle)
+                .foregroundStyle(Color.white.opacity(0.5))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(chrome(separator: false, vertical: 8))
+        }
+        ForEach(QueueEntry.entries(upcoming)) { (entry: QueueEntry) in
+            QueueRow(track: entry.track, wide: wide, showsHandle: true)
+                .onTapGesture {
+                    player.jump(toUpcoming: entry.index)
+                }
+                .modifier(QueueRowCard(track: entry.track) {
+                    upcomingMenu(entry)
+                })
+                // An icon, unlike the list's own delete action, which always reads "Delete".
+                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                    if !player.isGuest {
+                        Button {
+                            removeUpcoming(IndexSet(integer: entry.index))
+                        } label: {
+                            Label("remove_from_queue", systemImage: "trash")
+                                .labelStyle(.iconOnly)
+                        }
+                        .tint(Color.red)
+                        .buttonStyle(.automatic)
+                        .foregroundStyle(Color.white)
+                    }
+                }
+                .accessibilityActions {
+                    if !player.isGuest {
+                        if entry.index > 0 {
+                            Button("queue_move_up") {
+                                moveUpcoming(entry.index, toOffset: entry.index - 1)
+                            }
+                        }
+                        if entry.index < upcoming.count - 1 {
+                            Button("queue_move_down") {
+                                moveUpcoming(entry.index, toOffset: entry.index + 2)
+                            }
+                        }
+                    }
+                }
+                .modifier(chrome(separator: wide, vertical: rowPadding))
+        }
+        .onMove { source, destination in
+            upcoming.move(fromOffsets: source, toOffset: destination)
+            player.moveUpcoming(fromOffsets: source, toOffset: destination)
+        }
+        // A Listen Together guest's queue is the host's.
+        .moveDisabled(player.isGuest)
+    }
+
+    /// Play next moves the row up to right after the current song instead of queueing it again.
+    private func upcomingMenu(_ entry: QueueEntry) -> some View {
+        let offsets: IndexSet = IndexSet(integer: entry.index)
+        return ItemMenu(
+            item: PlaybackKt.itemOf(track: entry.track),
+            app: app,
+            player: player,
+            showsAddToQueue: false,
+            onPlayNext: {
+                upcoming.move(fromOffsets: offsets, toOffset: 0)
+                player.moveUpcoming(fromOffsets: offsets, toOffset: 0)
+            },
+            removal: player.isGuest ? nil : ItemRemoval(title: "remove_from_queue") {
+                removeUpcoming(offsets)
+            }
+        )
+    }
+
+    private func moveUpcoming(_ index: Int, toOffset destination: Int) {
+        let offsets: IndexSet = IndexSet(integer: index)
+        upcoming.move(fromOffsets: offsets, toOffset: destination)
+        player.moveUpcoming(fromOffsets: offsets, toOffset: destination)
+    }
+
+    private func removeUpcoming(_ offsets: IndexSet) {
+        let base: Int32 = player.state.index + 1
+        let removedTracks: [(Int32, PlayerTrack)] = offsets.sorted().compactMap { (offset: Int) -> (Int32, PlayerTrack)? in
+            offset < upcoming.count ? (base + Int32(offset), upcoming[offset]) : nil
+        }
+        upcoming.remove(atOffsets: offsets)
+        player.removeUpcoming(at: offsets)
+        // One undo group per event, undone in reverse: the highest goes in first so it comes back last.
+        for (index, track) in removedTracks.reversed() {
+            registerQueueUndo(index: index, track: track, upcoming: true)
+        }
+    }
+
+    private func removeFromQueue(at index: Int32, track: PlayerTrack) {
+        IosPlayer.shared.removeQueueItem(index: index)
+        registerQueueUndo(index: index, track: track)
+    }
+
+    /// An upcoming row comes back still upcoming, even when playback has moved past its old place.
+    private func registerQueueUndo(index: Int32, track: PlayerTrack, upcoming: Bool = false) {
+        var restoredAt: Int32 = index
+        NoticeCenter.shared.removed(track.title, action: String(localized: "remove_from_queue")) {
+            let current: Int32 = IosPlayer.shared.state.value.index
+            restoredAt = upcoming ? max(index, current + 1) : index
+            IosPlayer.shared.insertQueueItem(index: restoredAt, track: track)
+        } remove: {
+            let queue: [PlayerTrack] = IosPlayer.shared.state.value.queue
+            if restoredAt < queue.count, queue[Int(restoredAt)].id == track.id {
+                IosPlayer.shared.removeQueueItem(index: restoredAt)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var autoplayRows: some View {
+        if player.autoplay && !autoplayQueue.isEmpty {
+            QueueSectionLabel(title: Text("autoplay"), systemImage: "infinity")
+                .modifier(chrome(separator: false, vertical: 10))
+            ForEach(QueueEntry.entries(autoplayQueue)) { (entry: QueueEntry) in
+                QueueRow(track: entry.track, wide: wide, showsHandle: true)
+                    .opacity(0.8)
+                    .onTapGesture {
+                        if !player.isGuest {
+                            IosPlayer.shared.playAutoplayItem(offset: Int32(entry.index))
+                        }
+                    }
+                    .modifier(QueueRowCard(track: entry.track) {
+                        ItemMenu(item: PlaybackKt.itemOf(track: entry.track), app: app, player: player, showsAddToQueue: false)
+                    })
+                    .modifier(chrome(separator: wide, vertical: rowPadding))
+            }
+            .onMove { source, destination in
+                guard let from: Int = source.first else { return }
+                autoplayQueue.move(fromOffsets: source, toOffset: destination)
+                let to: Int = destination > from ? destination - 1 : destination
+                IosPlayer.shared.moveAutoplayItem(from: Int32(from), to: Int32(to))
+            }
+            .moveDisabled(player.isGuest)
+        }
+    }
+}
+
+/// A queue row with an identity that survives edits: the track id plus which occurrence of that
+/// track it is, since a queue may hold the same track more than once.
+struct QueueEntry: Identifiable {
+    let id: String
+    let index: Int
+    let track: PlayerTrack
+
+    static func entries(_ tracks: [PlayerTrack]) -> [QueueEntry] {
+        var seen: [String: Int] = [:]
+        var result: [QueueEntry] = []
+        result.reserveCapacity(tracks.count)
+        for (index, track) in tracks.enumerated() {
+            let occurrence: Int = seen[track.id, default: 0]
+            seen[track.id] = occurrence + 1
+            result.append(QueueEntry(id: track.id + "#" + String(occurrence), index: index, track: track))
+        }
+        return result
+    }
+}
+
+/// A held queue row shrinks to its song's card, as songs do everywhere else.
+struct QueueRowCard<Menu: View>: ViewModifier {
+    let track: PlayerTrack
+    @ViewBuilder let menu: () -> Menu
+
+    func body(content: Content) -> some View {
+        content
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+            .contextMenu {
+                menu()
+            } preview: {
+                SongPreviewCard(item: PlaybackKt.itemOf(track: track), showsAlbumArrow: false)
+            }
+    }
+}
+
+/// Clears the list's own row look: no background, optional hairline, the queue's margins.
+struct QueueRowChrome: ViewModifier {
+    let margin: CGFloat
+    let vertical: CGFloat
+    let showsSeparator: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .listRowBackground(Color.clear)
+            .listRowSeparator(showsSeparator ? Visibility.visible : Visibility.hidden)
+            .listRowSeparatorTint(Color.white.opacity(0.15))
+            .listRowInsets(EdgeInsets(top: vertical, leading: margin, bottom: vertical, trailing: margin))
+    }
+}
+
+/// "Next up", then Clear and the autoplay switch; shuffle and repeat live in the player's controls.
+struct QueueHeader: View {
+    let canClear: Bool
+
+    @Environment(PlayerModel.self) private var player: PlayerModel
+    @State private var confirmClear: Bool = false
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Text("next_up")
+                .font(Theme.Fonts.headline)
+                .foregroundStyle(Color.white)
+            Spacer(minLength: 8)
+            Button {
+                confirmClear = true
+            } label: {
+                Text("clear")
+                    .font(Theme.Fonts.rowTitle)
+                    .foregroundStyle(Color.white.opacity(canClear && !player.isGuest ? 0.5 : 0.2))
+                    .padding(.vertical, 6)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .disabled(!canClear || player.isGuest)
+            .confirmationDialog(Text("clear_queue_confirm"), isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("clear_queue", role: .destructive) {
+                    withAnimation(.snappy) {
+                        player.clearUpcoming()
+                    }
+                }
+            }
+            QueueModeButtons(pillWidth: 52)
+                .disabled(player.isGuest)
+                .opacity(player.isGuest ? 0.5 : 1)
+        }
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+struct QueueSectionLabel: View {
+    let title: Text
+    let systemImage: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: systemImage)
+                .font(.system(size: 13, weight: .semibold))
+            title
+                .font(Theme.Fonts.miniPlayerTitle)
+        }
+        .foregroundStyle(Color.white.opacity(0.5))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+struct QueueRow: View {
+    let track: PlayerTrack
+    var wide: Bool = false
+    var showsHandle: Bool = true
+
+    @Environment(\.colorSchemeContrast) private var contrast: ColorSchemeContrast
+
+    var body: some View {
+        HStack(spacing: Theme.Spacing.rowTextGap) {
+            Artwork(url: track.artworkUrl, size: Theme.Size.rowArtwork, radius: 6, video: track.hasVideoFrame)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: track.title)
+                    .font(wide ? Font.subheadline : Font.subheadline.weight(.medium))
+                    .foregroundStyle(Color.white)
+                    .lineLimit(1)
+                Text(verbatim: track.artist ?? "")
+                    .font(wide ? Theme.Fonts.footnote : Theme.Fonts.rowSubtitle)
+                    .foregroundStyle(Color.white.opacity(contrast == ColorSchemeContrast.increased ? 0.8 : 0.55))
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            if showsHandle {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 20))
+                    .foregroundStyle(Color.white.opacity(0.45))
+                    .accessibilityHidden(true)
+            }
+        }
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
+/// The autoplay switch as a flat translucent pill; filled while on.
+struct QueueModeButtons: View {
+    /// nil: the pill takes the width it is given.
+    var pillWidth: CGFloat? = nil
+
+    @Environment(PlayerModel.self) private var player: PlayerModel
+
+    var body: some View {
+        pill(systemImage: "infinity", isOn: player.autoplay, label: "autoplay") {
+            player.toggleAutoplay()
+        }
+    }
+
+    private func pill(systemImage: String, isOn: Bool, label: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(isOn ? NowPlayingSession.shared.knockout : Color.white)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(minWidth: pillWidth, maxWidth: pillWidth ?? CGFloat.infinity)
+                .frame(height: 34)
+                .background {
+                    Capsule().fill(Color.white.opacity(isOn ? 0.65 : 0.1))
+                }
+                .contentShape(.capsule)
+        }
+        .buttonStyle(NowPlayingPressStyle(halo: 0))
+        .accessibilityLabel(Text(label))
+        .accessibilityAddTraits(isOn ? AccessibilityTraits.isSelected : AccessibilityTraits())
+    }
+}

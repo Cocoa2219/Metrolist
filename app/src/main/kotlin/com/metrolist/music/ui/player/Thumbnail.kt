@@ -344,7 +344,11 @@ fun Thumbnail(
                         textColor = textBackgroundColor
                     )
                 }
-                
+
+                com.metrolist.music.ui.connect.ConnectControllingBanner(
+                    Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+                )
+
                 // Thumbnail content
                 BoxWithConstraints(
                     contentAlignment = Alignment.Center,

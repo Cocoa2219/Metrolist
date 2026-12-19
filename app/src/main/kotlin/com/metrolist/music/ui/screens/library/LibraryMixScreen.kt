@@ -54,7 +54,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import org.koin.compose.viewmodel.koinViewModel
 import androidx.navigation.NavController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import com.metrolist.music.LocalPlayerAwareWindowInsets
@@ -83,7 +83,7 @@ import com.metrolist.music.db.entities.Song
 import com.metrolist.music.extensions.matchesNormalizedQuery
 import com.metrolist.music.extensions.normalizeForSearch
 import com.metrolist.music.extensions.reversed
-import com.metrolist.music.extensions.toMediaItem
+import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.AlbumGridItem
 import com.metrolist.music.ui.component.AlbumListItem
@@ -118,7 +118,7 @@ fun LibraryMixScreen(
     filterContent: @Composable () -> Unit,
     viewType: LibraryViewType,
     onViewTypeChange: (LibraryViewType) -> Unit,
-    viewModel: LibraryMixViewModel = hiltViewModel(),
+    viewModel: LibraryMixViewModel = koinViewModel(),
 ) {
     val menuState = LocalMenuState.current
     val haptic = LocalHapticFeedback.current
@@ -650,7 +650,7 @@ fun LibraryMixScreen(
                                                         playerConnection.playQueue(
                                                             ListQueue(
                                                                 title = queueSearchedSongsStr,
-                                                                items = filteredSongs.map { it.toMediaItem() },
+                                                                items = filteredSongs.map { it.toMediaMetadata() },
                                                                 startIndex = filteredSongs.indexOfFirst { it.id == item.id },
                                                             ),
                                                         )
@@ -958,7 +958,7 @@ fun LibraryMixScreen(
                                                         playerConnection.playQueue(
                                                             ListQueue(
                                                                 title = queueSearchedSongsStr,
-                                                                items = filteredSongs.map { it.toMediaItem() },
+                                                                items = filteredSongs.map { it.toMediaMetadata() },
                                                                 startIndex = filteredSongs.indexOfFirst { it.id == item.id },
                                                             ),
                                                         )

@@ -40,14 +40,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
-import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import org.koin.compose.viewmodel.koinViewModel
 import androidx.navigation.NavController
 import coil3.compose.AsyncImage
 import com.metrolist.innertube.YouTube
@@ -79,7 +78,6 @@ fun AccountSettings(
     onClose: () -> Unit,
     latestVersionName: String
 ) {
-    val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
 
     val (accountNamePref, onAccountNameChange) = rememberPreference(AccountNameKey, "")
@@ -96,8 +94,8 @@ fun AccountSettings(
     val (useLoginForBrowse, onUseLoginForBrowseChange) = rememberPreference(UseLoginForBrowse, true)
     val (ytmSync, onYtmSyncChange) = rememberPreference(YtmSyncKey, true)
 
-    val homeViewModel: HomeViewModel = hiltViewModel()
-    val accountSettingsViewModel: AccountSettingsViewModel = hiltViewModel()
+    val homeViewModel: HomeViewModel = koinViewModel()
+    val accountSettingsViewModel: AccountSettingsViewModel = koinViewModel()
     val accountName by homeViewModel.accountName.collectAsStateWithLifecycle()
     val accountImageUrl by homeViewModel.accountImageUrl.collectAsStateWithLifecycle()
 
@@ -152,7 +150,7 @@ fun AccountSettings(
                                     Timber.d("[LOGOUT_CLEAR] Starting clear and logout process")
                                     // Forget account first (stops all sync), then clear data.
                                     // This prevents background syncs from re-adding songs.
-                                    accountSettingsViewModel.logoutAndClearLibraryData(context)
+                                    accountSettingsViewModel.logoutAndClearLibraryData()
                                     Timber.d("[LOGOUT_CLEAR] Library data cleared and account forgotten")
                                 } catch (e: Exception) {
                                     Timber.e(e, "[LOGOUT_CLEAR] Error clearing library data, proceeding with logout")
@@ -172,7 +170,7 @@ fun AccountSettings(
                             Timber.d("[LOGOUT_KEEP] User chose to keep data")
                             scope.launch {
                                 Timber.d("[LOGOUT_KEEP] Starting logout process (keeping data)")
-                                accountSettingsViewModel.logoutKeepData(context, onInnerTubeCookieChange)
+                                accountSettingsViewModel.logoutKeepData(onInnerTubeCookieChange)
                                 Timber.d("[LOGOUT_KEEP] Logout complete")
                                 showLogoutDialog = false
                                 onClose()
@@ -222,7 +220,6 @@ fun AccountSettings(
                     // before restarting, preventing the race condition where the process
                     // would be killed before async DataStore coroutines finished writing.
                     accountSettingsViewModel.saveTokenAndRestart(
-                        context = context,
                         cookie = cookie,
                         visitorData = visitorDataValue,
                         dataSyncId = dataSyncIdValue,

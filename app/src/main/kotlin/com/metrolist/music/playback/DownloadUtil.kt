@@ -25,24 +25,16 @@ import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.SongItem
-import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.music.constants.AudioQuality
 import com.metrolist.music.constants.AudioQualityKey
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.AlbumEntity
-import com.metrolist.music.db.entities.FormatEntity
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.db.entities.SongEntity
-import com.metrolist.music.di.DownloadCache
-import com.metrolist.music.di.PlayerCache
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.toMediaMetadata
-import com.metrolist.extraction.CachedStreamUrl
-import com.metrolist.extraction.InnerTubeXPlayer
-import com.metrolist.extraction.StreamUrlCache
 import com.metrolist.extraction.withResolvedStream
 import com.metrolist.music.utils.enumPreference
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
@@ -51,7 +43,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -62,23 +57,19 @@ import timber.log.Timber
 import java.io.IOException
 import java.time.LocalDateTime
 import java.util.concurrent.Executor
-import javax.inject.Inject
-import javax.inject.Singleton
 
-@Singleton
-class DownloadUtil
-@Inject
-constructor(
-    @ApplicationContext private val context: Context,
+class DownloadUtil(
+    private val context: Context,
     val database: MusicDatabase,
     val databaseProvider: DatabaseProvider,
-    @DownloadCache val downloadCache: Cache,
-    @PlayerCache val playerCache: Cache,
-) {
+    val downloadCache: Cache,
+    val playerCache: Cache,
+) : DownloadRepository {
     private val TAG = "DownloadUtil"
     private val connectivityManager = context.getSystemService<ConnectivityManager>()!!
     private val audioQuality by enumPreference(context, AudioQualityKey, AudioQuality.AUTO)
-    private val songUrlCache = StreamUrlCache()
+    private val streamResolver = SongStreamResolver { database.songEntity(it) }
+    private val songUrlCache get() = streamResolver.cache
     private val streamHttpClient =
         OkHttpClient.Builder()
             .proxy(YouTube.proxy)
@@ -95,6 +86,11 @@ constructor(
     private val downloadPreparations = Semaphore(3)
 
     val downloads = MutableStateFlow<Map<String, Download>>(emptyMap())
+
+    override val states: StateFlow<Map<String, DownloadState>> =
+        downloads
+            .map { map -> map.mapValues { downloadStateOf(it.value.state) } }
+            .stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
     private val dataSourceFactory =
         ResolvingDataSource.Factory(
@@ -119,14 +115,10 @@ constructor(
             val cacheGeneration = songUrlCache.generation(mediaId)
 
             val playbackData = runBlocking(Dispatchers.IO) {
-                val song = database.songEntity(mediaId)
-                InnerTubeXPlayer.playerResponseForPlayback(
+                streamResolver.resolve(
                     mediaId,
-                    audioQuality = audioQuality.toInnerTubeX(connectivityManager),
-                    contentHints = ContentHints(
-                        isExplicit = song?.explicit,
-                        isUploaded = song?.isUploaded,
-                    ),
+                    audioQuality,
+                    connectivityManager.isActiveNetworkMetered,
                     allowBoundedRange = false,
                 )
             }.getOrThrow()
@@ -159,25 +151,7 @@ constructor(
 
             database.query {
                 if (actualContentLength != null) {
-                    upsert(
-                        FormatEntity(
-                            id = mediaId,
-                            itag = format.itag,
-                            mimeType = format.mimeType.substringBefore(";"),
-                            codecs =
-                                format.mimeType
-                                    .substringAfter("codecs=", missingDelimiterValue = "")
-                                    .substringBefore(";")
-                                    .trim()
-                                    .removeSurrounding("\""),
-                            bitrate = format.bitrate,
-                            sampleRate = format.audioSampleRate,
-                            contentLength = actualContentLength,
-                            loudnessDb = playbackData.audioConfig?.loudnessDb,
-                            perceptualLoudnessDb = playbackData.audioConfig?.perceptualLoudnessDb,
-                            playbackUrl = playbackData.playbackTracking?.videostatsPlaybackUrl?.baseUrl
-                        ),
-                    )
+                    upsert(playbackData.toFormatEntity(mediaId, actualContentLength))
                 } else {
                     deleteFormat(mediaId)
                 }
@@ -209,27 +183,7 @@ constructor(
                     playbackData.streamUrl
                 }
 
-            songUrlCache.put(
-                mediaId = mediaId,
-                url = streamUrl,
-                requestHeaders = playbackData.streamHeaders,
-                clientName = playbackData.streamClient,
-                expiresInSeconds = playbackData.streamExpiresInSeconds,
-                requireBoundedRange = playbackData.requireBoundedRange,
-                rangeChunkSizeBytes = playbackData.rangeChunkSizeBytes,
-                useRangeChunks = playbackData.useRangeChunks,
-                expectedGeneration = cacheGeneration,
-            )
-            dataSpec.withResolvedStream(
-                CachedStreamUrl(
-                    url = streamUrl,
-                    requestHeaders = playbackData.streamHeaders,
-                    clientName = playbackData.streamClient,
-                    requireBoundedRange = playbackData.requireBoundedRange,
-                    rangeChunkSizeBytes = playbackData.rangeChunkSizeBytes,
-                    useRangeChunks = playbackData.useRangeChunks,
-                ),
-            )
+            dataSpec.withResolvedStream(streamResolver.remember(mediaId, playbackData, cacheGeneration, streamUrl))
         }
 
     val downloadNotificationHelper =
@@ -287,7 +241,7 @@ constructor(
                         songUrlCache.invalidate(downloadId)
 
                         runCatching {
-                            database.updateDownloadedInfo(downloadId, false, null)
+                            runBlocking { database.updateDownloadedInfo(downloadId, false, null) }
                         }.onSuccess {
                             downloads.update { map ->
                                 map.toMutableMap().apply {
@@ -324,7 +278,7 @@ constructor(
 
     fun download(song: SongItem) = download(song.toMediaMetadata())
 
-    fun download(mediaMetadata: MediaMetadata) {
+    override fun download(mediaMetadata: MediaMetadata) {
         scope.launch {
             downloadPreparations.withPermit {
                 if (!shouldPrepareDownload(downloads.value[mediaMetadata.id]?.state)) return@withPermit
@@ -398,6 +352,10 @@ constructor(
         }
     }
 
+    override fun remove(songId: String) {
+        DownloadService.sendRemoveDownload(context, ExoDownloadService::class.java, songId, false)
+    }
+
     fun release() {
         scope.cancel()
     }
@@ -423,33 +381,13 @@ constructor(
 
 internal fun shouldPrepareDownload(downloadState: Int?): Boolean = downloadState != Download.STATE_COMPLETED
 
-internal fun downloadArtworkUrls(
-    songArtwork: String?,
-    albumArtwork: String?,
-): List<String> = listOfNotNull(songArtwork, albumArtwork).filter(String::isNotBlank).distinct()
-
-internal fun downloadContentLength(
-    statusCode: Int,
-    contentRange: String?,
-    contentLength: String?,
-): Long? {
-    val rangePattern =
-        when (statusCode) {
-            206 -> PARTIAL_CONTENT_RANGE
-            416 -> UNSATISFIED_CONTENT_RANGE
-            else -> null
-        }
-    if (rangePattern != null) {
-        return contentRange
-            ?.trim()
-            ?.let(rangePattern::matchEntire)
-            ?.groupValues
-            ?.get(1)
-            ?.toLongOrNull()
-            ?.takeIf { it > 0L }
+// STATE_RESTARTING is a removal followed by a fresh download, so it reads as queued.
+internal fun downloadStateOf(state: Int): DownloadState =
+    when (state) {
+        Download.STATE_DOWNLOADING -> DownloadState.DOWNLOADING
+        Download.STATE_COMPLETED -> DownloadState.COMPLETED
+        Download.STATE_STOPPED -> DownloadState.STOPPED
+        Download.STATE_FAILED -> DownloadState.FAILED
+        Download.STATE_REMOVING -> DownloadState.REMOVING
+        else -> DownloadState.QUEUED
     }
-    return if (statusCode == 200) contentLength?.toLongOrNull()?.takeIf { it > 0L } else null
-}
-
-private val PARTIAL_CONTENT_RANGE = Regex("""bytes\s+0-0/(\d+)""", RegexOption.IGNORE_CASE)
-private val UNSATISFIED_CONTENT_RANGE = Regex("""bytes\s+\*/(\d+)""", RegexOption.IGNORE_CASE)

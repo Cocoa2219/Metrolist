@@ -1,0 +1,344 @@
+/**
+ * Metrolist Project (C) 2026
+ * Licensed under GPL-3.0 | See git history for contributors
+ */
+
+package com.metrolist.music.lyrics
+
+import co.touchlab.kermit.Logger
+import com.metrolist.music.core.currentTimeMillis
+import com.metrolist.music.core.ioDispatcher
+import com.metrolist.music.core.languageDisplayName
+import com.metrolist.music.db.MusicDatabase
+import com.metrolist.music.db.entities.LyricsEntity
+import com.metrolist.music.db.entities.SongEntity
+import com.metrolist.music.api.DeepLService
+import com.metrolist.music.api.OpenRouterService
+import com.metrolist.music.api.OpenRouterStreamingService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+/**
+ * A helper class that provides AI-powered translation for lyrics.
+ */
+object LyricsTranslationHelper {
+    private val _status = MutableStateFlow<TranslationStatus>(TranslationStatus.Idle)
+    val status: StateFlow<TranslationStatus> = _status.asStateFlow()
+
+    private val _hasActiveTranslations = MutableStateFlow(false)
+    val hasActiveTranslations: StateFlow<Boolean> = _hasActiveTranslations.asStateFlow()
+
+    private val _manualTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val manualTrigger: SharedFlow<Unit> = _manualTrigger.asSharedFlow()
+
+    private var translationJob: kotlinx.coroutines.Job? = null
+    private var isCompositionActive = true
+
+    // Map of language codes to full names for better AI understanding
+    private val LanguageCodeToName = mapOf(
+        "en" to "English",
+        "es" to "Spanish",
+        "fr" to "French",
+        "de" to "German",
+        "it" to "Italian",
+        "pt" to "Portuguese",
+        "ru" to "Russian",
+        "ja" to "Japanese",
+        "ko" to "Korean",
+        "zh" to "Chinese",
+        "ar" to "Arabic",
+        "hi" to "Hindi",
+        "bn" to "Bengali",
+        "pa" to "Punjabi",
+        "tr" to "Turkish",
+        "vi" to "Vietnamese",
+        "th" to "Thai",
+        "id" to "Indonesian",
+        "pl" to "Polish",
+        "nl" to "Dutch",
+        "sv" to "Swedish",
+        "uk" to "Ukrainian"
+    )
+
+    fun setCompositionActive(active: Boolean) {
+        isCompositionActive = active
+    }
+
+    fun triggerManualTranslation() {
+        _manualTrigger.tryEmit(Unit)
+    }
+
+    fun cancelTranslation() {
+        translationJob?.cancel()
+        if (_status.value is TranslationStatus.Translating) {
+            _status.value = TranslationStatus.Idle
+        }
+    }
+
+    /**
+     * Shows the song's selected AI translation, or the translation its lyrics came with when none
+     * is selected or translations are hidden. Menu changes are written to the lyrics row, which
+     * brings them here.
+     */
+    fun loadTranslationsFromDatabase(lyrics: List<LyricsEntry>, lyricsEntity: LyricsEntity?) {
+        val stored = lyricsEntity?.storedTranslations() ?: StoredTranslations()
+        val active = stored.active
+        _hasActiveTranslations.value =
+            active != null || (stored.shown && lyrics.any { it.sourceTranslation != null })
+        when {
+            active != null -> applyLines(lyrics, active.lines)
+            stored.shown -> lyrics.forEach { it.translatedTextFlow.value = it.sourceTranslation }
+            else -> lyrics.forEach { it.translatedTextFlow.value = null }
+        }
+    }
+
+    private fun applyLines(lyrics: List<LyricsEntry>, lines: List<String>) {
+        var index = 0
+        lyrics.forEach { entry ->
+            if (entry.text.isNotBlank()) entry.translatedTextFlow.value = lines.getOrNull(index++) ?: entry.sourceTranslation
+        }
+    }
+
+    private suspend fun updateStored(
+        database: MusicDatabase?,
+        songId: String,
+        update: (StoredTranslations) -> StoredTranslations,
+    ) {
+        if (songId.isBlank() || database == null) return
+        try {
+            val current = database.lyrics(songId).first() ?: return
+            database.query { upsert(current.withTranslations(update(current.storedTranslations()))) }
+        } catch (e: Exception) {
+            Logger.e(e) { "Failed to save translations" }
+        }
+    }
+
+    fun translateLyrics(
+        lyrics: List<LyricsEntry>,
+        targetLanguage: String,
+        apiKey: String,
+        baseUrl: String,
+        model: String,
+        mode: String,
+        scope: CoroutineScope,
+        provider: String = "OpenRouter",
+        deeplApiKey: String = "",
+        deeplFormality: String = "default",
+        useStreaming: Boolean = true,
+        songId: String = "",
+        database: MusicDatabase? = null,
+        systemPrompt: String = "",
+    ) {
+        translationJob?.cancel()
+        _status.value = TranslationStatus.Translating
+
+        translationJob =
+            scope.launch(ioDispatcher) {
+                try {
+                    // Validate inputs
+                    val effectiveApiKey = if (provider == "DeepL") deeplApiKey else apiKey
+                    if (effectiveApiKey.isBlank()) {
+                        _status.value = TranslationStatus.Error(null, TranslationError.API_KEY_REQUIRED)
+                        return@launch
+                    }
+
+                    if (lyrics.isEmpty()) {
+                        _status.value = TranslationStatus.Error(null, TranslationError.NO_LYRICS)
+                        return@launch
+                    }
+
+                    // Filter out empty lines and keep track of their indices
+                    val nonEmptyEntries =
+                        lyrics.mapIndexedNotNull { index, entry ->
+                            if (entry.text.isNotBlank()) index to entry else null
+                        }
+
+                    if (nonEmptyEntries.isEmpty()) {
+                        _status.value = TranslationStatus.Error(null, TranslationError.LYRICS_EMPTY)
+                        return@launch
+                    }
+
+                    // Create text from non-empty lines only
+                    val fullText = nonEmptyEntries.joinToString("\n") { it.second.text }
+
+                    // A translation made earlier in this language and mode is shown again as is.
+                    val stored = database?.lyrics(songId)?.first()?.storedTranslations()
+                    val storedIndex = stored?.indexOf(targetLanguage, mode) ?: -1
+                    if (stored != null && storedIndex >= 0) {
+                        updateStored(database, songId) { it.copy(selected = storedIndex, shown = true) }
+                        applyLines(lyrics, stored.translations[storedIndex].lines)
+                        _hasActiveTranslations.value = true
+                        _status.value = TranslationStatus.Success
+                        delay(3000)
+                        if (_status.value is TranslationStatus.Success && isCompositionActive) {
+                            _status.value = TranslationStatus.Idle
+                        }
+                        return@launch
+                    }
+
+                    // Validate language for all modes
+                    if (targetLanguage.isBlank()) {
+                        _status.value = TranslationStatus.Error(null, TranslationError.LANGUAGE_REQUIRED)
+                        return@launch
+                    }
+
+                    // Convert language code to full language name for better AI understanding
+                    val fullLanguageName =
+                        LanguageCodeToName[targetLanguage]
+                            ?: languageDisplayName(targetLanguage).takeIf { it.isNotBlank() && it != targetLanguage }
+                            ?: targetLanguage
+
+                    val result =
+                        if (provider == "DeepL") {
+                            Logger.d { "Using DeepL for translation" }
+                            // DeepL only supports translation mode
+                            DeepLService.translate(
+                                text = fullText,
+                                targetLanguage = targetLanguage,
+                                apiKey = deeplApiKey,
+                                formality = deeplFormality,
+                            )
+                        } else if (useStreaming && provider != "Custom") {
+                            Logger.d { "Using streaming for translation with provider: $provider" }
+                            // Use streaming for supported providers
+                            var translatedLines: List<String>? = null
+                            var hasError = false
+                            var errorMessage = ""
+
+                            OpenRouterStreamingService
+                                .streamTranslation(
+                                    text = fullText,
+                                    targetLanguage = fullLanguageName,
+                                    apiKey = apiKey,
+                                    baseUrl = baseUrl,
+                                    model = model,
+                                    mode = mode,
+                                    customSystemPrompt = systemPrompt,
+                                ).collect { chunk ->
+                                    Logger.v { "Received streaming chunk: $chunk" }
+                                    when (chunk) {
+                                        // Partial lines are not shown: lyrics would re-layout on every chunk.
+                                        // The whole translation is applied at once, like a source translation.
+                                        is OpenRouterStreamingService.StreamChunk.Content -> Unit
+
+                                        is OpenRouterStreamingService.StreamChunk.Complete -> {
+                                            Logger.d { "Streaming complete with ${chunk.translatedLines.size} lines" }
+                                            translatedLines = chunk.translatedLines
+                                        }
+
+                                        is OpenRouterStreamingService.StreamChunk.Error -> {
+                                            Logger.e { "Streaming error: ${chunk.message}" }
+                                            hasError = true
+                                            errorMessage = chunk.message
+                                        }
+                                    }
+                                }
+
+                            Logger.d { "Streaming collection complete. hasError=$hasError, translatedLines=${translatedLines?.size}" }
+                            if (hasError) {
+                                Result.failure(Exception(errorMessage))
+                            } else if (translatedLines != null) {
+                                Result.success(translatedLines)
+                            } else {
+                                Result.failure(Exception("No translation received"))
+                            }
+                        } else {
+                            Logger.d { "Using non-streaming for translation" }
+                            // Use non-streaming for Custom provider or when streaming is disabled
+                            OpenRouterService.translate(
+                                text = fullText,
+                                targetLanguage = fullLanguageName,
+                                apiKey = apiKey,
+                                baseUrl = baseUrl,
+                                model = model,
+                                mode = mode,
+                                customSystemPrompt = systemPrompt,
+                            )
+                        }
+
+                    result
+                        .onSuccess { translatedLines ->
+                            // Check if composition is still active before updating state
+                            if (!isCompositionActive) {
+                                return@onSuccess
+                            }
+
+                            updateStored(database, songId) {
+                                it.with(
+                                    StoredTranslation(
+                                        language = targetLanguage,
+                                        mode = mode,
+                                        lines = translatedLines,
+                                        model = if (provider == "DeepL") "DeepL" else model,
+                                        createdAt = currentTimeMillis(),
+                                    ),
+                                )
+                            }
+
+                            // Map translations back to original non-empty entries only
+                            val expectedCount = nonEmptyEntries.size
+
+                            when {
+                                translatedLines.size >= expectedCount -> {
+                                    // Perfect match or more - map to non-empty entries
+                                    nonEmptyEntries.forEachIndexed { idx, (originalIndex, _) ->
+                                        lyrics[originalIndex].translatedTextFlow.value = translatedLines[idx]
+                                    }
+                                    _hasActiveTranslations.value = true
+                                    _status.value = TranslationStatus.Success
+                                }
+
+                                translatedLines.size < expectedCount -> {
+                                    // Fewer translations than expected - map what we have
+                                    translatedLines.forEachIndexed { idx, translation ->
+                                        if (idx < nonEmptyEntries.size) {
+                                            val originalIndex = nonEmptyEntries[idx].first
+                                            lyrics[originalIndex].translatedTextFlow.value = translation
+                                        }
+                                    }
+                                    _hasActiveTranslations.value = true
+                                    _status.value = TranslationStatus.Success
+                                }
+                            }
+
+                            // Auto-hide success message after 3 seconds
+                            delay(3000)
+                            if (_status.value is TranslationStatus.Success && isCompositionActive) {
+                                _status.value = TranslationStatus.Idle
+                            }
+                        }
+                        .onFailure { error ->
+                            if (!isCompositionActive) {
+                                return@onFailure
+                            }
+
+                            // Show error in UI
+                            _status.value = TranslationStatus.Error(error.message, TranslationError.UNKNOWN)
+                        }
+                } catch (e: Exception) {
+                    // Ignore cancellation exceptions or if composition is no longer active
+                    if (e !is kotlinx.coroutines.CancellationException && isCompositionActive) {
+                        _status.value = TranslationStatus.Error(e.message, TranslationError.TRANSLATION_FAILED)
+                    }
+                }
+            }
+    }
+
+    sealed class TranslationStatus {
+        data object Idle : TranslationStatus()
+        data object Translating : TranslationStatus()
+        data object Success : TranslationStatus()
+        /** [message] is the service's own error text; without one the UI shows the text for [reason]. */
+        data class Error(val message: String?, val reason: TranslationError) : TranslationStatus()
+    }
+
+    enum class TranslationError { API_KEY_REQUIRED, NO_LYRICS, LYRICS_EMPTY, LANGUAGE_REQUIRED, UNKNOWN, TRANSLATION_FAILED }
+}

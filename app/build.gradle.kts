@@ -25,11 +25,8 @@ val workflowDebugKeystoreFile = debugKeystorePathOverride?.let(::file)
 
 plugins {
     id("com.android.application")
-    alias(libs.plugins.hilt)
-    alias(libs.plugins.kotlin.ksp)
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.kotlin.serialization)
-    alias(libs.plugins.protobuf)
 }
 
 android {
@@ -207,30 +204,12 @@ android {
     }
 }
 
-protobuf {
-    protoc {
-        artifact = "com.google.protobuf:protoc:${libs.versions.protobuf.get()}"
-    }
-    generateProtoTasks {
-        all().configureEach {
-            builtins {
-                create("java") { option("lite") }
-                create("kotlin") { option("lite") }
-            }
-        }
-    }
-}
-
 val cleanLegacyProtoSources = tasks.register<Delete>("cleanLegacyProtoSources") {
     delete(layout.projectDirectory.dir("src/main/java/com/metrolist/music/listentogether/proto"))
 }
 
 tasks.named("preBuild") {
     dependsOn(cleanLegacyProtoSources)
-}
-
-ksp {
-    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
@@ -257,7 +236,6 @@ dependencies {
     implementation(libs.coroutines.guava)
 
     implementation(libs.activity)
-    implementation(libs.hilt.navigation)
     implementation(libs.datastore)
 
     implementation(libs.compose.runtime)
@@ -301,11 +279,14 @@ dependencies {
     implementation(libs.accompanist.lyrics.phonetics.data.japanese)
     implementation(libs.accompanist.lyrics.phonetics.data.mandarin)
     implementation(libs.accompanist.lyrics.phonetics.data.cantonese)
-    ksp(libs.room.compiler)
 
-    implementation(libs.hilt)
-    ksp(libs.hilt.compiler)
+    implementation(libs.navigation.compose)
+    implementation(libs.koin.android)
+    implementation(libs.koin.compose)
 
+    implementation(project(":shared:data"))
+    implementation(project(":shared:playback"))
+    implementation(project(":shared:presentation"))
     implementation(project(":innertube"))
     implementation(project(":extraction"))
     implementation(project(":lyrics"))
@@ -316,10 +297,6 @@ dependencies {
     implementation(libs.ktor.client.encoding)
     implementation(libs.ktor.serialization.json)
 
-    // Protobuf for message serialization (lite version for Android)
-    implementation(libs.protobuf.javalite)
-    implementation(libs.protobuf.kotlin.lite)
-
     coreLibraryDesugaring(libs.desugaring)
 
     implementation(libs.timber)
@@ -328,4 +305,5 @@ dependencies {
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.ktor.client.mock)
+    testImplementation(libs.koin.test)
 }
