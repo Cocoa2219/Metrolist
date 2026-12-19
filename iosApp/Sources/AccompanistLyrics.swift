@@ -2459,37 +2459,79 @@ private struct AccompanistDots: View {
     let ink: Color
     let clock: AccompanistClock
 
+    /// Whether the row is open, once the time has said so: until then it is as the break is when it appears.
+    @State private var open: Bool?
+
     private static let count: Int = 3
     private static let diameter: CGFloat = 16
     private static let gap: CGFloat = 12
+    /// The row opens and closes over this much of the song, in ms.
+    private static let ramp: Double = 220
 
     var body: some View {
         let dots: BreathingDots = BreathingDots(durationMs: end - start)
-        TimelineView(.animation(paused: !running)) { context in
-            let time: Double = clock.ms(at: context.date) - start
-            let scale: CGFloat = CGFloat(dots.scale(time: time))
-            let alpha: Double = dots.alpha(time: time)
-            Canvas { (canvas: inout GraphicsContext, size: CGSize) in
-                guard scale > 0, alpha > 0 else { return }
-                let count: Int = AccompanistDots.count
-                let diameter: CGFloat = AccompanistDots.diameter
-                let total: CGFloat = diameter * CGFloat(count) + AccompanistDots.gap * CGFloat(count - 1)
-                let origin: CGFloat = rightAligned ? size.width - total : 0
-                let centre: CGFloat = origin + total / 2
-                let radius: CGFloat = diameter / 2 * scale
-                for index in 0..<count {
-                    // The dots also draw together as they shrink.
-                    let x: CGFloat = origin + diameter / 2 + (diameter + AccompanistDots.gap) * CGFloat(index)
-                    let centreX: CGFloat = centre + (x - centre) * scale
-                    let circle: CGRect = CGRect(x: centreX - radius, y: size.height / 2 - radius, width: radius * 2, height: radius * 2)
-                    let opacity: Double = alpha * dots.dotAlpha(index: Int32(index), time: time)
-                    canvas.fill(Path(ellipseIn: circle), with: .color(ink.opacity(opacity)))
-                }
+        if PerfMonitor.shared.off == PerfEffect.dots {
+            TimelineView(.animation(paused: !running)) { context in
+                let time: Double = clock.ms(at: context.date) - start
+                drawn(dots, at: time)
+                    .padding(.bottom, spacing)
+                    .frame(height: (height + spacing) * CGFloat(dots.visibility(time: time)), alignment: .top)
             }
-            .frame(height: height)
-            .padding(.bottom, spacing)
-            // Opens and closes over 220 ms; the dots are not cut while it does.
-            .frame(height: (height + spacing) * CGFloat(dots.visibility(time: time)), alignment: .top)
+        } else {
+            let now: Double = clock.ms(at: Date.now) - start
+            let isOpen: Bool = open ?? (now >= AccompanistDots.ramp && now < end - start - AccompanistDots.ramp)
+            // The dots are drawn on every frame, but the row changes height only as it opens and closes. Over a
+            // clear view of that height the frames take no part in the list's layout: with the height set by
+            // the timeline, every frame of a break had SwiftUI go over the layout of every line (52d7571's sweep,
+            // windows 6 and 7: 34 and 33 % of the main thread's samples were AttributeGraph's own, where they
+            // are 14 to 21 % while a line is sung). The dots are not cut while the row opens or closes.
+            Color.clear
+                .frame(height: isOpen ? height + spacing : 0)
+                .overlay(alignment: .top) {
+                    TimelineView(.animation(paused: !running)) { context in
+                        let time: Double = clock.ms(at: context.date) - start
+                        let _ = settle(time, from: isOpen)
+                        drawn(dots, at: time)
+                    }
+                }
         }
+    }
+
+    /// Opens the row as the break begins and closes it over its last 220 ms, on BreathingDots.visibility's curve.
+    private func settle(_ time: Double, from isOpen: Bool) {
+        let wanted: Bool = time >= 0 && time < end - start - AccompanistDots.ramp
+        guard wanted != isOpen else { return }
+        // Well inside the break (the lyrics just opened, a seek) the row is there at once.
+        let ramping: Bool = !wanted || time < AccompanistDots.ramp
+        let seconds: Double = AccompanistDots.ramp / 1000 / Double(max(0.1, IosPlayerController.shared.speed))
+        Task { @MainActor in
+            // The curve of smoothstep, t * t * (3 - 2 * t).
+            withAnimation(ramping ? Animation.timingCurve(1.0 / 3, 0, 2.0 / 3, 1, duration: seconds) : nil) {
+                open = wanted
+            }
+        }
+    }
+
+    private func drawn(_ dots: BreathingDots, at time: Double) -> some View {
+        let scale: CGFloat = CGFloat(dots.scale(time: time))
+        let alpha: Double = dots.alpha(time: time)
+        return Canvas { (canvas: inout GraphicsContext, size: CGSize) in
+            guard scale > 0, alpha > 0 else { return }
+            let count: Int = AccompanistDots.count
+            let diameter: CGFloat = AccompanistDots.diameter
+            let total: CGFloat = diameter * CGFloat(count) + AccompanistDots.gap * CGFloat(count - 1)
+            let origin: CGFloat = rightAligned ? size.width - total : 0
+            let centre: CGFloat = origin + total / 2
+            let radius: CGFloat = diameter / 2 * scale
+            for index in 0..<count {
+                // The dots also draw together as they shrink.
+                let x: CGFloat = origin + diameter / 2 + (diameter + AccompanistDots.gap) * CGFloat(index)
+                let centreX: CGFloat = centre + (x - centre) * scale
+                let circle: CGRect = CGRect(x: centreX - radius, y: size.height / 2 - radius, width: radius * 2, height: radius * 2)
+                let opacity: Double = alpha * dots.dotAlpha(index: Int32(index), time: time)
+                canvas.fill(Path(ellipseIn: circle), with: .color(ink.opacity(opacity)))
+            }
+        }
+        .frame(height: height)
     }
 }
