@@ -1953,6 +1953,13 @@ private struct AboutSettingsPage: View {
                 Toggle(isOn: Binding(get: { PerfMonitor.shared.enabled }, set: { PerfMonitor.shared.enabled = $0 })) {
                     Text(verbatim: "Performance overlay")
                 }
+                if PerfMonitor.shared.enabled {
+                    ForEach(PerfRow.allCases, id: \.self) { (row: PerfRow) in
+                        Toggle(isOn: Binding(get: { PerfMonitor.shared.shows(row) }, set: { (shown: Bool) in PerfMonitor.shared.display(row, shown) })) {
+                            Text(verbatim: row.title)
+                        }
+                    }
+                }
             } footer: {
                 Text(verbatim: "Frame pacing, CPU and heat, and a main-thread profiler whose recording can be shared.")
             }

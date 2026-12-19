@@ -65,6 +65,50 @@ enum PerfEffect: Int, CaseIterable {
     var label: String { String(describing: self) }
 }
 
+/// The overlay's parts, each shown unless it is switched off in the settings.
+enum PerfRow: String, CaseIterable {
+    case frames
+    case graphs
+    case cpu
+    case gpu
+    case sections
+
+    var title: String {
+        switch self {
+        case .frames: return "Frame pacing"
+        case .graphs: return "Graphs"
+        case .cpu: return "CPU and heat"
+        case .gpu: return "GPU and draws"
+        case .sections: return "Sections"
+        }
+    }
+}
+
+/// A metric's last half minute, a value each half second.
+struct PerfGraph {
+    static let span: Int = 60
+    let label: String
+    /// The value that fills the graph's height.
+    let ceiling: Double
+    var values: [Double] = []
+    /// 0 for a half second without a slow frame, 1 with a late one, 2 with a dropped one.
+    var marks: [Int] = []
+
+    mutating func add(_ value: Double, mark: Int) {
+        values.append(value)
+        marks.append(mark)
+        if values.count > PerfGraph.span {
+            values.removeFirst()
+            marks.removeFirst()
+        }
+    }
+
+    /// The values marked `mark`, and nothing in the others' places.
+    func marked(_ mark: Int) -> [Double] {
+        values.indices.map { (index: Int) -> Double in marks[index] == mark ? values[index] : 0 }
+    }
+}
+
 /// Counters written on the main thread and read and cleared by the overlay twice a second; free while off.
 enum Perf {
     nonisolated(unsafe) static var enabled: Bool = UserDefaults.standard.bool(forKey: PerfMonitor.key)
@@ -255,6 +299,7 @@ private struct PerfSummary {
 final class PerfMonitor {
     static let shared: PerfMonitor = PerfMonitor()
     nonisolated static let key: String = "debugPerformance"
+    private nonisolated static let hiddenKey: String = "debugPerformanceHidden"
 
     var enabled: Bool = UserDefaults.standard.bool(forKey: PerfMonitor.key) {
         didSet {
@@ -263,7 +308,16 @@ final class PerfMonitor {
             if enabled { show() } else { hide() }
         }
     }
+    /// The overlay's parts that are switched off.
+    var hidden: Set<PerfRow> = Set((UserDefaults.standard.stringArray(forKey: PerfMonitor.hiddenKey) ?? []).compactMap { (name: String) -> PerfRow? in PerfRow(rawValue: name) }) {
+        didSet {
+            UserDefaults.standard.set(hidden.map { (row: PerfRow) -> String in row.rawValue }, forKey: PerfMonitor.hiddenKey)
+        }
+    }
     private(set) var lines: [String] = []
+    /// Each track's frames a second, then the main thread's CPU in percent.
+    // ponytail: scaled to 120 Hz, as the late frames are counted; take the screen's rate if 60 Hz devices matter.
+    private(set) var graphs: [PerfGraph] = PerfTrack.allCases.map { (track: PerfTrack) -> PerfGraph in PerfGraph(label: track.label, ceiling: 120) } + [PerfGraph(label: "cpu", ceiling: 100)]
     private(set) var recording: Bool = false
     private(set) var saving: Bool = false
     private(set) var recorded: URL?
@@ -298,6 +352,18 @@ final class PerfMonitor {
     /// Shows the overlay at launch when it was left on.
     func attach() {
         if enabled { show() }
+    }
+
+    func shows(_ row: PerfRow) -> Bool {
+        !hidden.contains(row)
+    }
+
+    func display(_ row: PerfRow, _ shown: Bool) {
+        if shown {
+            hidden.remove(row)
+        } else {
+            hidden.insert(row)
+        }
     }
 
     /// Records through every window, then stops by itself.
@@ -545,17 +611,28 @@ final class PerfMonitor {
         var out: [String] = []
         for track in PerfTrack.allCases {
             let index: Int = track.rawValue
-            out.append(String(format: "%@ %3.0f fps late %d drop %d worst %.0fms", track.label, Double(Perf.frames[index]) / elapsed, Perf.late[index], Perf.dropped[index], Perf.worst[index] * 1000))
+            let rate: Double = Double(Perf.frames[index]) / elapsed
+            graphs[index].add(rate, mark: Perf.dropped[index] > 0 ? 2 : (Perf.late[index] > 0 ? 1 : 0))
+            if shows(PerfRow.frames) {
+                out.append(String(format: "%@ %3.0f fps late %d drop %d worst %.0fms", track.label, rate, Perf.late[index], Perf.dropped[index], Perf.worst[index] * 1000))
+            }
         }
-        let system: String = Perf.system < 0 ? "?" : String(format: "%.0f%%", Perf.system)
-        out.append(String(format: "cpu %3.0f%% main %3.0f%% system %@ %@", usage.total, usage.main, system, thermal))
-        out.append(String(format: "gpu wait %.1fms worst %.1fms", Perf.gpu.time * 1000 / Double(max(1, Perf.gpu.count)), Perf.gpu.worst * 1000))
-        if let top: (key: Int, value: (count: Int, time: Double, worst: Double)) = Perf.draws.max(by: { $0.value.time < $1.value.time }) {
-            out.append(String(format: "draw %@ %.0f /s %.1fms", Perf.size(top.key), Double(top.value.count) / elapsed, top.value.time * 1000 / Double(top.value.count)))
+        graphs[PerfTrack.allCases.count].add(usage.main, mark: 0)
+        if shows(PerfRow.cpu) {
+            let system: String = Perf.system < 0 ? "?" : String(format: "%.0f%%", Perf.system)
+            out.append(String(format: "cpu %3.0f%% main %3.0f%% system %@ %@", usage.total, usage.main, system, thermal))
         }
-        out.append(PerfSection.allCases.map { (section: PerfSection) -> String in
-            String(format: "%@ %.1fms %.0f", section.label, Perf.time[section.rawValue] * 1000 / elapsed, Double(Perf.count[section.rawValue]) / elapsed)
-        }.joined(separator: "  "))
+        if shows(PerfRow.gpu) {
+            out.append(String(format: "gpu wait %.1fms worst %.1fms", Perf.gpu.time * 1000 / Double(max(1, Perf.gpu.count)), Perf.gpu.worst * 1000))
+            if let top: (key: Int, value: (count: Int, time: Double, worst: Double)) = Perf.draws.max(by: { $0.value.time < $1.value.time }) {
+                out.append(String(format: "draw %@ %.0f /s %.1fms", Perf.size(top.key), Double(top.value.count) / elapsed, top.value.time * 1000 / Double(top.value.count)))
+            }
+        }
+        if shows(PerfRow.sections) {
+            out.append(PerfSection.allCases.map { (section: PerfSection) -> String in
+                String(format: "%@ %.1fms %.0f", section.label, Perf.time[section.rawValue] * 1000 / elapsed, Double(Perf.count[section.rawValue]) / elapsed)
+            }.joined(separator: "  "))
+        }
         if recording {
             summary.add(seconds: elapsed, cpu: usage.total, main: usage.main, thermal: thermal)
             out.append("rec \(StackSampler.shared.samples) samples\(StackSampler.shared.full ? " (full)" : "")")
@@ -641,6 +718,11 @@ private struct PerfOverlay: View {
             ForEach(monitor.lines.indices, id: \.self) { (index: Int) in
                 Text(verbatim: monitor.lines[index])
             }
+            if monitor.shows(PerfRow.graphs) {
+                ForEach(monitor.graphs.indices, id: \.self) { (index: Int) in
+                    PerfGraphRow(graph: monitor.graphs[index])
+                }
+            }
             HStack(spacing: 12) {
                 Button {
                     monitor.toggleRecording()
@@ -686,6 +768,43 @@ private struct PerfOverlay: View {
                 }
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+/// A graph's half minute, the newest half second at the right: white without a slow frame, orange with a late
+/// one, red with a dropped one.
+private struct PerfGraphRow: View {
+    let graph: PerfGraph
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(verbatim: graph.label)
+                .frame(width: 44, alignment: .leading)
+            ZStack {
+                PerfBars(values: graph.marked(0), ceiling: graph.ceiling).fill(Color.white.opacity(0.8))
+                PerfBars(values: graph.marked(1), ceiling: graph.ceiling).fill(Color.orange)
+                PerfBars(values: graph.marked(2), ceiling: graph.ceiling).fill(Color.red)
+            }
+            .frame(width: CGFloat(PerfGraph.span) * 3, height: 16)
+            .background(Color.white.opacity(0.12))
+            Text(verbatim: String(format: "%.0f", graph.values.last ?? 0))
+        }
+    }
+}
+
+private struct PerfBars: Shape {
+    let values: [Double]
+    let ceiling: Double
+
+    func path(in rect: CGRect) -> Path {
+        var path: Path = Path()
+        let width: CGFloat = rect.width / CGFloat(PerfGraph.span)
+        let first: Int = PerfGraph.span - values.count
+        for (index, value) in values.enumerated() where value > 0 {
+            let height: CGFloat = rect.height * CGFloat(min(1, value / max(1, ceiling)))
+            path.addRect(CGRect(x: rect.minX + CGFloat(first + index) * width, y: rect.maxY - height, width: max(1, width - 1), height: height))
+        }
+        return path
     }
 }
 
