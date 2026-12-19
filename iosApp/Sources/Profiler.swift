@@ -53,6 +53,8 @@ enum PerfEffect: Int, CaseIterable {
     case platform
     /// The blur of the lines that are not sung.
     case blur
+    /// The clock read by a line when it is drawn: a timeline is around every line instead, as it was.
+    case timeline
     /// A line blurred as one layer: each of its texts is blurred on its own instead, as it was.
     case group
     /// The sung words' glow.

@@ -1695,6 +1695,8 @@ private struct AccompanistItemView: View, Equatable {
     @Environment(\.displayScale) private var displayScale: CGFloat
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency: Bool
     @Environment(\.colorSchemeContrast) private var contrast: ColorSchemeContrast
+    /// Counts the sung line's boundaries, where its vocals come and go: each draws it again.
+    @State private var beat: Int = 0
 
     private static let maxBlur: CGFloat = 12
     private static let reveal: Animation = Animation.interpolatingSpring(mass: 1, stiffness: 180, damping: 26.83)
@@ -1711,6 +1713,9 @@ private struct AccompanistItemView: View, Equatable {
         let _ = Perf.tick(.rows)
         let sharp: Bool = PerfMonitor.shared.off == PerfEffect.blur
         let split: Bool = PerfMonitor.shared.off == PerfEffect.group
+        // A line without word times has nothing that moves between focus changes.
+        let live: Bool = focused && running && item.text.animated
+        let pulse: [Int] = live ? [layout, revision, beat] : []
         VStack(alignment: .leading, spacing: 0) {
             if let dots {
                 AccompanistDots(
@@ -1725,10 +1730,15 @@ private struct AccompanistItemView: View, Equatable {
                 )
             }
             Button(action: onTap) {
-                // A line without word times has nothing that moves between focus changes.
                 // The sung words move on Core Animation's clock: the line itself only changes as its background vocals come and go.
-                TimelineView(AccompanistLineSchedule(paused: !(focused && running && item.text.animated), clock: clock, boundaries: boundaries)) { context in
-                    line(at: clock.ms(at: context.date))
+                // The clock is read here, when the line is drawn again, and not in a timeline around the line:
+                // a sweep's window draws with the timeline, to compare what each costs SwiftUI on every frame.
+                if PerfMonitor.shared.off == PerfEffect.timeline {
+                    TimelineView(AccompanistLineSchedule(paused: !live, clock: clock, boundaries: boundaries)) { context in
+                        line(at: clock.ms(at: context.date))
+                    }
+                } else {
+                    line(at: clock.ms(at: Date.now))
                 }
             }
             .buttonStyle(AccompanistPress())
@@ -1748,6 +1758,17 @@ private struct AccompanistItemView: View, Equatable {
                 } else {
                     content.compositingGroup().blur(radius: radius)
                 }
+            }
+        }
+        .task(id: pulse) {
+            guard live else { return }
+            // As the timeline was: at the line's next boundary, and at least twice a second. A boundary it
+            // wakes just short of stays the next one.
+            let at: Double = clock.ms(at: Date.now)
+            let boundary: Double = boundaries.filter { (boundary: Double) -> Bool in boundary > at }.min() ?? Double.infinity
+            try? await Task.sleep(for: .seconds(min(0.5, max(1.0 / 120, (boundary - at) / 1000))))
+            if !Task.isCancelled {
+                beat &+= 1
             }
         }
     }
