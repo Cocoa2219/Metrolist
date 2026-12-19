@@ -67,8 +67,23 @@ enum PerfEffect: Int, CaseIterable {
     /// Captions opening and closing in the lines by the screen only: every line moves instead, as it was. Only a
     /// captions sweep draws without it.
     case reveal
+    /// A break's dots over a clear view: their timeline sets the row's height instead, as it did. Only a dots
+    /// sweep draws without it.
+    case dots
 
     var label: String { String(describing: self) }
+}
+
+/// What a sweep compares. A window is drawn for a second before it is measured for three.
+enum PerfSweep {
+    /// All effects drawn, then without each in turn, and all of that twice, so that a passage of the song is not
+    /// taken for an effect.
+    case effects
+    /// The word captions switched off and on again in every window, four times as they open and close now and
+    /// four as they did.
+    case captions
+    /// A break's dots as they are laid out now and as they were, twice: it takes a break of 17 s.
+    case dots
 }
 
 /// The overlay's parts, each shown unless it is switched off in the settings.
@@ -355,14 +370,7 @@ final class PerfMonitor {
     /// Taken on the main thread, which the profiler samples.
     @ObservationIgnored private let mainThread: thread_act_t = mach_thread_self()
 
-    /// All effects drawn, then without each in turn, and all of that twice, so that a passage of the song is not
-    /// taken for an effect. A window is drawn for a second before it is measured for three, in the overlay's half seconds.
-    private static let effects: [PerfEffect?] = [nil] + PerfEffect.allCases
-        .filter { (effect: PerfEffect) -> Bool in effect != PerfEffect.reveal }
-        .map { (effect: PerfEffect) -> PerfEffect? in effect }
-    /// A captions sweep: the word captions are switched and switched back in every window, four times as they
-    /// open and close now and four as they did.
-    private static let captions: [PerfEffect?] = [nil, PerfEffect.reveal]
+    /// A window's second before it is measured, and its four seconds, in the overlay's half seconds.
     private static let settle: Int = 2
     private static let period: Int = 8
 
@@ -384,13 +392,24 @@ final class PerfMonitor {
     }
 
     /// Records through every window, then stops by itself.
-    func sweep(captions: Bool = false) {
+    func sweep(_ kind: PerfSweep) {
         guard !recording, !saving else { return }
         toggleRecording()
         sweeping = true
-        variants = captions ? PerfMonitor.captions : PerfMonitor.effects
-        rounds = captions ? 4 : 2
-        flips = captions
+        flips = kind == PerfSweep.captions
+        switch kind {
+        case .effects:
+            variants = [nil] + PerfEffect.allCases
+                .filter { (effect: PerfEffect) -> Bool in effect != PerfEffect.reveal && effect != PerfEffect.dots }
+                .map { (effect: PerfEffect) -> PerfEffect? in effect }
+            rounds = 2
+        case .captions:
+            variants = [nil, PerfEffect.reveal]
+            rounds = 4
+        case .dots:
+            variants = [nil, PerfEffect.dots]
+            rounds = 2
+        }
     }
 
     func toggleRecording() {
@@ -768,15 +787,21 @@ private struct PerfOverlay: View {
                 }
                 .disabled(monitor.saving)
                 Button {
-                    monitor.sweep()
+                    monitor.sweep(PerfSweep.effects)
                 } label: {
                     Text(verbatim: "Sweep")
                 }
                 .disabled(monitor.recording || monitor.saving)
                 Button {
-                    monitor.sweep(captions: true)
+                    monitor.sweep(PerfSweep.captions)
                 } label: {
                     Text(verbatim: "Captions")
+                }
+                .disabled(monitor.recording || monitor.saving)
+                Button {
+                    monitor.sweep(PerfSweep.dots)
+                } label: {
+                    Text(verbatim: "Dots")
                 }
                 .disabled(monitor.recording || monitor.saving)
                 if let url = monitor.recorded {
