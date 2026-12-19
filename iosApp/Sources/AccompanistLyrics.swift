@@ -997,6 +997,9 @@ final class AccompanistScroller {
     /// each switch of the captions, each touch and each frame had to go through (352441e: a switch took 78 to 96 ms).
     private(set) var built: Range<Int> = 0..<0
     private(set) var ahead: Range<Int> = 0..<0
+    /// The lines the list has built, as it last told: it builds and takes down what is asked only when it is
+    /// next drawn, and until then its lines are as tall as they were.
+    @ObservationIgnored private var rendered: [Range<Int>] = []
 
     @ObservationIgnored private var offsets: [AccompanistOffset] = []
     /// The list's own scroll view: following moves it directly, so a scroll frame is not a SwiftUI update of every line.
@@ -1057,7 +1060,7 @@ final class AccompanistScroller {
     /// that change, so they keep theirs.
     func reset(heights estimates: [CGFloat]) {
         heights = estimates.indices.map { (row: Int) -> CGFloat in
-            row < heights.count && (built.contains(row) || ahead.contains(row)) ? heights[row] : estimates[row]
+            row < heights.count && isRendered(row) ? heights[row] : estimates[row]
         }
         self.estimates = estimates
         leader = nil
@@ -1071,6 +1074,17 @@ final class AccompanistScroller {
         self.estimates = estimates
         fill()
         place()
+    }
+
+    /// The list has built `lines` and no others: those are gaps now.
+    func drew(_ lines: [Range<Int>]) {
+        rendered = lines
+        fill()
+        place()
+    }
+
+    private func isRendered(_ row: Int) -> Bool {
+        rendered.contains { (lines: Range<Int>) -> Bool in lines.contains(row) }
     }
 
     func configure(viewport: CGFloat, anchor: CGFloat, spacing: CGFloat, duration: Double) {
@@ -1177,7 +1191,9 @@ final class AccompanistScroller {
             let bottom: CGFloat = top + heights[row]
             let y: CGFloat = drawn && row < positions.count ? CGFloat(base - positions[row]) : 0
             let seen: Bool = y != 0 && bottom + y >= screen && top + y <= screen + viewport
-            if seen || (bottom >= low && top <= high) {
+            // A built line stays until it is clearly out: one on the edge would be built and taken down in turns.
+            let slack: CGFloat = built.contains(row) || ahead.contains(row) ? 1 : 0
+            if seen || (bottom >= low - slack && top <= high + slack) {
                 first = min(first, row)
                 last = row
             }
@@ -1202,17 +1218,16 @@ final class AccompanistScroller {
         built = now
         ahead = next
         Perf.lines = (built: now.count + next.count - now.clamped(to: next).count, all: heights.count)
-        fill()
     }
 
-    /// The lines that are not built are gaps as tall as estimated.
+    /// The lines the list has not built are gaps as tall as estimated.
     private func fill() {
         let screen: CGFloat = CGFloat(position) - anchor
         var top: CGFloat = 0
         var lift: CGFloat = 0
         for row in heights.indices {
             let bottom: CGFloat = top + heights[row]
-            if row < estimates.count, heights[row] != estimates[row], !built.contains(row), !ahead.contains(row) {
+            if row < estimates.count, heights[row] != estimates[row], !isRendered(row) {
                 if bottom <= screen {
                     lift += estimates[row] - heights[row]
                 }
@@ -1622,6 +1637,9 @@ struct AccompanistLyricsLines: View {
         }
         .onChange(of: gaps) {
             scroller.estimate(gaps)
+        }
+        .onChange(of: [built, ahead]) {
+            scroller.drew([built, ahead])
         }
         .onChange(of: PerfMonitor.shared.off == PerfEffect.lines) {
             scroller.place()
