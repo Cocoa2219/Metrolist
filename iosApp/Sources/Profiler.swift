@@ -7,7 +7,7 @@ import Shared
 import SwiftUI
 import UIKit
 
-// The debug performance overlay (Settings > About): the lyrics' frame pacing, CPU, heat, time spent in the
+// The debug performance overlay (Settings > About): frame pacing, CPU, heat, time spent in the
 // lyrics' own sections, and a sampling profiler of the main thread. A recording names the system's functions
 // on the device; the app's own are named afterwards from the build's symbols, which CI uploads with the IPA.
 // The render server's work is in no thread of the app: a sweep records while one effect after another is not
@@ -28,8 +28,9 @@ enum PerfSection: Int, CaseIterable {
 }
 
 enum PerfTrack: Int, CaseIterable {
-    /// The main thread's frame pacing while a line is sung, from a display link the profiler alone runs.
-    case lyrics
+    /// The main thread's frame pacing, from a display link the profiler alone runs: it is called late for a frame
+    /// the thread was busy through.
+    case main
     /// The follow scroll's display link.
     case scroll
     /// The render server's frame pacing: when the frames of a pixel the profiler presents on every refresh
@@ -63,6 +64,9 @@ enum PerfEffect: Int, CaseIterable {
     case glow
     /// The sung row's fill.
     case fill
+    /// Captions opening and closing in the lines by the screen only: every line moves instead, as it was. Only a
+    /// captions sweep draws without it.
+    case reveal
 
     var label: String { String(describing: self) }
 }
@@ -335,19 +339,30 @@ final class PerfMonitor {
     @ObservationIgnored private var lastTicks: (busy: Double, all: Double)?
     @ObservationIgnored private var summary: PerfSummary = PerfSummary()
     @ObservationIgnored private var glass: PerfGlass?
+    @ObservationIgnored private var beat: PerfBeat?
     /// A sweep's measured windows so far, the window being drawn, and the half seconds it has been.
     @ObservationIgnored private var windows: [PerfSummary] = []
     /// What the render server was given to draw: in each of a sweep's windows, or when a recording stopped.
     @ObservationIgnored private var censuses: [String] = []
     @ObservationIgnored private var sweepWindow: Int = 0
     @ObservationIgnored private var sweepPhase: Int = 0
+    /// What the sweep's windows draw without, in turn, and how many times it goes through them.
+    @ObservationIgnored private var variants: [PerfEffect?] = []
+    @ObservationIgnored private var rounds: Int = 0
+    /// A captions sweep, and whether it has switched the word captions and not yet back.
+    @ObservationIgnored private var flips: Bool = false
+    @ObservationIgnored private var flipped: Bool = false
     /// Taken on the main thread, which the profiler samples.
     @ObservationIgnored private let mainThread: thread_act_t = mach_thread_self()
 
     /// All effects drawn, then without each in turn, and all of that twice, so that a passage of the song is not
     /// taken for an effect. A window is drawn for a second before it is measured for three, in the overlay's half seconds.
-    private static let variants: [PerfEffect?] = [nil] + PerfEffect.allCases.map { (effect: PerfEffect) -> PerfEffect? in effect }
-    private static let sweepRounds: Int = 2
+    private static let effects: [PerfEffect?] = [nil] + PerfEffect.allCases
+        .filter { (effect: PerfEffect) -> Bool in effect != PerfEffect.reveal }
+        .map { (effect: PerfEffect) -> PerfEffect? in effect }
+    /// A captions sweep: the word captions are switched and switched back in every window, four times as they
+    /// open and close now and four as they did.
+    private static let captions: [PerfEffect?] = [nil, PerfEffect.reveal]
     private static let settle: Int = 2
     private static let period: Int = 8
 
@@ -369,22 +384,28 @@ final class PerfMonitor {
     }
 
     /// Records through every window, then stops by itself.
-    func sweep() {
+    func sweep(captions: Bool = false) {
         guard !recording, !saving else { return }
         toggleRecording()
         sweeping = true
+        variants = captions ? PerfMonitor.captions : PerfMonitor.effects
+        rounds = captions ? 4 : 2
+        flips = captions
     }
 
     func toggleRecording() {
         if recording {
             recording = false
             saving = true
+            if flipped {
+                flipCaptions()
+            }
             if censuses.isEmpty {
                 censuses.append(census("none"))
             }
             let head: [String] = [device, settings] + censuses + [summary.text]
             let header: String = head.joined(separator: "\n") + windows.enumerated().map { (entry: (offset: Int, element: PerfSummary)) -> String in
-                "\nwindow \(entry.offset + 1) \(PerfMonitor.variant(entry.offset)?.label ?? "none"): " + entry.element.text.replacingOccurrences(of: "\n", with: "; ")
+                "\nwindow \(entry.offset + 1) \(variant(entry.offset)?.label ?? "none"): " + entry.element.text.replacingOccurrences(of: "\n", with: "; ")
             }.joined()
             sweeping = false
             off = nil
@@ -408,8 +429,14 @@ final class PerfMonitor {
         }
     }
 
-    private static func variant(_ window: Int) -> PerfEffect? {
+    private func variant(_ window: Int) -> PerfEffect? {
         variants[window % variants.count]
+    }
+
+    private func flipCaptions() {
+        let key: String = "lyrics.showsRomanization"
+        UserDefaults.standard.set(!(UserDefaults.standard.object(forKey: key) as? Bool ?? true), forKey: key)
+        flipped.toggle()
     }
 
     /// What a recording ran on: Low Power Mode, a 60 Hz screen or a smaller window change every number in it.
@@ -536,8 +563,12 @@ final class PerfMonitor {
         }
         sweepPhase += 1
         // Half a second into a window of the first round: its effect is gone, and the walk is over before it is measured.
-        if sweepPhase == PerfMonitor.settle - 1, sweepWindow < PerfMonitor.variants.count {
+        if sweepPhase == PerfMonitor.settle - 1, sweepWindow < variants.count {
             censuses.append(census(off?.label ?? "none"))
+        }
+        // As a window's measure starts, and back a second and a half on: it has both ways, and ends as it began.
+        if flips, sweepPhase == PerfMonitor.settle || sweepPhase == PerfMonitor.settle + 3 {
+            flipCaptions()
         }
         if sweepPhase == PerfMonitor.settle {
             windows.append(PerfSummary())
@@ -546,10 +577,10 @@ final class PerfMonitor {
             sweepPhase = 0
             sweepWindow += 1
             StackSampler.shared.tag = 0
-            if sweepWindow == PerfMonitor.variants.count * PerfMonitor.sweepRounds {
+            if sweepWindow == variants.count * rounds {
                 toggleRecording()
             } else {
-                off = PerfMonitor.variant(sweepWindow)
+                off = variant(sweepWindow)
             }
         }
     }
@@ -570,6 +601,7 @@ final class PerfMonitor {
         window.isHidden = false
         self.window = window
         glass = PerfGlass(in: window.layer)
+        beat = PerfBeat()
         _ = Perf.timesDraws
         Perf.reset()
         lastUpdate = CACurrentMediaTime()
@@ -585,6 +617,8 @@ final class PerfMonitor {
         timer = nil
         glass?.stop()
         glass = nil
+        beat?.stop()
+        beat = nil
         window?.isHidden = true
         window = nil
         if recording { toggleRecording() }
@@ -639,7 +673,7 @@ final class PerfMonitor {
             summary.add(seconds: elapsed, cpu: usage.total, main: usage.main, thermal: thermal)
             out.append("rec \(StackSampler.shared.samples) samples\(StackSampler.shared.full ? " (full)" : "")")
             if sweeping {
-                out.append("sweep \(sweepWindow + 1)/\(PerfMonitor.variants.count * PerfMonitor.sweepRounds) without \(off?.label ?? "none")")
+                out.append("sweep \(sweepWindow + 1)/\(variants.count * rounds) without \(off?.label ?? "none")")
                 advanceSweep(seconds: elapsed, cpu: usage.total, main: usage.main, thermal: thermal)
             }
         }
@@ -739,6 +773,12 @@ private struct PerfOverlay: View {
                     Text(verbatim: "Sweep")
                 }
                 .disabled(monitor.recording || monitor.saving)
+                Button {
+                    monitor.sweep(captions: true)
+                } label: {
+                    Text(verbatim: "Captions")
+                }
+                .disabled(monitor.recording || monitor.saving)
                 if let url = monitor.recorded {
                     ShareLink(item: url) {
                         Text(verbatim: "Share")
@@ -807,6 +847,28 @@ private struct PerfBars: Shape {
             path.addRect(CGRect(x: rect.minX + CGFloat(first + index) * width, y: rect.maxY - height, width: max(1, width - 1), height: height))
         }
         return path
+    }
+}
+
+/// The main track's display link.
+private final class PerfBeat: NSObject {
+    private var link: CADisplayLink?
+
+    override init() {
+        super.init()
+        let link: CADisplayLink = CADisplayLink(target: self, selector: #selector(PerfBeat.step(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+        link.add(to: RunLoop.main, forMode: RunLoop.Mode.common)
+        self.link = link
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+    }
+
+    @objc private func step(_ link: CADisplayLink) {
+        Perf.frame(PerfTrack.main)
     }
 }
 

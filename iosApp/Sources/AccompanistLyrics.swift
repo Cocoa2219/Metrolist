@@ -2214,7 +2214,6 @@ private final class AccompanistLayerView: UIView {
     private let words: CALayer = CALayer()
     private var key: Int?
     private var line: AccompanistLayerRow?
-    private var link: CADisplayLink?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -2230,10 +2229,7 @@ private final class AccompanistLayerView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil {
-            link?.invalidate()
-            link = nil
-        } else {
+        if window != nil {
             restore()
         }
     }
@@ -2265,7 +2261,6 @@ private final class AccompanistLayerView: UIView {
             clockLayer.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil)
         }
         CATransaction.commit()
-        trackFrames()
     }
 
     private static func seconds(_ ms: Double) -> CFTimeInterval {
@@ -2444,18 +2439,6 @@ private final class AccompanistLayerView: UIView {
         layer.contents = image.cgImage
         layer.contentsScale = scale
         return layer
-    }
-
-    /// The profiler's lyrics track: the main thread's frame pacing while a row is sung.
-    private func trackFrames() {
-        guard Perf.enabled, link == nil, window != nil else { return }
-        let frames: AccompanistFrames = AccompanistFrames { (_: CFTimeInterval) in
-            Perf.frame(.lyrics)
-        }
-        let link: CADisplayLink = CADisplayLink(target: frames, selector: #selector(AccompanistFrames.step(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
-        link.add(to: RunLoop.main, forMode: RunLoop.Mode.common)
-        self.link = link
     }
 }
 
