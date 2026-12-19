@@ -948,6 +948,20 @@ struct NowPlayingBackdrop: View {
     @Environment(\.colorSchemeContrast) private var contrast: ColorSchemeContrast
 
     var body: some View {
+        // Over a clear view of its own size, the backdrop takes no part in what the player beside it is laid out
+        // with. Each frame the warp draws costs the main thread 5 ms of SwiftUI going over its graph (f5d8cad);
+        // whether this ends it is what a sweep measures: its `backdrop` window lays the backdrop out as it was.
+        if PerfMonitor.shared.off == PerfEffect.backdrop {
+            layers
+        } else {
+            Color.clear.overlay {
+                layers
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var layers: some View {
         let palette: ArtworkPalette? = NowPlayingSession.shared.palette
         let settings: AppSettings = AppSettings.shared
         let chosen: String = settings.text(TextSetting.playerBackgroundStyle)
@@ -989,7 +1003,7 @@ struct NowPlayingBackdrop: View {
                     .transition(.opacity)
             }
             if style == "DYNAMIC" {
-                DynamicBackground(
+                let warp: DynamicBackground = DynamicBackground(
                     url: player.current?.artworkUrl,
                     paused: !player.isPlaying || reduceMotion || still || PerfMonitor.shared.off == PerfEffect.background,
                     speed: settings.float(FloatSetting.dynamicBackgroundSpeed),
@@ -999,6 +1013,14 @@ struct NowPlayingBackdrop: View {
                     blurPasses: Int(settings.float(FloatSetting.dynamicBackgroundBlur).rounded()),
                     beat: beat
                 )
+                Group {
+                    if PerfMonitor.shared.off == PerfEffect.hosted {
+                        OwnGraph(content: warp)
+                            .allowsHitTesting(false)
+                    } else {
+                        warp
+                    }
+                }
                 .transition(.opacity)
             }
             Color.black.opacity(NowPlayingBackdrop.scrim(
