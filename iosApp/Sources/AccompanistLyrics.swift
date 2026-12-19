@@ -1042,10 +1042,11 @@ final class AccompanistScroller {
         self.duration = duration
     }
 
-    func setHeight(_ height: CGFloat, of index: Int) {
+    /// `far` for a line off screen: nothing is seen to grow, so the list moves by as much at once.
+    func setHeight(_ height: CGFloat, of index: Int, far: Bool) {
         guard index < heights.count, heights[index] != height else { return }
         heights[index] = height
-        layoutChanged()
+        layoutChanged(far: far)
     }
 
     /// Puts line `index` at the focus position at once; -1 for none.
@@ -1143,14 +1144,14 @@ final class AccompanistScroller {
         return Double(max(0, anchor + lines + AccompanistScroller.keepAlive))
     }
 
-    private func layoutChanged() {
+    private func layoutChanged(far: Bool) {
         guard let target, let old = destination else { return }
         let next: Double = destination(of: target)
         guard abs(next - old) >= AccompanistScroller.threshold else { return }
         destination = next
         if snapping {
             snap(to: next)
-        } else if CACurrentMediaTime() < holdUntil {
+        } else if far || CACurrentMediaTime() < holdUntil {
             shift(by: next - old)
         } else {
             let now: CFTimeInterval = CACurrentMediaTime()
@@ -1436,7 +1437,7 @@ struct AccompanistLyricsLines: View {
                         .onGeometryChange(for: CGFloat.self) { (geometry: GeometryProxy) -> CGFloat in
                             geometry.size.height
                         } action: { (height: CGFloat) in
-                            scroller.setHeight(height, of: item.id)
+                            scroller.setHeight(height, of: item.id, far: !near.contains(item.id))
                         }
                         .modifier(AccompanistTrail(scroller: scroller, index: item.id))
                 }
@@ -1689,7 +1690,7 @@ private struct AccompanistItemView: View, Equatable {
     let sung: Bool
     let distance: Int
     let dots: AccompanistBreak?
-    /// Within a quarter of the view's height of the screen: only these lines blur.
+    /// Within a quarter of the view's height of the screen: only these lines blur, and move as their captions open or close.
     let near: Bool
     let running: Bool
     let manual: Bool
@@ -1804,6 +1805,11 @@ private struct AccompanistItemView: View, Equatable {
         let shown: [Bool] = (item.before + item.after).map { (vocal: AccompanistVocal) -> Bool in
             vocal.visibleFrom <= time && time < vocal.visibleUntil
         }
+        // As Android, which draws only the lines by the screen: a line off it takes its new height at once, and
+        // the list holds its place. Every line of the song opening or closing its captions, all laid out again on
+        // each frame of the spring, is what dropped frames when captions were switched (52d7571: the list drew
+        // 12 times a second). After the user scrolled the list holds no line, so there every line still moves.
+        let spring: Animation? = near || manual || PerfMonitor.shared.off == PerfEffect.reveal ? AccompanistItemView.reveal : nil
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(item.before.indices, id: \.self) { (index: Int) in
                 vocal(item.before[index], time: time)
@@ -1814,12 +1820,12 @@ private struct AccompanistItemView: View, Equatable {
                 vocal(item.after[index], time: time)
             }
         }
-        .animation(AccompanistItemView.reveal, value: shown)
-        .animation(AccompanistItemView.reveal, value: showsRomanization)
-        .animation(AccompanistItemView.reveal, value: showsTranslation)
-        .animation(AccompanistItemView.reveal, value: showsFurigana)
-        .animation(AccompanistItemView.reveal, value: translation)
-        .animation(AccompanistItemView.reveal, value: vocalTranslations)
+        .animation(spring, value: shown)
+        .animation(spring, value: showsRomanization)
+        .animation(spring, value: showsTranslation)
+        .animation(spring, value: showsFurigana)
+        .animation(spring, value: translation)
+        .animation(spring, value: vocalTranslations)
     }
 
     /// Android's captions under a line: its romanization at 18 pt semibold, its translation at 18 pt bold
