@@ -1442,8 +1442,10 @@ struct AccompanistLyricsLines: View {
                         .modifier(AccompanistTrail(scroller: scroller, index: item.id))
                 }
             }
-            // Fills the panel: the lines are laid out for its width, so an empty stack must not size it.
-            .frame(maxWidth: .infinity, alignment: .leading)
+            // The panel's width whatever the lines' own: they are laid out for it, so an empty stack must not size
+            // it, nor may lines laid out for a wider window hold it wide (the list never narrowed with its window,
+            // and pushed the player's controls off the window's edge).
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             .background {
                 AccompanistScrollViewProbe { (view: UIScrollView) in
                     scroller.scrollView = view
