@@ -888,8 +888,8 @@ private enum AccompanistEasing {
 /// Android's follow tween: always `duration` long. A tween that replaces a running one starts at its
 /// velocity, through a correction that is gone by the end (LyricsFollowRetargetSpec).
 private struct AccompanistLeader {
-    let from: Double
-    let to: Double
+    var from: Double
+    var to: Double
     let start: CFTimeInterval
     let duration: Double
     let carry: Double
@@ -1148,12 +1148,26 @@ final class AccompanistScroller {
         let next: Double = destination(of: target)
         guard abs(next - old) >= AccompanistScroller.threshold else { return }
         destination = next
-        if snapping || CACurrentMediaTime() < holdUntil {
+        if snapping {
             snap(to: next)
+        } else if CACurrentMediaTime() < holdUntil {
+            shift(by: next - old)
         } else {
             let now: CFTimeInterval = CACurrentMediaTime()
             start(to: next, velocity: leader?.velocity(at: now) ?? 0, now: now)
         }
+    }
+
+    /// As Android's compensateContentHeightChange: the list moves by as much as the lines above the followed one
+    /// grew, and a tween on its way goes on from there. Snapping to the line put the list at the tween's end,
+    /// and the tween's next frame put it back: the lines jumped when captions were switched while a song played.
+    private func shift(by delta: Double) {
+        value += delta
+        base += delta
+        positions = positions.map { (p: Double) -> Double in p + delta }
+        leader?.from += delta
+        leader?.to += delta
+        scroll(CGFloat(value))
     }
 
     private func snap(to position: Double) {
