@@ -141,6 +141,19 @@ struct AccompanistText {
         captionHeight > 0
     }
 
+    /// Its height at rest, as AccompanistTextView lays it out.
+    func height(captions: Bool, furigana: Bool) -> CGFloat {
+        let rows: [AccompanistRow] = captions ? self.rows : compactRows ?? self.rows
+        var height: CGFloat = 0
+        for (index, row) in rows.enumerated() {
+            let ruby: CGFloat = row.ruby && furigana ? rubyHeight : 0
+            let gap: CGFloat = index < rows.count - 1 ? 8 : 0
+            let caption: CGFloat = row.captioned && captions ? captionHeight + gap : 0
+            height += ruby + rowHeight + caption
+        }
+        return height
+    }
+
     /// The rows with the captions shown by `captions`, 0 to 1, as Android's LineVariantTransition: a word on the
     /// same row in both layouts slides between its places; one that changes row fades out of the one and into
     /// the other; a row only one layout has opens or closes its height.
@@ -979,6 +992,12 @@ final class AccompanistOffset {
 @MainActor
 @Observable
 final class AccompanistScroller {
+    /// The lines that are built, as Android composes only its visible items: those by the screen, and those by
+    /// where the list is going. The others are gaps as tall as estimated. Every line of the song built is what
+    /// each switch of the captions, each touch and each frame had to go through (352441e: a switch took 78 to 96 ms).
+    private(set) var built: Range<Int> = 0..<0
+    private(set) var ahead: Range<Int> = 0..<0
+
     @ObservationIgnored private var offsets: [AccompanistOffset] = []
     /// The list's own scroll view: following moves it directly, so a scroll frame is not a SwiftUI update of every line.
     @ObservationIgnored weak var scrollView: UIScrollView?
@@ -988,11 +1007,19 @@ final class AccompanistScroller {
     /// Sets the scroll view's offset.
     @ObservationIgnored var scroll: (CGFloat) -> Void = { (_: CGFloat) in }
     /// The scroll view's offset as it reports it, where a follow starts from after the user scrolled.
-    @ObservationIgnored var live: CGFloat = 0
+    @ObservationIgnored var live: CGFloat = 0 {
+        didSet {
+            if fromLive {
+                place()
+            }
+        }
+    }
     /// Waits to follow again after the user scrolled.
     @ObservationIgnored var resume: Task<Void, Never>?
 
     @ObservationIgnored private var heights: [CGFloat] = []
+    /// What the lines are as tall as at rest: Android's estimatedHeightPx.
+    @ObservationIgnored private var estimates: [CGFloat] = []
     @ObservationIgnored private var spacing: CGFloat = 0
     @ObservationIgnored private var viewport: CGFloat = 0
     @ObservationIgnored private var anchor: CGFloat = 0
@@ -1026,13 +1053,24 @@ final class AccompanistScroller {
         holdUntil = CACurrentMediaTime() + seconds
     }
 
-    /// Rows only report heights that change, so the ones that stay keep theirs.
-    func reset(count: Int) {
-        heights = Array(heights.prefix(count)) + Array(repeating: 0, count: max(0, count - heights.count))
+    /// A new layout's lines are as tall as estimated until they are drawn. The built ones only report heights
+    /// that change, so they keep theirs.
+    func reset(heights estimates: [CGFloat]) {
+        heights = estimates.indices.map { (row: Int) -> CGFloat in
+            row < heights.count && (built.contains(row) || ahead.contains(row)) ? heights[row] : estimates[row]
+        }
+        self.estimates = estimates
         leader = nil
         target = nil
         destination = nil
         resetTrail()
+    }
+
+    /// The gaps' heights, which change as captions are switched or a translation arrives.
+    func estimate(_ estimates: [CGFloat]) {
+        self.estimates = estimates
+        fill()
+        place()
     }
 
     func configure(viewport: CGFloat, anchor: CGFloat, spacing: CGFloat, duration: Double) {
@@ -1042,15 +1080,22 @@ final class AccompanistScroller {
         self.duration = duration
     }
 
-    /// `far` for a line off screen: nothing is seen to grow, so the list moves by as much at once.
-    func setHeight(_ height: CGFloat, of index: Int, far: Bool) {
-        guard index < heights.count, heights[index] != height else { return }
+    func setHeight(_ height: CGFloat, of index: Int) {
+        // A line's parts add up to its estimate but for the last bits.
+        guard index < heights.count, abs(heights[index] - height) > 0.01 else { return }
+        var bottom: CGFloat = heights[index]
+        for row in 0..<index {
+            bottom += heights[row] + spacing
+        }
+        let lift: CGFloat = bottom <= CGFloat(position) - anchor ? height - heights[index] : 0
         heights[index] = height
-        layoutChanged(far: far)
+        layoutChanged(lift: Double(lift))
+        place()
     }
 
     /// Puts line `index` at the focus position at once; -1 for none.
     func jump(index: Int, end: Int) {
+        defer { place() }
         leader = nil
         focusEnd = max(0, end)
         snapping = true
@@ -1065,6 +1110,7 @@ final class AccompanistScroller {
 
     /// Follows line `index`, -1 to stop following, with the lines through `end` moving as one.
     func follow(index: Int, end: Int) {
+        defer { place() }
         snapping = false
         let now: CFTimeInterval = CACurrentMediaTime()
         let velocity: Double = leader?.velocity(at: now) ?? 0
@@ -1094,6 +1140,7 @@ final class AccompanistScroller {
         target = nil
         destination = nil
         fromLive = true
+        place()
     }
 
     func stop() {
@@ -1112,22 +1159,68 @@ final class AccompanistScroller {
     /// The lines within a quarter of the view's height of it once the list rests on `index`: only
     /// these are blurred, as on Android.
     func near(_ index: Int) -> Range<Int> {
-        guard index < heights.count, viewport > 0 else { return 0..<heights.count }
-        let rest: CGFloat = CGFloat(destination(of: index))
-        let low: CGFloat = rest - anchor - viewport / 4
-        let high: CGFloat = rest - anchor + viewport * 5 / 4
+        guard index < heights.count else { return 0..<0 }
+        return rows(by: destination(of: index), drawn: false)
+    }
+
+    /// The lines within a quarter of the view's height of the screen with the list at `position`; with
+    /// `drawn`, also those a trail draws on the screen away from their places.
+    private func rows(by position: Double, drawn: Bool) -> Range<Int> {
+        guard viewport > 0 else { return 0..<0 }
+        let screen: CGFloat = CGFloat(position) - anchor
+        let low: CGFloat = screen - viewport / 4
+        let high: CGFloat = screen + viewport * 5 / 4
         var top: CGFloat = 0
         var first: Int = heights.count
         var last: Int = -1
         for row in heights.indices {
             let bottom: CGFloat = top + heights[row]
-            if bottom >= low && top <= high {
+            let y: CGFloat = drawn && row < positions.count ? CGFloat(base - positions[row]) : 0
+            let seen: Bool = y != 0 && bottom + y >= screen && top + y <= screen + viewport
+            if seen || (bottom >= low && top <= high) {
                 first = min(first, row)
                 last = row
             }
             top = bottom + spacing
         }
         return first <= last ? first..<(last + 1) : 0..<0
+    }
+
+    /// Where the list is: where the user left it, or where the follow has it.
+    private var position: Double {
+        guard fromLive else { return value }
+        // From the view itself, which reports a move made here only later: a line would be built and taken
+        // down in turns as the list was moved by what its height was off by.
+        return Double(scrollView.map { (view: UIScrollView) -> CGFloat in view.contentOffset.y + view.adjustedContentInset.top } ?? live)
+    }
+
+    /// Builds the lines by the screen and by where the list is going.
+    func place() {
+        let now: Range<Int> = PerfMonitor.shared.off == PerfEffect.lines ? heights.indices : rows(by: position, drawn: true)
+        let next: Range<Int> = target.map { (index: Int) -> Range<Int> in near(index) } ?? 0..<0
+        guard now != built || next != ahead else { return }
+        built = now
+        ahead = next
+        Perf.lines = (built: now.count + next.count - now.clamped(to: next).count, all: heights.count)
+        fill()
+    }
+
+    /// The lines that are not built are gaps as tall as estimated.
+    private func fill() {
+        let screen: CGFloat = CGFloat(position) - anchor
+        var top: CGFloat = 0
+        var lift: CGFloat = 0
+        for row in heights.indices {
+            let bottom: CGFloat = top + heights[row]
+            if row < estimates.count, heights[row] != estimates[row], !built.contains(row), !ahead.contains(row) {
+                if bottom <= screen {
+                    lift += estimates[row] - heights[row]
+                }
+                heights[row] = estimates[row]
+            }
+            top = bottom + spacing
+        }
+        layoutChanged(lift: Double(lift))
     }
 
     private func destination(of index: Int) -> Double {
@@ -1144,15 +1237,30 @@ final class AccompanistScroller {
         return Double(max(0, anchor + lines + AccompanistScroller.keepAlive))
     }
 
-    private func layoutChanged(far: Bool) {
-        guard let target, let old = destination else { return }
+    /// `lift` is how much the lines above the screen grew: nothing is seen to grow there, so the list moves by
+    /// as much at once.
+    private func layoutChanged(lift: Double) {
+        guard let target, let old = destination else {
+            // No line is followed: the lines on the screen stay where they are, as Android's list holds its first.
+            // Not through setContentOffset(_:animated:), which would stop the user's scroll.
+            if lift != 0 {
+                scrollView?.contentOffset.y += CGFloat(lift)
+            }
+            return
+        }
+        if lift != 0 {
+            shift(by: lift)
+        }
         let next: Double = destination(of: target)
-        guard abs(next - old) >= AccompanistScroller.threshold else { return }
+        guard abs(next - old - lift) >= AccompanistScroller.threshold else {
+            destination = old + lift
+            return
+        }
         destination = next
         if snapping {
             snap(to: next)
-        } else if far || CACurrentMediaTime() < holdUntil {
-            shift(by: next - old)
+        } else if CACurrentMediaTime() < holdUntil {
+            shift(by: next - old - lift)
         } else {
             let now: CFTimeInterval = CACurrentMediaTime()
             start(to: next, velocity: leader?.velocity(at: now) ?? 0, now: now)
@@ -1321,6 +1429,7 @@ final class AccompanistScroller {
                 top = bottom + spacing
             }
         }
+        place()
         if leader == nil && !trailing {
             stop()
         }
@@ -1378,6 +1487,14 @@ private struct AccompanistWatch: Equatable {
     let playing: Bool
 }
 
+/// A romanization or translation as it is measured.
+private struct AccompanistCaption: Hashable {
+    let text: String
+    let size: CGFloat
+    let weight: UIFont.Weight
+    let width: CGFloat
+}
+
 /// Synced lyrics drawn as Android's Accompanist renderer draws them.
 struct AccompanistLyricsLines: View {
     let lines: [LyricLine]
@@ -1393,6 +1510,7 @@ struct AccompanistLyricsLines: View {
     @Environment(\.nowPlayingShown) private var shown: Bool
     @Environment(\.nowPlayingControlsInset) private var controlsInset: CGFloat
     @Environment(\.nowPlayingControlsShown) private var controlsShown: Bool
+    @Environment(\.displayScale) private var displayScale: CGFloat
     @State private var clock: AccompanistClock = AccompanistClock()
     @State private var scroller: AccompanistScroller = AccompanistScroller()
     @State private var position: ScrollPosition = ScrollPosition(edge: .top)
@@ -1410,6 +1528,8 @@ struct AccompanistLyricsLines: View {
     private static let clickTimeout: TimeInterval = 1.5
     /// The last layout: measuring every word again is what made reopening the lyrics slow.
     nonisolated(unsafe) private static var laidOut: (key: AccompanistLayoutKey, items: [AccompanistItem])?
+    /// The heights of that layout's romanizations and translations: the list reads them each time it is drawn.
+    nonisolated(unsafe) private static var captionHeights: [AccompanistCaption: CGFloat] = [:]
 
     private var request: AccompanistRequest {
         let end: Int = clickTarget ?? focus.focused.last ?? focus.target
@@ -1424,22 +1544,29 @@ struct AccompanistLyricsLines: View {
         let anchorY: CGFloat = max(0, size.height - controlsInset) * style.focus
         let visible: CGFloat = controlsShown ? max(0, size.height - controlsInset) : size.height
         let near: Range<Int> = scroller.near(clickTarget ?? focus.target)
+        let built: Range<Int> = scroller.built
+        let ahead: Range<Int> = scroller.ahead
+        let gaps: [CGFloat] = estimates(of: items, style: style)
         ScrollView {
             VStack(alignment: .leading, spacing: style.spacing) {
                 ForEach(items) { (item: AccompanistItem) in
-                    itemView(item, style: style, near: near.contains(item.id))
-                        .equatable()
-                        .contextMenu {
-                            if item.id < lines.count {
-                                LyricsLineMenu(line: lines[item.id], onShare: onShare)
+                    if built.contains(item.id) || ahead.contains(item.id) {
+                        itemView(item, style: style, near: near.contains(item.id))
+                            .equatable()
+                            .contextMenu {
+                                if item.id < lines.count {
+                                    LyricsLineMenu(line: lines[item.id], onShare: onShare)
+                                }
                             }
-                        }
-                        .onGeometryChange(for: CGFloat.self) { (geometry: GeometryProxy) -> CGFloat in
-                            geometry.size.height
-                        } action: { (height: CGFloat) in
-                            scroller.setHeight(height, of: item.id, far: !near.contains(item.id))
-                        }
-                        .modifier(AccompanistTrail(scroller: scroller, index: item.id))
+                            .onGeometryChange(for: CGFloat.self) { (geometry: GeometryProxy) -> CGFloat in
+                                geometry.size.height
+                            } action: { (height: CGFloat) in
+                                scroller.setHeight(height, of: item.id)
+                            }
+                            .modifier(AccompanistTrail(scroller: scroller, index: item.id))
+                    } else {
+                        Color.clear.frame(height: item.id < gaps.count ? gaps[item.id] : 0)
+                    }
                 }
             }
             // The panel's width whatever the lines' own: they are laid out for it, so an empty stack must not size
@@ -1492,6 +1619,12 @@ struct AccompanistLyricsLines: View {
         .onChange(of: [showsRomanization, showsTranslation, showsFurigana]) {
             // The reveal spring settles in about 0.7 s.
             scroller.hold(for: 1)
+        }
+        .onChange(of: gaps) {
+            scroller.estimate(gaps)
+        }
+        .onChange(of: PerfMonitor.shared.off == PerfEffect.lines) {
+            scroller.place()
         }
         .onChange(of: lines.map { (line: LyricLine) -> [String?] in [line.translation] + line.background.map { (vocal: LyricLine) -> String? in vocal.translation } }) {
             scroller.hold(for: 1)
@@ -1567,8 +1700,9 @@ struct AccompanistLyricsLines: View {
                     AccompanistLayout.items(lines: key.lines, width: key.width, fontSize: key.fontSize, lineHeight: key.lineHeight, agents: key.agents, captionSize: key.captionSize)
                 }
                 AccompanistLyricsLines.laidOut = (key: key, items: items)
+                AccompanistLyricsLines.captionHeights = [:]
             }
-            scroller.reset(count: items.count)
+            scroller.reset(heights: estimates(of: items, style: style))
             focus = AccompanistFocus(items: items, time: clock.ms(at: Date.now))
             revision += 1
         }
@@ -1608,6 +1742,41 @@ struct AccompanistLyricsLines: View {
                 clickTarget = nil
             }
         }
+    }
+
+    /// What each line is as tall as at rest, without its vocals, which only the sung line shows: the lines that
+    /// are not built are gaps of these heights, as Android's are of its estimatedHeightPx.
+    private func estimates(of items: [AccompanistItem], style: AccompanistStyle) -> [CGFloat] {
+        items.map { (item: AccompanistItem) -> CGFloat in
+            let romanization: String? = showsRomanization && !item.text.captioned ? item.romanization : nil
+            let translation: String? = showsTranslation && item.id < lines.count ? lines[item.id].translation : nil
+            let text: CGFloat = item.text.height(captions: showsRomanization, furigana: showsFurigana)
+            let gap: CGFloat = romanization != nil || translation != nil ? 8 : 0
+            let romanized: CGFloat = height(of: romanization, size: 20 * style.romanizationScale, weight: UIFont.Weight.semibold, width: item.text.layoutWidth)
+            let translated: CGFloat = height(of: translation, size: 18 * style.translationScale, weight: UIFont.Weight.bold, width: item.text.layoutWidth)
+            return text + gap + romanized + translated
+        }
+    }
+
+    /// A caption's height as the line draws it, wrapped at `width`.
+    private func height(of caption: String?, size: CGFloat, weight: UIFont.Weight, width: CGFloat) -> CGFloat {
+        guard let caption else { return 0 }
+        let key: AccompanistCaption = AccompanistCaption(text: caption, size: size, weight: weight, width: width)
+        if let height: CGFloat = AccompanistLyricsLines.captionHeights[key] {
+            return height
+        }
+        // ponytail: measured as UIKit wraps it, which SwiftUI's text is taken to match; where it does not, the line
+        // corrects the list once it is built. Keep each line's measured height if that ever shows.
+        let box: CGRect = (caption as NSString).boundingRect(
+            with: CGSize(width: width, height: CGFloat.greatestFiniteMagnitude),
+            options: [NSStringDrawingOptions.usesLineFragmentOrigin, NSStringDrawingOptions.usesFontLeading],
+            attributes: [NSAttributedString.Key.font: UIFont.systemFont(ofSize: size, weight: weight)],
+            context: nil
+        )
+        // To a pixel, as SwiftUI sizes a text.
+        let height: CGFloat = (box.height * displayScale).rounded(.up) / displayScale
+        AccompanistLyricsLines.captionHeights[key] = height
+        return height
     }
 
     private func itemView(_ item: AccompanistItem, style: AccompanistStyle, near: Bool) -> AccompanistItemView {
@@ -1807,11 +1976,9 @@ private struct AccompanistItemView: View, Equatable {
         let shown: [Bool] = (item.before + item.after).map { (vocal: AccompanistVocal) -> Bool in
             vocal.visibleFrom <= time && time < vocal.visibleUntil
         }
-        // As Android, which draws only the lines by the screen: a line off it takes its new height at once, and
-        // the list holds its place. Every line of the song opening or closing its captions, all laid out again on
-        // each frame of the spring, is what dropped frames when captions were switched (52d7571: the list drew
-        // 12 times a second). After the user scrolled the list holds no line, so there every line still moves.
-        let spring: Animation? = near || manual || PerfMonitor.shared.off == PerfEffect.reveal ? AccompanistItemView.reveal : nil
+        // Only the lines by where the list rests open and close: one it is passing or leaving takes its new height
+        // at once, and the list holds its place. After the user scrolled it rests on no line, so there they all move.
+        let spring: Animation? = near || manual ? AccompanistItemView.reveal : nil
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(item.before.indices, id: \.self) { (index: Int) in
                 vocal(item.before[index], time: time)

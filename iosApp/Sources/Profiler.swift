@@ -64,9 +64,9 @@ enum PerfEffect: Int, CaseIterable {
     case glow
     /// The sung row's fill.
     case fill
-    /// Captions opening and closing in the lines by the screen only: every line moves instead, as it was. Only a
-    /// captions sweep draws without it.
-    case reveal
+    /// Only the lines by the screen built: every line of the song is instead, as it was. Only a captions sweep
+    /// draws without it.
+    case lines
     /// A break's dots over a clear view: their timeline sets the row's height instead, as it did. Only a dots
     /// sweep draws without it.
     case dots
@@ -79,8 +79,8 @@ enum PerfSweep {
     /// All effects drawn, then without each in turn, and all of that twice, so that a passage of the song is not
     /// taken for an effect.
     case effects
-    /// The word captions switched off and on again in every window, four times as they open and close now and
-    /// four as they did.
+    /// The word captions switched off and on again in every window, four times with only the lines by the screen
+    /// built and four with every line.
     case captions
     /// A break's dots as they are laid out now and as they were, twice: it takes a break of 17 s.
     case dots
@@ -149,6 +149,8 @@ enum Perf {
     /// All processes' CPU on all cores over the last half second, the app's included, in percent of one core: what
     /// is not the app's is mostly the render server's. Negative where the system does not tell.
     nonisolated(unsafe) static var system: Double = -1
+    /// How many of the lyrics' lines are built, and how many there are.
+    nonisolated(unsafe) static var lines: (built: Int, all: Int) = (built: 0, all: 0)
 
     /// Times `-[RBLayer display]`: SwiftUI's Metal-drawn layers (shader effects, mesh gradients, canvases) are
     /// drawn there, inside Core Animation's commit, and that is where a draw waits for a surface to draw into.
@@ -400,11 +402,11 @@ final class PerfMonitor {
         switch kind {
         case .effects:
             variants = [nil] + PerfEffect.allCases
-                .filter { (effect: PerfEffect) -> Bool in effect != PerfEffect.reveal && effect != PerfEffect.dots }
+                .filter { (effect: PerfEffect) -> Bool in effect != PerfEffect.lines && effect != PerfEffect.dots }
                 .map { (effect: PerfEffect) -> PerfEffect? in effect }
             rounds = 2
         case .captions:
-            variants = [nil, PerfEffect.reveal]
+            variants = [nil, PerfEffect.lines]
             rounds = 4
         case .dots:
             variants = [nil, PerfEffect.dots]
@@ -495,9 +497,9 @@ final class PerfMonitor {
     }
 
     /// What the render server is given to draw in the app's windows, as `name`: how many layers, how many of them
-    /// under no hidden or clear layer, those that cost it more than a blend (how many, how many of them on screen,
-    /// the megapixels they cover there and the largest's pixels) and the commonest classes. A sweep's windows tell
-    /// whose each is.
+    /// under no hidden or clear layer, how many of the lyrics' lines are built, those that cost it more than a blend
+    /// (how many, how many of them on screen, the megapixels they cover there and the largest's pixels) and the
+    /// commonest classes. A sweep's windows tell whose each is.
     private func census(_ name: String) -> String {
         let renderBox: AnyClass? = NSClassFromString("RBLayer")
         let backdrop: AnyClass? = NSClassFromString("CABackdropLayer")
@@ -563,7 +565,7 @@ final class PerfMonitor {
             "\(entry.key.suffix(40)) \(entry.value)"
         }
         parts.append("classes " + common.joined(separator: ", "))
-        return "layers \(name): \(total), drawn \(drawn); " + parts.joined(separator: "; ")
+        return "layers \(name): \(total), drawn \(drawn); lines \(Perf.lines.built) of \(Perf.lines.all) built; " + parts.joined(separator: "; ")
     }
 
     /// A filter as Core Animation names it: "gaussianBlur", "plusL".
