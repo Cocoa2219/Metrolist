@@ -1570,7 +1570,7 @@ struct SongPreviewCard: View {
                 Text(verbatim: item.title)
                     .font(Font.headline)
                     .lineLimit(2)
-                if let artist: String = item.artists.count > 1 ? item.artists.map({ (ref: ArtistRef) -> String in ref.name }).joined(separator: ", ") : item.artist ?? item.subtitle {
+                if let artist: String = item.artistNames.isEmpty ? item.subtitle : item.artistNames.joined(separator: ", ") {
                     Text(verbatim: artist)
                         .font(Font.subheadline)
                         .foregroundStyle(.secondary)

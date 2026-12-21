@@ -48,7 +48,11 @@ data class Item(
     val artists: List<ArtistRef> = emptyList(),
     /** A library playlist's YouTube id, when it has one; [id] is then the database's. */
     val browseId: String? = null,
-)
+) {
+    /** The names of all its artists, with a page or without. */
+    val artistNames: List<String>
+        get() = metadata?.artists?.map { it.name } ?: artists.map { it.name }.ifEmpty { listOfNotNull(artist) }
+}
 
 @Serializable
 data class ArtistRef(val id: String, val name: String)

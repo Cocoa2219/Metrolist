@@ -3042,7 +3042,7 @@ struct NowPlayingDetailsSheet: View {
             }
             .font(Theme.Fonts.rowSubtitle)
             .lineLimit(1)
-        } else if let artist: String = item.artist ?? item.subtitle {
+        } else if let artist: String = item.subtitle ?? item.artist {
             Text(verbatim: artist)
                 .font(Theme.Fonts.rowSubtitle)
                 .foregroundStyle(.secondary)

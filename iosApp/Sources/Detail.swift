@@ -1396,8 +1396,7 @@ struct DetailMoreMenu: View {
     private func m3u(_ tracks: [Item]) -> String {
         var text: String = "#EXTM3U\n"
         for item: Item in tracks where item.kind == ItemKind.song {
-            let names: [String] = item.artists.map { (artist: ArtistRef) -> String in artist.name }
-            let artists: String = names.isEmpty ? (item.artist ?? "") : names.joined(separator: ";")
+            let artists: String = item.artistNames.joined(separator: ";")
             text += "#EXTINF:\(item.durationSeconds),\(artists) - \(item.title)\nhttps://youtube.com/watch?v=\(item.id)\n"
         }
         return text
