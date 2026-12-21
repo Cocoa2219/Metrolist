@@ -139,7 +139,8 @@ class ArtistModel(browseId: String) : DetailModel() {
                     DetailState(
                         detail = if (page == null && artist == null) null else artistDetail(browseId, page, artist, songs, albums, settings),
                         isLoading = page == null && error == null,
-                        error = error?.let { loadFailureText() },
+                        // An artist the library made up an id for has no page that could have failed to load.
+                        error = error?.takeIf { artist == null || ArtistEntity.pageId(browseId) != null }?.let { loadFailureText() },
                         inLibrary = isSubscribed,
                     )
                 }.collect { mutableState.value = it }
