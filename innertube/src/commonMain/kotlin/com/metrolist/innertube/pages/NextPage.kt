@@ -34,7 +34,8 @@ object NextPage {
                     ?.runs
                     ?.firstOrNull()
                     ?.text ?: return null,
-            artists = PageHelper.extractArtists(renderer.longBylineText.runs),
+            // The short byline names every artist and links none of them.
+            artists = PageHelper.withUnlinkedArtists(PageHelper.extractArtists(renderer.longBylineText.runs), renderer.shortBylineText?.runs),
             album =
                 longByLineRuns
                     .getOrNull(1)

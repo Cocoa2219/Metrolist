@@ -51,7 +51,10 @@ data class PlaylistPage(
                 Logger.w("PlaylistPage.fromMusicResponsiveListItemRenderer: Song '$title' - NO SECONDARY LINE (flexColumns[1] is null)")
             }
 
-            val artists = PageHelper.extractArtists(secondaryLineRuns)
+            val linked = PageHelper.extractArtists(secondaryLineRuns)
+            // A song's album has a column of its own, so this one's first section is the artists'.
+            val artists =
+                if (renderer.isEpisode) linked else PageHelper.withUnlinkedArtists(linked, secondaryLineRuns?.splitBySeparator()?.firstOrNull())
 
             return SongItem(
                 id = renderer.videoId ?: return null,

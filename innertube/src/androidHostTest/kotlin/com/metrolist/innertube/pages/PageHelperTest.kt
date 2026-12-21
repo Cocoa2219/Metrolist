@@ -159,6 +159,21 @@ class PageHelperTest {
     }
 
     @Test
+    fun `artists without a page are taken from a byline of names only`() {
+        val linked = Artist("A2O", "UC123")
+        val names = listOf(Run("A2O", null), Run(" & ", null), Run("A2O LITE", null))
+
+        assertEquals(listOf(Artist("이태훈", null)), PageHelper.withUnlinkedArtists(emptyList(), listOf(Run("이태훈", null))))
+        assertEquals(listOf(linked, Artist("A2O LITE", null)), PageHelper.withUnlinkedArtists(listOf(linked), names))
+        // A linked artist is never lost, and nothing is taken from a byline that is not the artists'.
+        assertEquals(listOf(linked), PageHelper.withUnlinkedArtists(listOf(linked), listOf(Run("A2O", null))))
+        assertEquals(listOf(linked), PageHelper.withUnlinkedArtists(listOf(linked), listOf(Run("Song", null), Run(" • ", null), Run("3:04", null))))
+        assertEquals(listOf(linked), PageHelper.withUnlinkedArtists(listOf(linked), null))
+        val album = Run("Album", NavigationEndpoint(browseEndpoint = BrowseEndpoint(browseId = "MPREb_1")))
+        assertEquals(emptyList<Artist>(), PageHelper.withUnlinkedArtists(emptyList(), listOf(album)))
+    }
+
+    @Test
     fun `typed artist endpoint does not require a channel id`() {
         val endpoint =
             BrowseEndpoint(

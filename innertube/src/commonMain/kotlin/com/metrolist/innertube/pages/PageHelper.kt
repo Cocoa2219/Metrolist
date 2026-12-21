@@ -7,6 +7,7 @@ import com.metrolist.innertube.models.BrowseEndpoint.BrowseEndpointContextSuppor
 import com.metrolist.innertube.models.Menu
 import com.metrolist.innertube.models.MusicResponsiveListItemRenderer.FlexColumn
 import com.metrolist.innertube.models.Run
+import com.metrolist.innertube.models.oddElements
 import com.metrolist.innertube.utils.parseTime
 
 object PageHelper {
@@ -147,6 +148,20 @@ object PageHelper {
                 Artist(run.text.trim(), endpoint.browseId)
             }
         }
+
+    /**
+     * [linked] with the artists of [byline] that have no page, and so no link, put among them.
+     * [byline] is to hold nothing but the artists' names and what joins them ("A", " & ", "B").
+     */
+    fun withUnlinkedArtists(linked: List<Artist>, byline: List<Run>?): List<Artist> {
+        val artists = byline?.oddElements().orEmpty().mapNotNull { run ->
+            val name = run.text.trim()
+            linked.find { it.name == name }
+                ?: name.takeIf { it.isNotEmpty() && run.navigationEndpoint == null }?.let { Artist(it, null) }
+        }
+        // Only ever adds names: a byline that does not hold every linked artist is not the artists'.
+        return if (artists.size > linked.size && artists.containsAll(linked)) artists else linked
+    }
 
     fun extractDuration(runs: List<Run>?): Int? =
         runs.orEmpty().firstNotNullOfOrNull { run ->
