@@ -201,16 +201,19 @@ internal fun YTItem.toItem(): Item =
                 artists = artists.mapNotNull { artist -> artist.id?.let { ArtistRef(it, artist.name) } },
             )
         }
-        is AlbumItem ->
+        is AlbumItem -> {
+            // A related album names no artist: it has the id of one, with an empty name.
+            val names = artists.orEmpty().map { it.name }.filter { it.isNotBlank() }
             Item(
                 id, ItemKind.ALBUM, title,
-                listOfNotNull(artists?.joinToString { it.name }, year?.toString()).joinToString(" • ").ifEmpty { null },
+                listOfNotNull(names.joinToString().ifEmpty { null }, year?.toString()).joinToString(" • ").ifEmpty { null },
                 thumbnail, explicit,
-                artist = artists?.firstOrNull()?.name,
+                artist = names.firstOrNull(),
                 artistId = artists?.firstOrNull()?.id,
                 year = year,
                 artists = artists.orEmpty().mapNotNull { artist -> artist.id?.let { ArtistRef(it, artist.name) } },
             )
+        }
         is ArtistItem -> Item(id, ItemKind.ARTIST, title, null, thumbnail, explicit)
         is PlaylistItem -> Item(id, ItemKind.PLAYLIST, title, author?.name ?: songCountText, thumbnail, explicit)
         // A podcast opens as a playlist of its episodes; its id tells the two apart (PODCAST_ID_PREFIX).

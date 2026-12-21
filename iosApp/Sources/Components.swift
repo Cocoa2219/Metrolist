@@ -1477,7 +1477,8 @@ struct ArtistLinks: View {
                 app.open(Route.artist(id))
             } label: {
                 Text("view_artist")
-                if let name: String = artists.first?.name ?? fallbackName {
+                // A related album has the id of its artist and no name for them.
+                if let name: String = artists.first?.name ?? fallbackName, !name.isEmpty {
                     Text(verbatim: name)
                 }
                 Image(systemName: "music.microphone")
