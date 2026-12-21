@@ -101,6 +101,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
@@ -895,12 +897,15 @@ object IosPlayer {
 
     internal fun refreshMetadata(metadata: MediaMetadata) = mutate { it.withMetadataRefreshed(metadata) }
 
+    /** Held while a song's row is written, so that [record] and [nameArtists] cannot each miss what the other brings. */
+    private val songRow = Mutex()
+
     /** Gives the queue's entries of [metadata]'s song its artists, and the library's row too when it was stored without any. */
     private fun nameArtists(metadata: MediaMetadata) {
         refreshMetadata(metadata)
         database.value?.query {
             // insert() leaves a song that has its artists alone; one not stored yet is left for record().
-            if (getSongById(metadata.id) != null) insert(metadata)
+            songRow.withLock { if (getSongById(metadata.id) != null) insert(metadata) }
         }
     }
 
@@ -1618,18 +1623,20 @@ object IosPlayer {
     /** Leaves the song row and the stream's format in the library, as Android does when it resolves a stream. */
     private fun record(track: PlayerTrack, playback: InnerTubeXPlayer.PlaybackData) {
         val database = database.value ?: return
-        // The queue's entry of the song, which may have been given its artists since the load began.
-        val queued = mutableState.value.queue.find { it.id == track.id } ?: track
-        // A track queued without its metadata carries 0 for an unknown duration; the library uses -1.
-        val metadata = queued.toMediaMetadata().let { if (it.duration <= 0) it.copy(duration = -1) else it }
         database.query {
             try {
-                recordResolvedSong(
-                    this,
-                    metadata,
-                    playback.videoDetails?.lengthSeconds?.toIntOrNull(),
-                    playback.videoDetails?.musicVideoType,
-                )
+                songRow.withLock {
+                    // The queue's entry of the song, which may have been given its artists since the load began.
+                    val queued = mutableState.value.queue.find { it.id == track.id } ?: track
+                    // A track queued without its metadata carries 0 for an unknown duration; the library uses -1.
+                    val metadata = queued.toMediaMetadata().let { if (it.duration <= 0) it.copy(duration = -1) else it }
+                    recordResolvedSong(
+                        this,
+                        metadata,
+                        playback.videoDetails?.lengthSeconds?.toIntOrNull(),
+                        playback.videoDetails?.musicVideoType,
+                    )
+                }
                 playback.format.contentLength?.let { upsert(playback.toFormatEntity(track.id, it)) }
                 recordRelatedSongs(this, track.id)
             } catch (e: CancellationException) {
