@@ -632,6 +632,9 @@ object IosPlayer {
             mutate { state ->
                 state.editUnshuffled { it.copy(queue = before + it.queue + after, index = it.index + before.size) }
             }
+            // Only its artists come from the queue's entry of it, when the row it was started from named none.
+            val artists = status.items.getOrNull(at)?.artists.orEmpty()
+            if (preload.artist == null && artists.isNotEmpty()) preload.metadata?.copy(artists = artists)?.let(::nameArtists)
             loadMoreIfNeeded()
         }
     }
@@ -891,6 +894,15 @@ object IosPlayer {
     }
 
     internal fun refreshMetadata(metadata: MediaMetadata) = mutate { it.withMetadataRefreshed(metadata) }
+
+    /** Gives the queue's entries of [metadata]'s song its artists, and the library's row too when it was stored without any. */
+    private fun nameArtists(metadata: MediaMetadata) {
+        refreshMetadata(metadata)
+        database.value?.query {
+            // insert() leaves a song that has its artists alone; one not stored yet is left for record().
+            if (getSongById(metadata.id) != null) insert(metadata)
+        }
+    }
 
     /** Applies a queue edit; when it leaves another track current, that one is loaded. */
     internal fun edit(change: (PlayerState) -> PlayerState) {
@@ -1606,8 +1618,10 @@ object IosPlayer {
     /** Leaves the song row and the stream's format in the library, as Android does when it resolves a stream. */
     private fun record(track: PlayerTrack, playback: InnerTubeXPlayer.PlaybackData) {
         val database = database.value ?: return
+        // The queue's entry of the song, which may have been given its artists since the load began.
+        val queued = mutableState.value.queue.find { it.id == track.id } ?: track
         // A track queued without its metadata carries 0 for an unknown duration; the library uses -1.
-        val metadata = track.toMediaMetadata().let { if (it.duration <= 0) it.copy(duration = -1) else it }
+        val metadata = queued.toMediaMetadata().let { if (it.duration <= 0) it.copy(duration = -1) else it }
         database.query {
             try {
                 recordResolvedSong(
