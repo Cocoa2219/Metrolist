@@ -6,21 +6,17 @@
 package com.metrolist.music.ui.connect
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,7 +26,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -39,12 +34,9 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,23 +46,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.metrolist.music.LocalConnectPlayback
 import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
 import com.metrolist.music.connect.ConnectPlayback
-import com.metrolist.music.connect.proto.ConnectProto.DeviceState
-import com.metrolist.music.connect.proto.ConnectProto.Track
+import com.metrolist.music.connect.proto.DeviceState
 import com.metrolist.music.constants.ConnectEnabledKey
-import com.metrolist.music.utils.makeTimeString
+import com.metrolist.music.extensions.metadata
+import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.utils.rememberPreference
-import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /** Opens the Devices sheet. Shown only while Connect is enabled. */
@@ -84,13 +75,105 @@ fun ConnectDevicesButton(
     if (!enabled) return
     val states by playback.remoteStates.collectAsStateWithLifecycle()
     val group by playback.group.collectAsStateWithLifecycle()
+    val target by playback.target.collectAsStateWithLifecycle()
     var showSheet by remember { mutableStateOf(false) }
     IconButton(onClick = { showSheet = true }, modifier = modifier) {
         Icon(
             painter = painterResource(R.drawable.devices),
             contentDescription = stringResource(R.string.connect_devices),
-            tint = if (group != null || states.isNotEmpty()) MaterialTheme.colorScheme.primary else tint,
+            tint = if (target != null || group != null || states.isNotEmpty()) MaterialTheme.colorScheme.primary else tint,
         )
+    }
+    if (showSheet) ConnectDevicesSheet(playback, onDismiss = { showSheet = false })
+}
+
+/** The name of the device this device plays on, or null while it plays here. */
+@Composable
+fun connectTargetName(): String? {
+    val playback = LocalConnectPlayback.current ?: return null
+    val target by playback.target.collectAsStateWithLifecycle()
+    val devices by playback.manager.devices.collectAsStateWithLifecycle()
+    val id = target ?: return null
+    return devices.firstOrNull { it.id == id }?.name ?: id
+}
+
+/**
+ * Says plainly, above the artwork, that the player controls another device rather than this one, and
+ * offers to go back to this device.
+ */
+@Composable
+fun ConnectControllingBanner(modifier: Modifier = Modifier) {
+    val playback = LocalConnectPlayback.current ?: return
+    val name = connectTargetName() ?: return
+    var showSheet by remember { mutableStateOf(false) }
+    Surface(
+        onClick = { showSheet = true },
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        modifier = modifier,
+    ) {
+        Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(R.drawable.devices), contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                stringResource(R.string.connect_controlling, name),
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            TextButton(onClick = playback::controlLocally) { Text(stringResource(R.string.disconnect)) }
+        }
+    }
+    if (showSheet) ConnectDevicesSheet(playback, onDismiss = { showSheet = false })
+}
+
+/** "Playing on [name]", as the mini player shows it in place of the artist. */
+@Composable
+fun PlayingOn(
+    name: String,
+    color: Color,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Icon(painterResource(R.drawable.devices), contentDescription = null, tint = color, modifier = Modifier.size(14.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(stringResource(R.string.connect_playing_on, name), color = color, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/**
+ * Stands in for the mini player while nothing plays here and other devices are online, so playback
+ * on them can be picked up without first playing something on this device.
+ */
+@Composable
+fun ConnectDevicesBar(modifier: Modifier = Modifier) {
+    val playback = LocalConnectPlayback.current ?: return
+    val states by playback.remoteStates.collectAsStateWithLifecycle()
+    val playing = states.values.count { it.playing }
+    var showSheet by remember { mutableStateOf(false) }
+    Surface(
+        onClick = { showSheet = true },
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(R.drawable.devices), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(12.dp))
+            Text(
+                if (playing > 0) {
+                    pluralStringResource(R.plurals.connect_devices_playing, playing, playing)
+                } else {
+                    pluralStringResource(R.plurals.connect_devices_online, states.size, states.size)
+                },
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(painterResource(R.drawable.expand_less), contentDescription = null)
+        }
     }
     if (showSheet) ConnectDevicesSheet(playback, onDismiss = { showSheet = false })
 }
@@ -104,7 +187,7 @@ fun ConnectDevicesSheet(
     val states by playback.remoteStates.collectAsStateWithLifecycle()
     val devices by playback.manager.devices.collectAsStateWithLifecycle()
     val ownGroup by playback.group.collectAsStateWithLifecycle()
-    var remoteFor by remember { mutableStateOf<String?>(null) }
+    val target by playback.target.collectAsStateWithLifecycle()
     val own = playback.ownId
     val thisDevice = stringResource(R.string.connect_this_device)
     val names = devices.associate { it.id to it.name } + (own to thisDevice)
@@ -112,7 +195,7 @@ fun ConnectDevicesSheet(
     // Every group any device reports, keyed by id. Our own view of our group wins.
     val groups = LinkedHashMap<String, List<String>>()
     ownGroup?.let { groups[it.id] = it.memberIds }
-    states.values.filter { it.groupId.isNotEmpty() }.forEach { groups.putIfAbsent(it.groupId, it.groupMembersList) }
+    states.values.filter { it.group_id.isNotEmpty() }.forEach { groups.putIfAbsent(it.group_id, it.group_members) }
     val grouped = groups.values.flatten().toSet()
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -126,14 +209,14 @@ fun ConnectDevicesSheet(
             Text(stringResource(R.string.connect_devices), style = MaterialTheme.typography.titleLarge)
 
             groups.forEach { (id, members) ->
-                val leader = ownGroup?.takeIf { it.id == id }?.leaderId
-                    ?: states.values.firstOrNull { it.groupId == id }?.groupLeader
-                    ?: members.first()
-                GroupCard(playback, members, leader, states, names)
+                GroupCard(playback, members, states, names)
             }
-            if (own !in grouped) LocalDeviceCard(playback)
+            if (own !in grouped) LocalDeviceCard(playback, selected = target == null)
             states.keys.filter { it !in grouped }.forEach { id ->
-                RemoteDeviceCard(playback, id, names[id] ?: id, states.getValue(id), onOpenRemote = { remoteFor = id })
+                RemoteDeviceCard(playback, id, names[id] ?: id, states.getValue(id), selected = target == id, onOpenRemote = {
+                    playback.control(id)
+                    onDismiss()
+                })
             }
             if (states.isEmpty()) {
                 Text(
@@ -145,19 +228,40 @@ fun ConnectDevicesSheet(
             Spacer(Modifier.height(8.dp))
         }
     }
-
-    remoteFor?.let { id -> ConnectRemotePlayer(playback, id, names[id] ?: id, onDismiss = { remoteFor = null }) }
 }
 
 @Composable
-private fun DeviceCard(content: @Composable ColumnScope.() -> Unit) =
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-        shape = RoundedCornerShape(20.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
+private fun DeviceCard(
+    selected: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors =
+        CardDefaults.cardColors(
+            containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+        )
+    val shape = RoundedCornerShape(20.dp)
+    val body: @Composable ColumnScope.() -> Unit = {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
     }
+    if (onClick == null) {
+        Card(colors = colors, shape = shape, modifier = Modifier.fillMaxWidth(), content = body)
+    } else {
+        Card(onClick = onClick, colors = colors, shape = shape, modifier = Modifier.fillMaxWidth(), content = body)
+    }
+}
+
+/** What this device's own player holds; while it plays on another device the player UI shows that one instead. */
+@Composable
+private fun localNowPlaying(playback: ConnectPlayback): Pair<MediaMetadata?, Boolean> {
+    val playerConnection = LocalPlayerConnection.current ?: return null to false
+    val target by playback.target.collectAsStateWithLifecycle()
+    val metadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
+    val playing by playerConnection.isPlaying.collectAsStateWithLifecycle()
+    if (target == null) return metadata to playing
+    val local = playerConnection.service.player
+    return local.currentMediaItem?.metadata to local.playWhenReady
+}
 
 @Composable
 private fun NowPlayingRow(
@@ -212,11 +316,12 @@ private fun DeviceName(name: String) =
     Text(name, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
 
 @Composable
-private fun LocalDeviceCard(playback: ConnectPlayback) {
-    val playerConnection = LocalPlayerConnection.current ?: return
-    val metadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
-    val playing by playerConnection.isPlaying.collectAsStateWithLifecycle()
-    DeviceCard {
+private fun LocalDeviceCard(
+    playback: ConnectPlayback,
+    selected: Boolean,
+) {
+    val (metadata, playing) = localNowPlaying(playback)
+    DeviceCard(selected, onClick = { playback.select(playback.ownId) }) {
         DeviceName(stringResource(R.string.connect_this_device))
         NowPlayingRow(
             title = metadata?.title,
@@ -235,15 +340,16 @@ private fun RemoteDeviceCard(
     id: String,
     name: String,
     state: DeviceState,
+    selected: Boolean,
     onOpenRemote: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
-    DeviceCard {
+    DeviceCard(selected, onClick = { playback.select(id) }) {
         DeviceName(name)
         NowPlayingRow(
-            title = state.track.title.takeIf { state.hasTrack() },
-            artist = state.track.artist,
-            thumbnail = state.track.thumbnail,
+            title = state.track?.title,
+            artist = state.track?.artist,
+            thumbnail = state.track?.thumbnail,
             playing = state.playing,
             onPlayPause = { if (state.playing) playback.pause(id) else playback.play(id) },
             onNext = { playback.next(id) },
@@ -254,7 +360,7 @@ private fun RemoteDeviceCard(
                     val items =
                         listOfNotNull(
                             stringResource(R.string.connect_open_remote) to onOpenRemote,
-                            (stringResource(R.string.connect_play_here) to { playback.moveHere(id) }).takeIf { state.hasTrack() },
+                            (stringResource(R.string.connect_play_here) to { playback.moveHere(id) }).takeIf { state.track != null },
                             stringResource(R.string.connect_move_to, name) to { playback.moveTo(id) },
                             stringResource(R.string.connect_copy_to, name) to { playback.copyTo(id) },
                             stringResource(R.string.connect_sync_with) to { playback.syncWith(playback.ownId, id) },
@@ -276,23 +382,22 @@ private fun RemoteDeviceCard(
 private fun GroupCard(
     playback: ConnectPlayback,
     members: List<String>,
-    leader: String,
     states: Map<String, DeviceState>,
     names: Map<String, String>,
 ) {
     val own = playback.ownId
-    val playerConnection = LocalPlayerConnection.current ?: return
-    val localMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
-    val localPlaying by playerConnection.isPlaying.collectAsStateWithLifecycle()
-    val leaderState = states[leader]
-    val playing = if (leader == own) localPlaying else leaderState?.playing == true
+    val (localMetadata, localPlaying) = localNowPlaying(playback)
+    // Every member plays the same, and a command to any of them goes to the whole group: this device when it is in it.
+    val shown = if (own in members) own else members.firstOrNull { it in states } ?: members.first()
+    val shownState = states[shown]
+    val playing = if (shown == own) localPlaying else shownState?.playing == true
     DeviceCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(painterResource(R.drawable.group), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(8.dp))
             DeviceName(stringResource(R.string.connect_group))
         }
-        if (leader == own) {
+        if (shown == own) {
             NowPlayingRow(
                 title = localMetadata?.title,
                 artist = localMetadata?.artists?.joinToString { it.name },
@@ -303,12 +408,12 @@ private fun GroupCard(
             )
         } else {
             NowPlayingRow(
-                title = leaderState?.track?.title?.takeIf { leaderState.hasTrack() },
-                artist = leaderState?.track?.artist,
-                thumbnail = leaderState?.track?.thumbnail,
+                title = shownState?.track?.title,
+                artist = shownState?.track?.artist,
+                thumbnail = shownState?.track?.thumbnail,
                 playing = playing,
-                onPlayPause = { if (playing) playback.pause(leader) else playback.play(leader) },
-                onNext = { playback.next(leader) },
+                onPlayPause = { if (playing) playback.pause(shown) else playback.play(shown) },
+                onNext = { playback.next(shown) },
             )
         }
         members.forEach { member ->
@@ -318,7 +423,7 @@ private fun GroupCard(
                     Text(stringResource(if (member == own) R.string.connect_leave_group else R.string.connect_remove_from_group))
                 }
             }
-            SyncOffsetSlider(states[member]?.syncOffsetMs ?: 0, ownDevice = member == own) {
+            SyncOffsetSlider(states[member]?.sync_offset_ms ?: 0, ownDevice = member == own) {
                 playback.setSyncOffset(member, it)
             }
         }
@@ -358,168 +463,5 @@ private fun VolumeSlider(
         Icon(painterResource(R.drawable.volume_up), contentDescription = null, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(8.dp))
         Slider(value = value, onValueChange = { value = it }, onValueChangeFinished = { onChange(value) })
-    }
-}
-
-/** Full-screen player for another device. Works on whatever that device is playing. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun ConnectRemotePlayer(
-    playback: ConnectPlayback,
-    deviceId: String,
-    name: String,
-    onDismiss: () -> Unit,
-) {
-    val states by playback.remoteStates.collectAsStateWithLifecycle()
-    val state = states[deviceId]
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.statusBarsPadding().navigationBarsPadding()) {
-                TopAppBar(
-                    title = { Text(stringResource(R.string.connect_controlling, name), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    navigationIcon = {
-                        IconButton(onClick = onDismiss) { Icon(painterResource(R.drawable.arrow_back), contentDescription = null) }
-                    },
-                )
-                if (state == null) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(stringResource(R.string.connect_device_offline))
-                    }
-                } else {
-                    RemotePlayerContent(playback, deviceId, state)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun RemotePlayerContent(
-    playback: ConnectPlayback,
-    deviceId: String,
-    state: DeviceState,
-) {
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(state.playing) {
-        while (state.playing) {
-            delay(500)
-            now = System.currentTimeMillis()
-        }
-    }
-    val duration = state.track.durationMs.coerceAtLeast(1L)
-    val position = remember(state, now) { ConnectPlayback.interpolatedPosition(state) }
-    var dragging by remember { mutableStateOf<Float?>(null) }
-
-    Column(
-        Modifier
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        AsyncImage(
-            model = state.track.thumbnail.takeIf { state.hasTrack() },
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(16.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-        )
-        Spacer(Modifier.height(24.dp))
-        Text(
-            if (state.hasTrack()) state.track.title else stringResource(R.string.connect_nothing_playing),
-            style = MaterialTheme.typography.headlineSmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (state.hasTrack()) {
-            Text(state.track.artist, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Spacer(Modifier.height(16.dp))
-        Slider(
-            value = dragging ?: (position.toFloat() / duration).coerceIn(0f, 1f),
-            onValueChange = { dragging = it },
-            onValueChangeFinished = {
-                dragging?.let { playback.seek(deviceId, (it * duration).toLong()) }
-                dragging = null
-            },
-            enabled = state.hasTrack(),
-        )
-        Row(Modifier.fillMaxWidth()) {
-            Text(makeTimeString(dragging?.let { (it * duration).toLong() } ?: position), style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.weight(1f))
-            Text(makeTimeString(state.track.durationMs), style = MaterialTheme.typography.bodySmall)
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            IconButton(onClick = { playback.previous(deviceId) }) {
-                Icon(painterResource(R.drawable.skip_previous), contentDescription = null)
-            }
-            FilledIconButton(
-                onClick = { if (state.playing) playback.pause(deviceId) else playback.play(deviceId) },
-                modifier = Modifier.size(72.dp),
-            ) {
-                Icon(painterResource(if (state.playing) R.drawable.pause else R.drawable.play), contentDescription = null, modifier = Modifier.size(36.dp))
-            }
-            IconButton(onClick = { playback.next(deviceId) }) {
-                Icon(painterResource(R.drawable.skip_next), contentDescription = null)
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        VolumeSlider(state.volume) { playback.setVolume(deviceId, it) }
-
-        if (state.groupId.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                stringResource(R.string.connect_sync_offset_desc),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            SyncOffsetSlider(state.syncOffsetMs, ownDevice = false) { playback.setSyncOffset(deviceId, it) }
-        }
-
-        val upNext = state.queueList.drop(1)
-        if (upNext.isNotEmpty()) {
-            Spacer(Modifier.height(16.dp))
-            Text(
-                stringResource(R.string.connect_up_next),
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            upNext.forEach { track -> QueueRow(track) { playback.skipTo(deviceId, track) } }
-        }
-        Spacer(Modifier.height(24.dp))
-    }
-}
-
-@Composable
-private fun QueueRow(
-    track: Track,
-    onClick: () -> Unit,
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        AsyncImage(
-            model = track.thumbnail,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(6.dp)),
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                track.artist,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
     }
 }

@@ -5,6 +5,11 @@
 
 package com.metrolist.music
 
+import com.metrolist.music.di.appModule
+import org.koin.android.ext.koin.androidContext
+import org.koin.core.context.startKoin
+import org.koin.android.ext.android.inject
+import com.metrolist.music.di.ApplicationScopeQualifier
 import android.app.ActivityManager
 import android.app.Application
 import android.app.NotificationChannel
@@ -23,13 +28,8 @@ import coil3.request.CachePolicy
 import coil3.request.allowHardware
 import coil3.request.crossfade
 import com.metrolist.innertube.YouTube
-import com.metrolist.innertube.models.ArtistConjunctions
-import com.metrolist.innertube.models.YouTubeLocale
-import com.metrolist.kugou.KuGou
-import com.metrolist.lastfm.LastFM
 import com.metrolist.music.BuildConfig
 import com.metrolist.music.constants.*
-import com.metrolist.music.di.ApplicationScope
 import com.metrolist.music.extensions.toEnum
 import com.metrolist.music.lyrics.DataStoreLyricsMatchSettings
 import com.metrolist.music.lyrics.LyricsMatchConfig
@@ -41,16 +41,16 @@ import com.metrolist.extraction.InnerTubeXPlayer
 import com.metrolist.music.utils.YouTubeThumbnailInterceptor
 import com.metrolist.music.utils.potoken.PoTokenGenerator
 import com.metrolist.music.utils.dataStore
-import com.metrolist.music.utils.safeDataStoreEdit
+import com.metrolist.music.utils.initializeSettings
+import com.metrolist.music.utils.logout
+import com.metrolist.music.utils.observeSettings
 import com.metrolist.music.utils.reportException
-import dagger.hilt.android.HiltAndroidApp
 import com.mocharealm.accompanist.lyrics.phonetics.data.CantoneseData
 import com.mocharealm.accompanist.lyrics.phonetics.data.JapaneseData
 import com.mocharealm.accompanist.lyrics.phonetics.data.MandarinData
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -59,20 +59,14 @@ import kotlinx.coroutines.withContext
 import okhttp3.Credentials
 import timber.log.Timber
 import java.io.File
-import java.io.IOException
 import java.net.Authenticator
 import java.net.PasswordAuthentication
 import java.net.Proxy
-import java.util.Locale
-import javax.inject.Inject
 
-@HiltAndroidApp
 class App :
     Application(),
     SingletonImageLoader.Factory {
-    @Inject
-    @ApplicationScope
-    lateinit var applicationScope: CoroutineScope
+    val applicationScope: CoroutineScope by inject(ApplicationScopeQualifier)
 
     override fun onCreate() {
         super.onCreate()
@@ -81,6 +75,11 @@ class App :
         // CrashActivity runs in a separate process. Starting the full app there can make that
         // process claim WebView's data directory and crash the next main-process WebView.
         if (!isMainProcess()) return
+
+        startKoin {
+            androidContext(this@App)
+            modules(appModule)
+        }
 
         // Install crash handler first
         CrashHandler.install(this)
@@ -124,44 +123,19 @@ class App :
                 runCatching { InnerTubeXPlayer.prewarm() }
             }
 
-            observeSettingsChanges()
+            observeSettings(this@App, applicationScope, onInvalidCookie = { forgetAccount(this@App) })
         }
     }
 
     private suspend fun initializeSettings() {
-        val settings = dataStore.data.first()
-        val locale = Locale.getDefault()
-        val languageTag = locale.language
-
-        ArtistConjunctions.conjunctions = listOf(
-            R.string.and,
-        ).mapNotNull { id ->
-            runCatching { getString(id) }.getOrNull()
-        }
-
-        YouTube.locale =
-            YouTubeLocale(
-                gl =
-                    settings[ContentCountryKey]?.takeIf { it != SYSTEM_DEFAULT }
-                        ?: locale.country.takeIf { it in CountryCodeToName }
-                        ?: "US",
-                hl =
-                    settings[ContentLanguageKey]?.takeIf { it != SYSTEM_DEFAULT }
-                        ?: locale.language.takeIf { it in LanguageCodeToName }
-                        ?: languageTag.takeIf { it in LanguageCodeToName }
-                        ?: "en",
-            )
-
-        if (languageTag == "zh-TW") {
-            KuGou.useTraditionalChinese = true
-        }
-
-        // Initialize LastFM with API keys from BuildConfig (GitHub Secrets)
-        LastFM.initialize(
-            apiKey = BuildConfig.LASTFM_API_KEY.takeIf { it.isNotEmpty() } ?: "",
-            secret = BuildConfig.LASTFM_SECRET.takeIf { it.isNotEmpty() } ?: "",
+        initializeSettings(
+            context = this,
+            lastFmApiKey = BuildConfig.LASTFM_API_KEY,
+            lastFmSecret = BuildConfig.LASTFM_SECRET,
+            artistConjunctions = listOf(R.string.and).mapNotNull { id -> runCatching { getString(id) }.getOrNull() },
         )
 
+        val settings = dataStore.data.first()
         if (settings[ProxyEnabledKey] == true) {
             val username = settings[ProxyUsernameKey].orEmpty()
             val password = settings[ProxyPasswordKey].orEmpty()
@@ -191,8 +165,6 @@ class App :
             }
         }
 
-        YouTube.useLoginForBrowse = settings[UseLoginForBrowse] ?: true
-
         val channel =
             NotificationChannel(
                 "updates",
@@ -203,112 +175,6 @@ class App :
             }
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(channel)
-    }
-
-    private fun observeSettingsChanges() {
-        applicationScope.launch {
-            dataStore.data
-                .map { it[ChineseReadingKey].toEnum(ChineseReading.MANDARIN) }
-                .distinctUntilChanged()
-                .collect { LyricsPhonetics.chineseReading = it }
-        }
-
-        applicationScope.launch(Dispatchers.IO) {
-            dataStore.data
-                .map { it[VisitorDataKey] }
-                .distinctUntilChanged()
-                .collect { visitorData ->
-                    YouTube.visitorData = visitorData?.takeIf { it != "null" }
-                        ?: YouTube.visitorData().getOrNull()?.also { newVisitorData ->
-                            try {
-                                safeDataStoreEdit { settings ->
-                                    settings[VisitorDataKey] = newVisitorData
-                                }
-                            } catch (e: IOException) {
-                                Timber.e(e, "DataStore write failed for visitor data")
-                                reportException(e)
-                            }
-                        }
-                }
-        }
-
-        applicationScope.launch(Dispatchers.IO) {
-            dataStore.data
-                .map { it[DataSyncIdKey] }
-                .distinctUntilChanged()
-                .collect { dataSyncId ->
-                    YouTube.dataSyncId =
-                        dataSyncId?.let {
-                            it.takeIf { !it.contains("||") }
-                                ?: it.takeIf { it.endsWith("||") }?.substringBefore("||")
-                                ?: it.substringAfter("||")
-                        }
-                }
-        }
-
-        applicationScope.launch(Dispatchers.IO) {
-            dataStore.data
-                .map { it[InnerTubeAuthUserKey] ?: "0" }
-                .distinctUntilChanged()
-                .collect { authUser ->
-                    YouTube.authUser = authUser
-                }
-        }
-
-        applicationScope.launch(Dispatchers.IO) {
-            dataStore.data
-                .map { it[InnerTubeCookieKey] }
-                .distinctUntilChanged()
-                .collect { cookie ->
-                    try {
-                        YouTube.cookie = cookie
-                    } catch (e: Exception) {
-                        Timber.e(e, "Could not parse cookie. Clearing existing cookie.")
-                        forgetAccount(this@App)
-                    }
-                }
-        }
-
-        applicationScope.launch(Dispatchers.IO) {
-            dataStore.data
-                .map { it[LastFMSessionKey] }
-                .distinctUntilChanged()
-                .collect { session ->
-                    try {
-                        LastFM.sessionKey = session
-                    } catch (e: Exception) {
-                        Timber.e("Error while loading last.fm session key. %s", e.message)
-                    }
-                }
-        }
-
-        applicationScope.launch(Dispatchers.IO) {
-            dataStore.data
-                .map { Triple(it[ContentCountryKey], it[ContentLanguageKey], it[AppLanguageKey]) }
-                .distinctUntilChanged()
-                .collect { (contentCountry, contentLanguage, appLanguage) ->
-                    val systemLocale = Locale.getDefault()
-                    val effectiveAppLocale =
-                        appLanguage
-                            ?.takeUnless { it == SYSTEM_DEFAULT }
-                            ?.let { Locale.forLanguageTag(it) }
-                            ?: systemLocale
-
-                    YouTube.locale =
-                        YouTubeLocale(
-                            gl =
-                                contentCountry?.takeIf { it != SYSTEM_DEFAULT }
-                                    ?: effectiveAppLocale.country.takeIf { it in CountryCodeToName }
-                                    ?: systemLocale.country.takeIf { it in CountryCodeToName }
-                                    ?: "US",
-                            hl =
-                                contentLanguage?.takeIf { it != SYSTEM_DEFAULT }
-                                    ?: effectiveAppLocale.toLanguageTag().takeIf { it in LanguageCodeToName }
-                                    ?: effectiveAppLocale.language.takeIf { it in LanguageCodeToName }
-                                    ?: "en",
-                        )
-                }
-        }
     }
 
     @Volatile
@@ -351,30 +217,11 @@ class App :
         suspend fun forgetAccount(context: Context) {
             Timber.d("forgetAccount: Starting logout process")
 
-            // Clear DataStore preferences
-            Timber.d("forgetAccount: Clearing DataStore preferences")
-            val cleared = context.safeDataStoreEdit { settings ->
-                settings.remove(InnerTubeCookieKey)
-                settings.remove(VisitorDataKey)
-                settings.remove(DataSyncIdKey)
-                settings.remove(InnerTubeAuthUserKey)
-                settings.remove(AccountNameKey)
-                settings.remove(AccountEmailKey)
-                settings.remove(AccountChannelHandleKey)
-            }
-            if (!cleared) {
-                Timber.e("forgetAccount: Failed to clear DataStore preferences — proceeding with in-memory cleanup only")
+            if (logout(context)) {
+                Timber.d("forgetAccount: DataStore preferences and YouTube object auth state cleared")
             } else {
-                Timber.d("forgetAccount: DataStore preferences cleared")
+                Timber.e("forgetAccount: Failed to clear DataStore preferences — in-memory cleanup only")
             }
-
-            // Immediately clear YouTube object's auth state
-            Timber.d("forgetAccount: Clearing YouTube object auth state")
-            YouTube.cookie = null
-            YouTube.visitorData = null
-            YouTube.dataSyncId = null
-            YouTube.authUser = "0"
-            Timber.d("forgetAccount: YouTube object auth state cleared")
 
             // Clear WebView cookies to prevent auto-relogin
             Timber.d("forgetAccount: Clearing WebView CookieManager")

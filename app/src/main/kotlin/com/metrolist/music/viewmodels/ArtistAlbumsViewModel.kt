@@ -9,20 +9,13 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.metrolist.music.db.MusicDatabase
-import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.stateIn
-import javax.inject.Inject
 
-@HiltViewModel
-class ArtistAlbumsViewModel @Inject constructor(
+class ArtistAlbumsViewModel(
     database: MusicDatabase,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
-    private val artistId = savedStateHandle.get<String>("artistId")!!
-    val artist = database.artist(artistId)
-        .stateIn(viewModelScope, SharingStarted.Lazily, null)
+    private val holder = ArtistAlbumsStateHolder(viewModelScope, database, savedStateHandle.get<String>("artistId")!!)
 
-    val albums = database.artistAlbumsPreview(artistId)
-        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+    val artist = holder.artist
+    val albums = holder.albums
 }

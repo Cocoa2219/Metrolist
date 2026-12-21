@@ -1,0 +1,63 @@
+name: Metrolist
+options:
+  preGenCommand: sh scripts/pregen.sh
+  # Secrets.xcconfig is written by the pre-gen command.
+  disabledValidations: [missingConfigFiles]
+  deploymentTarget:
+    iOS: "26.0"
+targets:
+  Metrolist:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+      # Written by the pre-gen command: the phonetics packs at the bundle's root, where their loader
+      # looks, and their licences as a folder, since every pack has its own LICENSE.
+      - path: Phonetics
+        excludes: ["phonetics-notices/**"]
+        buildPhase: resources
+      - path: Phonetics/phonetics-notices
+        type: folder
+        buildPhase: resources
+      # Pretendard (SIL OFL), the lyrics' font: the system's Korean font stops at Bold, too light for them.
+      - path: Fonts
+        buildPhase: resources
+    configFiles:
+      Debug: Secrets.xcconfig
+      Release: Secrets.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.metrolist.music.ios
+        INFOPLIST_FILE: Info.plist
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+        FRAMEWORK_SEARCH_PATHS: $(SRCROOT)/../shared/presentation/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)
+        OTHER_LDFLAGS: $(inherited) -framework Shared
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+        # The performance overlay's recordings are named from the dSYM.
+        DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+    dependencies:
+      - target: MetrolistShare
+    preBuildScripts:
+      - name: Build Shared framework
+        basedOnDependencyAnalysis: false
+        # The build settings hold the Last.fm keys; keep them out of the build log.
+        showEnvVars: false
+        script: cd "$SRCROOT/.." && ./gradlew --console=plain :shared:presentation:embedAndSignAppleFrameworkForXcode
+  MetrolistShare:
+    type: app-extension
+    platform: iOS
+    sources: [ShareExtension]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.metrolist.music.ios.share
+        INFOPLIST_FILE: ShareExtension.plist
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        # Kept equal to the app's, which an embedded extension must match.
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"

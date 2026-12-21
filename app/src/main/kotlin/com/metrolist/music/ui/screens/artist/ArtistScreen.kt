@@ -75,7 +75,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import org.koin.compose.viewmodel.koinViewModel
 import androidx.navigation.NavController
 import coil3.compose.AsyncImage
 import com.metrolist.innertube.YouTube
@@ -97,7 +97,6 @@ import com.metrolist.music.constants.HideExplicitKey
 import com.metrolist.music.constants.ShowArtistDescriptionKey
 import com.metrolist.music.constants.ShowArtistSubscriberCountKey
 import com.metrolist.music.constants.ShowMonthlyListenersKey
-import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.playback.queues.YouTubeQueue
@@ -136,7 +135,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun ArtistScreen(
     navController: NavController,
-    viewModel: ArtistViewModel = hiltViewModel(),
+    viewModel: ArtistViewModel = koinViewModel(),
 ) {
     val context = LocalContext.current
     val database = LocalDatabase.current
@@ -148,7 +147,7 @@ fun ArtistScreen(
     val isGuest = listenTogetherManager?.isInRoom == true && !listenTogetherManager.isHost
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsStateWithLifecycle()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
-    val artistPage = viewModel.artistPage
+    val artistPage = viewModel.artistPage.collectAsStateWithLifecycle().value
     val libraryArtist by viewModel.libraryArtist.collectAsStateWithLifecycle()
     val artistNameAliases = LocalArtistNameAliases.current
     val displayArtistName =
@@ -592,7 +591,7 @@ fun ArtistScreen(
                                                         playerConnection.playQueue(
                                                             ListQueue(
                                                                 title = displayArtistName ?: "Unknown Artist",
-                                                                items = librarySongs.map { it.toMediaItem() },
+                                                                items = librarySongs.map { it.toMediaMetadata() },
                                                                 startIndex = index,
                                                             ),
                                                         )
@@ -911,7 +910,7 @@ fun ArtistScreen(
                                 playerConnection.playQueue(
                                     ListQueue(
                                         title = displayArtistName ?: "Unknown Artist",
-                                        items = librarySongs.map { it.toMediaItem() },
+                                        items = librarySongs.map { it.toMediaMetadata() },
                                     ),
                                 )
                             }
@@ -927,7 +926,7 @@ fun ArtistScreen(
                                     val result = YouTube.artistItems(moreEndpoint).getOrNull()
                                     withContext(kotlinx.coroutines.Dispatchers.Main) {
                                         if (result != null && result.items.isNotEmpty()) {
-                                            val songs = result.items.filterIsInstance<SongItem>().map { it.toMediaItem() }
+                                            val songs = result.items.filterIsInstance<SongItem>().map { it.toMediaMetadata() }
                                             playerConnection.playQueue(
                                                 ListQueue(
                                                     title = displayArtistName ?: artistPage.artist.title,
@@ -936,7 +935,7 @@ fun ArtistScreen(
                                             )
                                         } else {
                                             // Fallback to loaded items
-                                            val songs = songSection.items.filterIsInstance<SongItem>().map { it.toMediaItem() }
+                                            val songs = songSection.items.filterIsInstance<SongItem>().map { it.toMediaMetadata() }
                                             if (songs.isNotEmpty()) {
                                                 playerConnection.playQueue(
                                                     ListQueue(
@@ -950,7 +949,7 @@ fun ArtistScreen(
                                 }
                             } else if (songSection != null) {
                                 // Use loaded items if no more endpoint
-                                val songs = songSection.items.filterIsInstance<SongItem>().map { it.toMediaItem() }
+                                val songs = songSection.items.filterIsInstance<SongItem>().map { it.toMediaMetadata() }
                                 playerConnection.playQueue(
                                     ListQueue(
                                         title = displayArtistName ?: artistPage.artist.title,
@@ -1028,7 +1027,7 @@ fun ArtistScreen(
         actions = {
             IconButton(
                 onClick = {
-                    viewModel.artistPage?.artist?.shareLink?.let { link ->
+                    viewModel.artistPage.value?.artist?.shareLink?.let { link ->
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         val clip = ClipData.newPlainText("Artist Link", link)
                         clipboard.setPrimaryClip(clip)

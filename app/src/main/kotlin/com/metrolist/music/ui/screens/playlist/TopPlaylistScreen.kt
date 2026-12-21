@@ -70,7 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastForEachReversed
 import androidx.compose.ui.util.fastSumBy
-import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import org.koin.compose.viewmodel.koinViewModel
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadService
 import androidx.navigation.NavController
@@ -82,6 +82,7 @@ import com.metrolist.music.R
 import com.metrolist.music.constants.MyTopFilter
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.extensions.toMediaItem
+import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.ExoDownloadService
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.DefaultDialog
@@ -102,7 +103,7 @@ import com.metrolist.music.viewmodels.TopPlaylistViewModel
 @Composable
 fun TopPlaylistScreen(
     navController: NavController,
-    viewModel: TopPlaylistViewModel = hiltViewModel(),
+    viewModel: TopPlaylistViewModel = koinViewModel(),
 ) {
     val context = LocalContext.current
     val menuState = LocalMenuState.current
@@ -355,7 +356,7 @@ fun TopPlaylistScreen(
                                             playerConnection.playQueue(
                                                 ListQueue(
                                                     title = name,
-                                                    items = songs!!.map { it.toMediaItem() },
+                                                    items = songs!!.map { it.toMediaMetadata() },
                                                     startIndex = songs!!.indexOfFirst { it.id == song.id }
                                                 ),
                                             )
@@ -605,7 +606,7 @@ private fun TopPlaylistHeader(
                     playerConnection.playQueue(
                         ListQueue(
                             title = name,
-                            items = songs.shuffled().map { it.toMediaItem() },
+                            items = songs.shuffled().map { it.toMediaMetadata() },
                         ),
                     )
                 },
@@ -631,7 +632,7 @@ private fun TopPlaylistHeader(
                     playerConnection.playQueue(
                         ListQueue(
                             title = name,
-                            items = songs.map { it.toMediaItem() },
+                            items = songs.map { it.toMediaMetadata() },
                         ),
                     )
                 },

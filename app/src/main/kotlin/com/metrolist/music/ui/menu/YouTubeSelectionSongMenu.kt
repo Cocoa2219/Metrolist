@@ -231,7 +231,7 @@ fun YouTubeSelectionSongMenu(
                                 playerConnection.playQueue(
                                     ListQueue(
                                         title = queueAllSongsStr,
-                                        items = songSelection.map { it.toMediaItem() },
+                                        items = songSelection.map { it.toMediaMetadata() },
                                     ),
                                 )
                                 clearAction()
@@ -249,7 +249,7 @@ fun YouTubeSelectionSongMenu(
                                 playerConnection.playQueue(
                                     ListQueue(
                                         title = queueAllSongsStr,
-                                        items = songSelection.shuffled().map { it.toMediaItem() },
+                                        items = songSelection.shuffled().map { it.toMediaMetadata() },
                                     ),
                                 )
                                 clearAction()

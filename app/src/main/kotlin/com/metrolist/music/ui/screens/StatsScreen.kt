@@ -59,7 +59,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
-import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import org.koin.compose.viewmodel.koinViewModel
 import androidx.navigation.NavController
 import com.metrolist.innertube.models.Artist
 import com.metrolist.innertube.models.WatchEndpoint
@@ -70,7 +70,6 @@ import com.metrolist.music.R
 import com.metrolist.music.constants.CONTENT_TYPE_ARTIST
 import com.metrolist.music.constants.InnerTubeCookieKey
 import com.metrolist.music.constants.StatPeriod
-import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.playback.queues.YouTubeQueue
@@ -94,6 +93,7 @@ import com.metrolist.music.utils.joinByBullet
 import com.metrolist.music.utils.makeTimeString
 import com.metrolist.music.utils.rememberPreference
 import com.metrolist.music.viewmodels.StatsViewModel
+import kotlinx.coroutines.flow.update
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -101,21 +101,23 @@ import java.time.format.DateTimeFormatter
 @Composable
 fun StatsScreen(
     navController: NavController,
-    viewModel: StatsViewModel = hiltViewModel(),
+    viewModel: StatsViewModel = koinViewModel(),
 ) {
-    val sArtists = viewModel.selectedArtists // SnapshotStateList<Artist>
+    val sArtists by viewModel.selectedArtists.collectAsStateWithLifecycle()
 
 // Helper actions:
     val toggleArtistSelection: (Artist) -> Unit = { artist ->
-        if (sArtists.any { it.id == artist.id }) {
-            sArtists.removeAll { it.id == artist.id }
-        } else {
-            sArtists.add(artist)
+        viewModel.selectedArtists.update { selected ->
+            if (selected.any { it.id == artist.id }) {
+                selected.filterNot { it.id == artist.id }
+            } else {
+                selected + artist
+            }
         }
     }
 
     val clearArtistSelection: () -> Unit = {
-        sArtists.clear()
+        viewModel.selectedArtists.value = emptyList()
     }
     val menuState = LocalMenuState.current
     val haptic = LocalHapticFeedback.current
@@ -439,7 +441,7 @@ fun StatsScreen(
                                     playerConnection.playQueue(
                                         ListQueue(
                                             title = context.getString(R.string.most_played_songs),
-                                            items = orderedMostPlayedSongs.map { it.toMediaMetadata().toMediaItem() },
+                                            items = orderedMostPlayedSongs.map { it.toMediaMetadata() },
                                         ),
                                     )
                                 }
@@ -663,7 +665,7 @@ fun StatsScreen(
                     playerConnection.playQueue(
                         ListQueue(
                             title = context.getString(R.string.most_played_songs),
-                            items = orderedMostPlayedSongs.map { it.toMediaMetadata().toMediaItem() }.shuffled(),
+                            items = orderedMostPlayedSongs.map { it.toMediaMetadata() }.shuffled(),
                         ),
                     )
                 },
@@ -787,5 +789,3 @@ fun StatsScreen(
         },
     )
 }
-
-enum class OptionStats { WEEKS, MONTHS, YEARS, CONTINUOUS }

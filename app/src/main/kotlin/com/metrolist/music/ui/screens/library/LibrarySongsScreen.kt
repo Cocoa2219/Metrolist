@@ -57,10 +57,11 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import org.koin.compose.viewmodel.koinViewModel
 import androidx.navigation.NavController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import com.metrolist.innertube.YouTube
+import com.metrolist.innertube.uploadSong
 import com.metrolist.music.LocalPlayerAwareWindowInsets
 import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
@@ -76,7 +77,7 @@ import com.metrolist.music.constants.YtmSyncKey
 import com.metrolist.music.extensions.fileNameAndSize
 import com.metrolist.music.extensions.matchesNormalizedQuery
 import com.metrolist.music.extensions.normalizeForSearch
-import com.metrolist.music.extensions.toMediaItem
+import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.ChipsRow
 import com.metrolist.music.ui.component.DefaultDialog
@@ -102,7 +103,7 @@ import kotlinx.coroutines.withContext
 fun LibrarySongsScreen(
     navController: NavController,
     onDeselect: () -> Unit,
-    viewModel: LibrarySongsViewModel = hiltViewModel(),
+    viewModel: LibrarySongsViewModel = koinViewModel(),
 ) {
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -467,7 +468,7 @@ fun LibrarySongsScreen(
                                     playerConnection.playQueue(
                                         ListQueue(
                                             title = queueAllSongsStr,
-                                            items = filteredSongs.map { it.toMediaItem() },
+                                            items = filteredSongs.map { it.toMediaMetadata() },
                                             startIndex = index,
                                         ),
                                     )
@@ -498,7 +499,7 @@ fun LibrarySongsScreen(
                     playerConnection.playQueue(
                         ListQueue(
                             title = queueAllSongsStr,
-                            items = filteredSongs.shuffled().map { it.toMediaItem() },
+                            items = filteredSongs.shuffled().map { it.toMediaMetadata() },
                         ),
                     )
                 }

@@ -86,6 +86,14 @@ import com.metrolist.music.constants.ListItemHeight
 import com.metrolist.music.constants.VarispeedKey
 import com.metrolist.music.listentogether.ConnectionState
 import com.metrolist.music.listentogether.ListenTogetherEvent
+import com.metrolist.music.listentogether.fromUsername
+import com.metrolist.music.listentogether.hostId
+import com.metrolist.music.listentogether.isConnected
+import com.metrolist.music.listentogether.isHost
+import com.metrolist.music.listentogether.roomCode
+import com.metrolist.music.listentogether.suggestionId
+import com.metrolist.music.listentogether.trackInfo
+import com.metrolist.music.listentogether.userId
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.playback.ExoDownloadService
 import com.metrolist.music.db.entities.Song
@@ -429,7 +437,7 @@ fun PlayerMenu(
                                     title = { Text(text = stringResource(if (isPodcast) R.string.view_podcast else R.string.view_album)) },
                                     description = {
                                         Text(
-                                            text = mediaMetadata.album.title,
+                                            text = mediaMetadata.album!!.title,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -443,9 +451,9 @@ fun PlayerMenu(
                                     },
                                     onClick = {
                                         if (isPodcast) {
-                                            navController.navigate("online_podcast/${mediaMetadata.album.id}")
+                                            navController.navigate("online_podcast/${mediaMetadata.album!!.id}")
                                         } else {
-                                            navController.navigate("album/${mediaMetadata.album.id}")
+                                            navController.navigate("album/${mediaMetadata.album!!.id}")
                                         }
                                         playerBottomSheetState.collapseSoft()
                                         onDismiss()
@@ -722,7 +730,7 @@ fun PlayerMenu(
                                         )
                                     },
                                     onClick = {
-                                        val audioSessionId = playerConnection.player.audioSessionId
+                                        val audioSessionId = playerConnection.service.player.audioSessionId
                                         if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
                                             val intent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
                                                 putExtra(AudioEffect.EXTRA_AUDIO_SESSION, audioSessionId)
@@ -1504,7 +1512,7 @@ fun ListenTogetherDialog(
                 item { Spacer(modifier = Modifier.height(16.dp)) }
 
                 // Connected users - horizontal layout
-                val connectedUsers = room.usersList.filter { it.isConnected }
+                val connectedUsers = room.users.filter { it.isConnected }
 
                 item {
                     Column(

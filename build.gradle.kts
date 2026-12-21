@@ -1,7 +1,9 @@
 plugins {
-    alias(libs.plugins.hilt) apply (false)
     alias(libs.plugins.kotlin.ksp) apply (false)
     alias(libs.plugins.kotlin.serialization) apply false
+    alias(libs.plugins.room) apply false
+    alias(libs.plugins.skie) apply false
+    alias(libs.plugins.wire) apply false
 }
 
 buildscript {

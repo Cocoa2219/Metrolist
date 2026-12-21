@@ -44,7 +44,7 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import org.koin.compose.viewmodel.koinViewModel
 import com.metrolist.music.LocalNavController
 import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
@@ -54,7 +54,7 @@ import com.metrolist.music.db.entities.Album
 import com.metrolist.music.db.entities.Artist
 import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.db.entities.Song
-import com.metrolist.music.extensions.toMediaItem
+import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.AlbumListItem
 import com.metrolist.music.ui.component.ArtistListItem
@@ -75,7 +75,7 @@ fun LocalSearchScreen(
     onDismiss: () -> Unit,
     isFromCache: Boolean = false,
     pureBlack: Boolean,
-    viewModel: LocalSearchViewModel = hiltViewModel(),
+    viewModel: LocalSearchViewModel = koinViewModel(),
 ) {
     val navController = LocalNavController.current
     val queueSearchedSongsStr = stringResource(R.string.queue_searched_songs)
@@ -222,12 +222,12 @@ fun LocalSearchScreen(
                                                         result.map
                                                             .getOrDefault(LocalFilter.SONG, emptyList())
                                                             .filterIsInstance<Song>()
-                                                            .map { it.toMediaItem() }
+                                                            .map { it.toMediaMetadata() }
                                                     playerConnection.playQueue(
                                                         ListQueue(
                                                             title = queueSearchedSongsStr,
                                                             items = songs,
-                                                            startIndex = songs.indexOfFirst { it.mediaId == item.id },
+                                                            startIndex = songs.indexOfFirst { it.id == item.id },
                                                         ),
                                                     )
                                                 }

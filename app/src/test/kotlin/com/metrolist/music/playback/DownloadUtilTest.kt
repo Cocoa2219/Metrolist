@@ -15,15 +15,13 @@ class DownloadUtilTest {
     }
 
     @Test
-    fun `downloadArtworkUrls keeps distinct song and album covers`() {
-        assertEquals(
-            listOf("song-cover", "album-cover"),
-            downloadArtworkUrls("song-cover", "album-cover"),
-        )
-        assertEquals(
-            listOf("song-cover"),
-            downloadArtworkUrls("song-cover", "song-cover"),
-        )
-        assertEquals(emptyList<String>(), downloadArtworkUrls("", null))
+    fun `media3 download states map to the common enum`() {
+        assertEquals(DownloadState.QUEUED, downloadStateOf(Download.STATE_QUEUED))
+        assertEquals(DownloadState.DOWNLOADING, downloadStateOf(Download.STATE_DOWNLOADING))
+        assertEquals(DownloadState.COMPLETED, downloadStateOf(Download.STATE_COMPLETED))
+        assertEquals(DownloadState.STOPPED, downloadStateOf(Download.STATE_STOPPED))
+        assertEquals(DownloadState.FAILED, downloadStateOf(Download.STATE_FAILED))
+        assertEquals(DownloadState.REMOVING, downloadStateOf(Download.STATE_REMOVING))
+        assertEquals(DownloadState.QUEUED, downloadStateOf(Download.STATE_RESTARTING))
     }
 }
