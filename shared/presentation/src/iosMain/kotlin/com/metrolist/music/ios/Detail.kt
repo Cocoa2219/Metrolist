@@ -12,6 +12,7 @@ import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.localizedString
 import com.metrolist.music.db.entities.Album
 import com.metrolist.music.db.entities.Artist
+import com.metrolist.music.db.entities.ArtistEntity
 import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.extensions.toEnum
@@ -100,7 +101,7 @@ class AlbumModel(browseId: String) : DetailModel() {
                                 id = browseId,
                                 kind = ItemKind.ALBUM,
                                 artist = artists,
-                                artistId = artist?.id,
+                                artistId = ArtistEntity.pageId(artist?.id),
                                 year = it.album.year,
                                 isExplicit = it.album.explicit,
                             )

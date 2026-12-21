@@ -1,6 +1,7 @@
 package com.metrolist.music.ios
 
 import com.metrolist.innertube.models.WatchEndpoint
+import com.metrolist.music.db.entities.ArtistEntity
 import com.metrolist.music.playback.IosPlayer
 import com.metrolist.music.playback.IosPlayerController
 import com.metrolist.music.playback.PlayerTrack
@@ -66,5 +67,5 @@ fun itemOf(track: PlayerTrack): Item =
         albumId = track.albumId,
         metadata = track.metadata,
         isVideo = track.isVideo,
-        artists = track.metadata?.artists.orEmpty().mapNotNull { artist -> artist.id?.let { ArtistRef(it, artist.name) } },
+        artists = track.metadata?.artists.orEmpty().mapNotNull { artist -> ArtistEntity.pageId(artist.id)?.let { ArtistRef(it, artist.name) } },
     )

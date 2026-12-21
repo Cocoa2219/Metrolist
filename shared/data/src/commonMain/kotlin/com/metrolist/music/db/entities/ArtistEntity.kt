@@ -58,5 +58,8 @@ data class ArtistEntity(
 
     companion object {
         fun generateArtistId() = generateLocalId("LA")
+
+        /** [id] unless [generateArtistId] made it up, for an artist that has no page to open. */
+        fun pageId(id: String?) = id?.takeUnless { it.startsWith("LA") }
     }
 }

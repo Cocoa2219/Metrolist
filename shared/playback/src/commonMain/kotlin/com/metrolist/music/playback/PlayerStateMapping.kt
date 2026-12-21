@@ -1,5 +1,6 @@
 package com.metrolist.music.playback
 
+import com.metrolist.music.db.entities.ArtistEntity
 import com.metrolist.music.models.MediaMetadata
 import kotlin.random.Random
 
@@ -12,7 +13,7 @@ fun MediaMetadata.toPlayerTrack() =
         artist = artists.joinToString { it.name }.ifEmpty { null },
         artworkUrl = thumbnailUrl,
         durationSeconds = duration.coerceAtLeast(0).toDouble(),
-        artistId = artists.firstOrNull()?.id,
+        artistId = ArtistEntity.pageId(artists.firstOrNull()?.id),
         album = album?.title,
         albumId = album?.id,
         isExplicit = explicit,

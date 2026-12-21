@@ -36,6 +36,13 @@ class PlayerStateMappingTest {
     }
 
     @Test
+    fun anArtistWithoutAPageIsNotLinked() {
+        val stored = metadata.copy(artists = listOf(MediaMetadata.Artist("LA1a2b3c4d", "Local")))
+        assertEquals("Local", stored.toPlayerTrack().artist)
+        assertEquals(null, stored.toPlayerTrack().artistId)
+    }
+
+    @Test
     fun aTrackWithoutMetadataIsConverted() {
         val converted = PlayerTrack("x", "X", "Artist", "art", 12.0, "ar", "Album", "al", true).toMediaMetadata()
         assertEquals(

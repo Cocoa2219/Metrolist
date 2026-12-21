@@ -2,6 +2,7 @@ package com.metrolist.music.ios
 
 import com.metrolist.music.db.entities.Album
 import com.metrolist.music.db.entities.Artist
+import com.metrolist.music.db.entities.ArtistEntity
 import com.metrolist.music.db.entities.LocalItem
 import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.db.entities.Song
@@ -27,13 +28,13 @@ internal fun Song.toItem(): Item {
         // The database stores -1 for an unknown duration.
         durationSeconds = song.duration.coerceAtLeast(0),
         artist = artist?.name,
-        artistId = artist?.id,
+        artistId = ArtistEntity.pageId(artist?.id),
         album = metadata.album?.title,
         albumId = metadata.album?.id,
         year = song.year,
         metadata = metadata,
         isVideo = song.isVideo,
-        artists = metadata.artists.mapNotNull { artist -> artist.id?.let { ArtistRef(it, artist.name) } },
+        artists = metadata.artists.mapNotNull { artist -> ArtistEntity.pageId(artist.id)?.let { ArtistRef(it, artist.name) } },
     )
 }
 
@@ -43,9 +44,9 @@ internal fun Album.toItem(): Item =
         listOfNotNull(artists.joinToString { it.name }.ifEmpty { null }, album.year?.toString()).joinToString(" • ").ifEmpty { null },
         thumbnailUrl, album.explicit,
         artist = artists.firstOrNull()?.name,
-        artistId = artists.firstOrNull()?.id,
+        artistId = ArtistEntity.pageId(artists.firstOrNull()?.id),
         year = album.year,
-        artists = artists.map { ArtistRef(it.id, it.name) },
+        artists = artists.mapNotNull { artist -> ArtistEntity.pageId(artist.id)?.let { ArtistRef(it, artist.name) } },
     )
 
 internal fun Artist.toItem(): Item = Item(id, ItemKind.ARTIST, title, null, thumbnailUrl, false)
