@@ -53,7 +53,7 @@ class CoverVersionsTest {
     }
 
     @Test
-    fun `versions are covers or the artist's own, not other songs or re-uploads`() {
+    fun `versions are covers or the artist's own but not other songs or re-uploads`() {
         fun kind(title: String, artist: String) = versionKind(song(title, artist), "Fix You", listOf("Coldplay"))
         assertEquals(VersionKind.COVER, kind("Fix You (Coldplay cover)", "Jane"))
         assertEquals(VersionKind.COVER, kind("COLDPLAY - FIX YOU | JANE LIVE COVER #music", "Some Channel"))
