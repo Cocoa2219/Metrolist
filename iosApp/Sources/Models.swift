@@ -1085,6 +1085,15 @@ enum ItemActions {
         PlaybackKt.playSong(item: item)
     }
 
+    /// Plays another version of the current song in its place, keeping the queue. A guest suggests it instead.
+    static func playVersion(_ item: Item) {
+        if ListenTogetherModel.shared.isGuest {
+            ListenTogetherModel.shared.suggest(item)
+            return
+        }
+        VersionsKt.playVersion(item: item)
+    }
+
     /// Plays a song within the songs shown around it.
     static func play(_ item: Item, among siblings: [Item]) {
         let index: Int = siblings.firstIndex(of: item) ?? 0

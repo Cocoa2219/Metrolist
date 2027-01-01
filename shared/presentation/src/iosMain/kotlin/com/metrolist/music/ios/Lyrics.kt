@@ -144,7 +144,13 @@ private fun storedLyrics(trackId: String): Flow<LyricsState> =
             emit(LyricsState(isLoading = true))
             val found =
                 try {
-                    SharedDependencies.lyricsHelper.getLyrics(metadata)
+                    // A cover has the original's lyrics.
+                    val original = originalOf(metadata)
+                    if (original == null) {
+                        SharedDependencies.lyricsHelper.getLyrics(metadata)
+                    } else {
+                        SharedDependencies.lyricsHelper.getLyrics(metadata.withSongOf(original)).fittedTo(metadata, original)
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -371,7 +377,7 @@ fun searchLyrics(trackId: String, title: String, artist: String, isrc: String): 
         send(LyricsSearchState(results.value, isLoading = false))
     }.conflate()
 
-private fun lyricsPreview(lyrics: String): String =
+internal fun lyricsPreview(lyrics: String): String =
     if (isTtml(lyrics) || lyricsTextLooksSynced(lyrics)) LyricsUtils.parseLyrics(lyrics).joinToString("\n") { it.text } else lyrics
 
 private fun lyricsSync(lyrics: String): LyricsSync =
