@@ -131,7 +131,8 @@ final class NowPlayingSession {
     var showDetails: Bool = false
     var showSpeed: Bool = false
     var showComments: Bool = false
-    var showSongs: Bool = false
+    /// The video whose songs are being edited.
+    var songsVideo: PlayerTrack?
 
     /// The local audio route: this device, headphones, a Bluetooth or AirPlay speaker.
     private(set) var outputName: String = NowPlayingRouteRow.thisDeviceName
@@ -389,9 +390,30 @@ struct NowPlayingView: View {
                     .id(track.id)
             }
         }
-        .sheet(isPresented: whileShown($session.showSongs)) {
-            if let track: PlayerTrack = player.current {
-                VideoSongsSheet(track: track)
+        .sheet(isPresented: whileShown(Binding<Bool>(
+            get: { session.songsVideo != nil },
+            set: { (shown: Bool) in
+                if !shown {
+                    session.songsVideo = nil
+                }
+            }
+        ))) {
+            if let video: PlayerTrack = session.songsVideo {
+                VideoSongsSheet(track: video)
+            }
+        }
+        // Asked only here: behind the lock screen or the mini player the video just plays.
+        .sheet(isPresented: whileShown(Binding<Bool>(
+            get: { player.splitOffer != nil },
+            set: { (shown: Bool) in
+                // Put away without an answer: this video stays whole for now.
+                if !shown, let offer: SplitOffer = player.splitOffer {
+                    TracklistsKt.answerSplit(offer: offer, split: false, remember: false)
+                }
+            }
+        ))) {
+            if let offer: SplitOffer = player.splitOffer {
+                SplitOfferSheet(offer: offer)
             }
         }
         .playlistPickerSheet(inNowPlaying: true)
@@ -1702,6 +1724,15 @@ private struct NowPlayingTitleLabels: View {
                 .lineLimit(1)
                 .contentTransition(.opacity)
                 .offset(x: shift)
+            // A song inside a video: the video under it.
+            if let track, let video: String = IosPlayer.shared.videoLine(track: track) {
+                Text(verbatim: video)
+                    .font(large ? Font.footnote : Font.caption2)
+                    .foregroundStyle(Color.white.opacity(0.5))
+                    .lineLimit(1)
+                    .contentTransition(.opacity)
+                    .offset(x: shift)
+            }
             Text(verbatim: track?.artist ?? "")
                 .font(large ? Font.title3 : Theme.Fonts.rowTitle)
                 .foregroundStyle(Color.white.opacity(large ? 0.65 : (dimsArtist ? 0.5 : 1.0)))
@@ -1799,10 +1830,10 @@ struct NowPlayingMoreMenu: View {
                 }
                 // The Listen Together host sets the speed.
                 .disabled(player.isGuest)
-                // A split video has its own menu in the queue.
+                // A split video's row in the queue has the rest.
                 if player.mayHoldSongs && !player.isGuest {
                     Button {
-                        NowPlayingSession.shared.showSongs = true
+                        NowPlayingSession.shared.songsVideo = track
                     } label: {
                         Label("video_split", systemImage: "scissors")
                     }

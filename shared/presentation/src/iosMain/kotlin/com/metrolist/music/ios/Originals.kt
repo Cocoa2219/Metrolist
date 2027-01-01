@@ -7,6 +7,8 @@ import com.metrolist.music.lyrics.YouTubeLyricsProvider
 import com.metrolist.music.lyrics.YouTubeSubtitleLyricsProvider
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.isSongInVideo
+import com.metrolist.music.playback.IosPlayer
+import com.metrolist.music.playback.toPlayerTrack
 import com.metrolist.music.viewmodels.isCover
 import com.metrolist.music.viewmodels.originalSongQuery
 import com.metrolist.music.viewmodels.pickOriginal
@@ -21,8 +23,8 @@ internal suspend fun originalOf(metadata: MediaMetadata): Item? {
     val names = metadata.artists.map { it.name }
     val artists = if (inVideo) emptyList() else names
     val line = if (inVideo) (names + metadata.title).joinToString(" - ") else metadata.title
-    // The video's own title often names the artist its tracklist leaves out.
-    val title = if (inVideo) "$line - ${metadata.album?.title.orEmpty()}" else line
+    // The video's title or channel often names the artist its tracklist leaves out.
+    val title = if (inVideo) IosPlayer.videoOf(metadata.toPlayerTrack()).let { "$line - ${it.title} - ${it.artist.orEmpty()}" } else line
     val query = originalSongQuery(line, artists)
     // Some originals, and in some countries all of them, are there only as videos.
     return listOf(YouTube.SearchFilter.FILTER_SONG, YouTube.SearchFilter.FILTER_VIDEO).firstNotNullOfOrNull { filter ->
@@ -35,6 +37,10 @@ internal fun MediaMetadata.withSongOf(original: Item): MediaMetadata {
     val song = original.toMediaMetadata()
     return copy(id = if (isSongInVideo(id)) song.id else id, title = song.title, artists = song.artists, duration = song.duration.takeIf { it > 0 } ?: -1, album = song.album)
 }
+
+/** A song inside a video without the channel for its artist, who seldom is the one who performs it. */
+internal fun MediaMetadata.withPerformer(): MediaMetadata =
+    if (isSongInVideo(id) && IosPlayer.performerOf(toPlayerTrack()) == null) copy(artists = emptyList()) else this
 
 internal fun MediaMetadata.withNamesSwapped(): MediaMetadata =
     copy(title = artists.joinToString { it.name }, artists = listOf(MediaMetadata.Artist(null, title)))

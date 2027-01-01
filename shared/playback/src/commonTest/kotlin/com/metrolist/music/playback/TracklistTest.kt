@@ -53,8 +53,8 @@ class TracklistTest {
     fun `an entry is a track with an id and length and names of its own`() {
         assertEquals(listOf("vid-_1#0", "vid-_1#100", "vid-_1#300"), parts.map { it.id })
         assertEquals(listOf(100.0, 200.0, 300.0), parts.map { it.durationSeconds })
-        assertEquals(listOf("Fix You" to "Coldplay", "Interlude" to "Mix", "Blueming" to "IU"), parts.map { it.title to it.artist })
-        assertEquals(emptyList(), parts[1].toMediaMetadata().artists)
+        assertEquals(listOf("Fix You" to "Coldplay", "Interlude" to "Channel", "Blueming" to "IU"), parts.map { it.title to it.artist })
+        assertEquals(listOf("Mix", "Mix", "Mix"), parts.map { it.album })
         assertEquals(listOf("vid-_1", "vid-_1"), listOf(parts[1].streamId, video.streamId))
         // As the queue file and the library give it back.
         assertEquals(parts[2], parts[2].toMediaMetadata().toPlayerTrack())
@@ -73,6 +73,9 @@ class TracklistTest {
         val split = state.withSplit(parts)
         assertEquals(listOf("b", "vid-_1#0", "vid-_1#100", "vid-_1#300", "a"), split.queue.map { it.id })
         assertEquals(Triple(2, 30.0, 200.0), Triple(split.index, split.positionSeconds, split.durationSeconds))
+        // One that waits in the queue.
+        val waiting = state.copy(index = 2).withSplit(parts, at = 1)
+        assertEquals("a" to 130.0, waiting.current?.id to waiting.positionSeconds)
         // Not the songs of another video.
         assertEquals(state.copy(index = 0), state.copy(index = 0).withSplit(parts))
     }

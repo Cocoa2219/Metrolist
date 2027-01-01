@@ -688,11 +688,14 @@ private struct PlayerSettingsPage: View {
                 detail: "auto_skip_next_on_error_desc",
                 isOn: settings.binding(BoolSetting.autoSkipNextOnError)
             )
-            SettingsToggle(
-                "split_long_videos",
-                detail: "split_long_videos_desc",
-                isOn: settings.binding(BoolSetting.splitLongVideos)
-            )
+            Picker(selection: settings.binding(TextSetting.longVideos)) {
+                Text("long_videos_ask").tag("ASK")
+                Text("long_videos_split").tag("SPLIT")
+                Text("long_videos_keep").tag("KEEP")
+            } label: {
+                Text("long_videos")
+                Text("long_videos_desc")
+            }
             SettingsToggle(
                 "auto_download_on_like",
                 detail: "auto_download_on_like_desc",

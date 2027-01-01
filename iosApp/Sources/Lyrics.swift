@@ -125,7 +125,7 @@ struct LyricsView: View {
     private func sheetContent(_ sheet: LyricsSheet) -> some View {
         switch sheet {
         case .search(let track):
-            LyricsSearchSheet(trackId: track.id, title: track.title, artist: track.artist ?? "")
+            LyricsSearchSheet(trackId: track.id, title: track.title, artist: IosPlayer.shared.performerOf(track: track) ?? "")
         case .timing(let track, let offset):
             LyricsTimingSheet(trackId: track.id, offset: offset)
         case .edit(let track):

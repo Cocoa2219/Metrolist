@@ -1279,8 +1279,6 @@
     <string name="sidebar_collection">Collection</string>
     <string name="lyrics_romanization_size">Romanization size</string>
     <string name="lyrics_translation_size">Translation size</string>
-    <string name="split_long_videos">Split long videos into songs</string>
-    <string name="split_long_videos_desc">A long video whose description or comments list its songs plays as those songs</string>
     <string name="video_split">Split into songs</string>
     <string name="video_edit_songs">Edit songs</string>
     <string name="video_one_track">Play as one track</string>
@@ -1288,4 +1286,15 @@
     <string name="video_detect_songs">Find songs automatically</string>
     <string name="video_songs_hint">One song per line with its start time, such as “4:05 Coldplay - Fix You”. Leave empty to play the video as one track.</string>
     <string name="video_songs_invalid">No line has both a time and a title.</string>
+    <string name="long_videos">Playlist videos</string>
+    <string name="long_videos_desc">Long videos whose description or comments list their songs</string>
+    <string name="long_videos_ask">Ask</string>
+    <string name="long_videos_split">Split into songs</string>
+    <string name="long_videos_keep">Play as one track</string>
+    <string name="split_offer_title">Split this video into songs?</string>
+    <string name="split_offer_message">%1$s lists %2$s songs. Split, each one is a song of its own in the queue.</string>
+    <string name="split_offer_keep">Leave as one track</string>
+    <string name="split_offer_remember">Remember my choice</string>
+    <string name="split_offer_remember_desc">You can change this in the player settings</string>
+    <string name="queue_fold_hint">Shows or hides its songs</string>
 </resources>

@@ -843,6 +843,8 @@ final class PlayerModel {
     private(set) var previousTrack: PlayerTrack?
     /// Whether the current track is a whole video long enough to hold several songs.
     private(set) var mayHoldSongs: Bool = false
+    /// Set while the user is to say whether the current video is split into its songs.
+    private(set) var splitOffer: SplitOffer?
     /// 0.5...2; not stored, so 1 at every launch. Listen Together and Connect can change it too.
     private(set) var speed: Float = 1
 
@@ -851,6 +853,11 @@ final class PlayerModel {
         Task { [weak self] in
             for await state in IosPlayer.shared.state {
                 self?.apply(state)
+            }
+        }
+        Task { [weak self] in
+            for await offer in TracklistsKt.splitOffer() {
+                self?.splitOffer = offer
             }
         }
         Task { [weak self] in
@@ -1051,12 +1058,11 @@ final class PlayerModel {
         }
     }
 
-    /// Takes the arguments of `onMove`.
-    func moveUpcoming(fromOffsets source: IndexSet, toOffset destination: Int) {
-        guard !isGuest, let from: Int = source.first else { return }
-        let to: Int = destination > from ? destination - 1 : destination
+    /// `move` counts from the track after the current one.
+    func moveUpcoming(_ move: QueueMove) {
+        guard !isGuest else { return }
         let base: Int32 = state.index + 1
-        IosPlayer.shared.moveQueueItem(from: base + Int32(from), to: base + Int32(to))
+        IosPlayer.shared.moveQueueItems(move: QueueMove(index: base + move.index, count: move.count, to: base + move.to))
     }
 
     func clearUpcoming() {
