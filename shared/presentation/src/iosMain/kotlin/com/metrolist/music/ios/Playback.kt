@@ -44,9 +44,9 @@ fun playSong(item: Item) {
     IosPlayerController.playQueue(YouTubeQueue(WatchEndpoint(videoId = youTubeId(metadata.id)), metadata), null)
 }
 
-/** Start radio from a menu: the song already in the player keeps playing, and its radio replaces what follows. */
+/** Start radio from a menu: the song already in the player, or the video it is in, keeps playing, and its radio replaces what follows. */
 fun startRadio(item: Item) {
-    if (IosPlayer.state.value.current?.id == item.id) return IosPlayerController.startRadioSeamlessly()
+    if (IosPlayer.state.value.current?.let { item.id == it.id || item.id == it.streamId } == true) return IosPlayerController.startRadioSeamlessly()
     playSong(item)
 }
 

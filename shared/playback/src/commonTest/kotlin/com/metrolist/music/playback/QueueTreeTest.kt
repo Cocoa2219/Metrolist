@@ -24,6 +24,8 @@ class QueueTreeTest {
         assertEquals("[v:2] v#0 v#10 a [v:1] v#20 [w:2] w#0 w#5", rows.text())
         assertEquals(listOf(0, 0, 1, 2, 3, 3, 4, 4, 5), rows.map { it.index })
         assertEquals(rows.size, rows.map { it.id }.distinct().size)
+        assertEquals("v#0 v#20 w#0", rows.filter { it.isFirst }.joinToString(" ") { it.track.id })
+        assertEquals("v#10 v#20 w#5", rows.filter { it.isLast }.joinToString(" ") { it.track.id })
         assertEquals("", tree().text())
     }
 
@@ -57,5 +59,12 @@ class QueueTreeTest {
         assertEquals("v#0", state.copy(index = 1).withMoved(QueueMove(1, 2, 4)).current?.id)
         assertEquals(state, state.withMoved(QueueMove(3, 2, 0)))
         assertNull(moveInTree(emptyList(), 0, 0))
+    }
+
+    @Test
+    fun `a radio leaves the rest of the playing video`() {
+        fun radio(vararg ids: String) = PlayerState(ids.map(::track), index = 1).withRadio(listOf(track("r"))).queue.joinToString(" ") { it.id }
+        assertEquals("w#0 v#0 v#10 v#20 r", radio("w#0", "v#0", "v#10", "a", "v#20", "w#5"))
+        assertEquals("a b r", radio("a", "b", "v#0", "c"))
     }
 }

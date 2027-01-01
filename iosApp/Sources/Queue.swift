@@ -23,6 +23,9 @@ struct QueueView: View {
     @State private var upcomingTree: [QueueTreeRow] = []
     @State private var foldedHistory: Set<String> = []
     @State private var foldedUpcoming: Set<String> = []
+    /// The open video folded while it is held to be dragged, so that its songs go with it.
+    @State private var lifted: String?
+    @State private var lift: QueueLift = QueueLift()
 
     private static let nextID: String = "queue-next-up"
 
@@ -121,8 +124,7 @@ struct QueueView: View {
                     }
                     .modifier(QueueRowCard(track: row.track) {
                         if row.isVideo {
-                            QueueVideoMenu(video: row.track)
-                            ItemMenu(item: PlaybackKt.itemOf(track: row.track), app: app, player: player, showsAddToQueue: false, showsPlayNext: false)
+                            ItemMenu(item: PlaybackKt.itemOf(track: row.track), app: app, player: player, showsAddToQueue: false, showsPlayNext: false, splitVideo: row.track)
                         } else {
                             historyMenu(QueueEntry(row: row))
                         }
@@ -160,8 +162,12 @@ struct QueueView: View {
         }
         ForEach(upcomingTree, id: \.id) { (row: QueueTreeRow) in
             QueueTreeRowView(row: row, wide: wide, showsHandle: true)
+                .modifier(QueueVideoLift(isActive: row.isVideo && !player.isGuest, lift: lift) {
+                    fold(row)
+                })
                 .onTapGesture {
                     if row.isVideo {
+                        lifted = nil
                         foldedUpcoming.formSymmetricDifference([row.id])
                         withAnimation(.snappy) {
                             setUpcoming(upcoming)
@@ -170,10 +176,7 @@ struct QueueView: View {
                         player.jump(toUpcoming: Int(row.index))
                     }
                 }
-                .modifier(QueueRowCard(track: row.track) {
-                    if row.isVideo {
-                        QueueVideoMenu(video: row.track)
-                    }
+                .modifier(QueueRowCard(track: row.track, onPreview: row.isVideo ? { (shown: Bool) in lift.menuShown = shown } : nil) {
                     upcomingMenu(row)
                 })
                 // An icon, unlike the list's own delete action, which always reads "Delete".
@@ -218,7 +221,32 @@ struct QueueView: View {
 
     private func setUpcoming(_ tracks: [PlayerTrack]) {
         upcoming = tracks
-        upcomingTree = IosPlayer.shared.queueRows(tracks: tracks, folded: foldedUpcoming)
+        upcomingTree = IosPlayer.shared.queueRows(tracks: tracks, folded: lifted.map { (id: String) -> Set<String> in foldedUpcoming.union([id]) } ?? foldedUpcoming)
+    }
+
+    /// Folds an open video that is held, before the list lifts its row, and opens it again once it was dropped,
+    /// let go, or its menu is closed.
+    private func fold(_ row: QueueTreeRow) {
+        guard !row.isFolded else { return }
+        lifted = row.id
+        withAnimation(.snappy(duration: 0.2)) {
+            setUpcoming(upcoming)
+        }
+        lift.wait?.cancel()
+        lift.wait = Task { @MainActor in
+            // The list lifts a row, or opens its menu, half a second into the hold; a menu can turn into a drag.
+            try? await Task.sleep(for: .milliseconds(700))
+            var idle: Int = 0
+            while idle < 3 && !Task.isCancelled {
+                idle = lift.dragging || lift.menuShown ? 0 : idle + 1
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard !Task.isCancelled, lifted != nil else { return }
+            lifted = nil
+            withAnimation(.snappy) {
+                setUpcoming(upcoming)
+            }
+        }
     }
 
     /// Shown at once; the player's own answer is the same.
@@ -247,7 +275,8 @@ struct QueueView: View {
             },
             removal: player.isGuest ? nil : ItemRemoval(title: "remove_from_queue") {
                 removeUpcoming(QueueView.offsets(of: row))
-            }
+            },
+            splitVideo: row.isVideo ? row.track : nil
         )
     }
 
@@ -315,7 +344,34 @@ struct QueueView: View {
     }
 }
 
-/// What can be done to a split video as a whole, over its row's usual menu.
+/// What a held video's row is doing; not observed, as nothing is drawn from it.
+@MainActor
+final class QueueLift {
+    var dragging: Bool = false
+    var menuShown: Bool = false
+    var wait: Task<Void, Never>?
+}
+
+/// Tells when a video's row is held, a little before the list lifts it, and follows its drag.
+struct QueueVideoLift: ViewModifier {
+    let isActive: Bool
+    let lift: QueueLift
+    let onHold: () -> Void
+
+    func body(content: Content) -> some View {
+        if isActive {
+            content
+                .onRowDrag { (dragging: Bool) in
+                    lift.dragging = dragging
+                }
+                .simultaneousGesture(LongPressGesture(minimumDuration: 0.2).onEnded { (_: Bool) in onHold() })
+        } else {
+            content
+        }
+    }
+}
+
+/// What can be done to a split video as a whole.
 struct QueueVideoMenu: View {
     let video: PlayerTrack
 
@@ -354,29 +410,57 @@ struct QueueTreeRowView: View {
         if row.isVideo {
             QueueRow(track: row.track, wide: wide, showsHandle: showsHandle, folded: row.isFolded)
         } else if row.track.isInVideo {
-            QueueSongRow(track: row.track, wide: wide, showsHandle: showsHandle)
+            QueueSongRow(row: row, wide: wide, showsHandle: showsHandle)
         } else {
             QueueRow(track: row.track, wide: wide, showsHandle: showsHandle)
         }
     }
 }
 
-/// A song under its video: no cover, which is the video's, but a line that ties it to the others.
+/// The line from a video to one of its songs: down past it to the next, or round the corner to the last.
+struct QueueBranch: Shape {
+    let isFirst: Bool
+    let isLast: Bool
+    /// The room the list leaves over and under a row, which the line crosses to meet the next one's.
+    let gap: CGFloat
+
+    private static let x: CGFloat = 24
+    private static let corner: CGFloat = 8
+
+    func path(in rect: CGRect) -> Path {
+        let x: CGFloat = QueueBranch.x
+        let corner: CGFloat = QueueBranch.corner
+        // The first one's also crosses the room under the video's cover.
+        let top: CGFloat = rect.minY - gap * (isFirst ? 2 : 1)
+        var path: Path = Path()
+        path.move(to: CGPoint(x: x, y: top))
+        if !isLast {
+            path.addLine(to: CGPoint(x: x, y: rect.maxY + gap))
+            path.move(to: CGPoint(x: x, y: rect.midY - corner))
+        }
+        path.addLine(to: CGPoint(x: x, y: rect.midY - corner))
+        path.addQuadCurve(to: CGPoint(x: x + corner, y: rect.midY), control: CGPoint(x: x, y: rect.midY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+        return path
+    }
+}
+
+/// A song under its video: a branch in the place of the cover, which is the video's, and its text under the video's.
 struct QueueSongRow: View {
-    let track: PlayerTrack
+    let row: QueueTreeRow
     var wide: Bool = false
     var showsHandle: Bool = true
 
     @Environment(\.colorSchemeContrast) private var contrast: ColorSchemeContrast
 
+    private var track: PlayerTrack { row.track }
+
     var body: some View {
         HStack(spacing: Theme.Spacing.rowTextGap) {
-            Rectangle()
-                .fill(Color.white.opacity(0.25))
-                .frame(width: 2)
-                // Over the gap between the rows, so that the lines of a video's songs meet.
-                .padding(.vertical, -8)
-                .frame(width: Theme.Size.rowArtwork)
+            QueueBranch(isFirst: row.isFirst, isLast: row.isLast, gap: wide ? 4 : 8)
+                .stroke(Color.white.opacity(0.35), style: StrokeStyle(lineWidth: 2, lineCap: .butt, lineJoin: .round))
+                // As wide as the video's cover.
+                .frame(width: track.hasVideoFrame ? Theme.Size.rowArtwork * 16 / 9 : Theme.Size.rowArtwork)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: track.title)
@@ -391,7 +475,7 @@ struct QueueSongRow: View {
                         .lineLimit(1)
                 }
             }
-            .padding(.vertical, 4)
+            .padding(.vertical, 6)
             Spacer(minLength: 8)
             Text(verbatim: Theme.time(track.durationSeconds))
                 .font(Theme.Fonts.footnote)
@@ -449,6 +533,8 @@ struct QueueEntry: Identifiable {
 /// A held queue row shrinks to its song's card, as songs do everywhere else.
 struct QueueRowCard<Menu: View>: ViewModifier {
     let track: PlayerTrack
+    /// Told as the menu opens and closes.
+    var onPreview: ((Bool) -> Void)? = nil
     @ViewBuilder let menu: () -> Menu
 
     func body(content: Content) -> some View {
@@ -458,6 +544,8 @@ struct QueueRowCard<Menu: View>: ViewModifier {
                 menu()
             } preview: {
                 SongPreviewCard(item: PlaybackKt.itemOf(track: track), showsAlbumArrow: false)
+                    .onAppear { onPreview?(true) }
+                    .onDisappear { onPreview?(false) }
             }
     }
 }

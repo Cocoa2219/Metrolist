@@ -743,7 +743,7 @@ object IosPlayer {
             pageJob?.cancel()
             sourceQueue = radio
             status.title?.let { queueTitle.value = it }
-            mutate { it.withUpcomingCleared().withAdded(tracks) }
+            mutate { it.withRadio(tracks) }
         }
     }
 
