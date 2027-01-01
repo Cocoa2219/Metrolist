@@ -146,6 +146,7 @@ import com.metrolist.music.listentogether.ListenTogetherServers
 import com.metrolist.music.lyrics.LyricsProviderRegistry
 import com.metrolist.music.playback.DownloadAudioQualityKey
 import com.metrolist.music.playback.IosPlayerController
+import com.metrolist.music.playback.SkipWithinVideoKey
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.safeDataStoreEdit
 import kotlinx.coroutines.CoroutineScope
@@ -180,6 +181,8 @@ enum class BoolSetting(internal val key: Preferences.Key<Boolean>, internal val 
     // On by default on iOS only.
     AUTO_SKIP_NEXT_ON_ERROR(AutoSkipNextOnErrorKey, true),
     AUTO_DOWNLOAD_ON_LIKE(AutoDownloadOnLikeKey, false),
+    /** The default must match IosPlayer's. */
+    SKIP_WITHIN_VIDEO(SkipWithinVideoKey, true),
     KEEP_SCREEN_ON(KeepScreenOn, false),
     HIDE_EXPLICIT(HideExplicitKey, false),
     HIDE_VIDEO_SONGS(HideVideoSongsKey, false),

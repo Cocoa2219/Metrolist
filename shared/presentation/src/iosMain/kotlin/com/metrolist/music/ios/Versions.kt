@@ -15,6 +15,7 @@ import com.metrolist.music.lyrics.YouTubeSubtitleLyricsProvider
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.playback.IosPlayer
 import com.metrolist.music.playback.PlayerTrack
+import com.metrolist.music.playback.songStartOf
 import com.metrolist.music.playback.toMediaMetadata
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
@@ -56,8 +57,10 @@ fun hasVersions(track: PlayerTrack): Boolean = track.metadata?.let { it.uploadEn
 suspend fun songVersions(track: PlayerTrack): SongVersions {
     val metadata = track.toMediaMetadata()
     val chosen = chosenOriginal(track.id)
-    val original = originalOf(metadata) ?: if (isCover(track.title)) null else itemOf(track)
-    if (original == null) return SongVersions(null, isChosen = false, covers = listOf(itemOf(track)), others = emptyList())
+    // A song inside a video is no item of its own to list or play.
+    val item = itemOf(track).takeIf { songStartOf(track.id) == null }
+    val original = originalOf(metadata) ?: item.takeIf { !isCover(track.title) }
+    if (original == null) return SongVersions(null, isChosen = false, covers = listOfNotNull(item), others = emptyList())
 
     val title = LyricsUtils.cleanTitleForSearch(original.title).ifEmpty { original.title }
     val artists = original.artistNames
@@ -79,7 +82,7 @@ suspend fun songVersions(track: PlayerTrack): SongVersions {
             .distinctBy { it.id }
             .filter { it.id != original.id && it.id != track.id }
             .groupBy { versionKind(it, original.title, artists) }
-    val self = listOf(itemOf(track)).filter { track.id != original.id }
+    val self = listOfNotNull(item).filter { it.id != original.id }
     return SongVersions(original, chosen != null, covers = self + found[VersionKind.COVER].orEmpty().toItems(), others = found[VersionKind.OTHER].orEmpty().toItems())
 }
 
@@ -114,17 +117,21 @@ suspend fun chooseOriginal(trackId: String, original: Item?) {
     if (SharedDependencies.database.lyrics(trackId).first()?.provider != "Manual") refetchLyrics(trackId)
 }
 
-/** The song [metadata] covers: the one the user named, else for a cover the one its title names. */
+/** The song [metadata] covers: the one the user named, else for a cover or a song inside a video the one its title names. */
 internal suspend fun originalOf(metadata: MediaMetadata): Item? {
     chosenOriginal(metadata.id)?.let { return it }
-    if (!isCover(metadata.title)) return null
+    val inVideo = songStartOf(metadata.id) != null
+    if (!inVideo && !isCover(metadata.title)) return null
     synchronized(lock) { lastFound?.takeIf { it.first == metadata.id } }?.let { return it.second }
-    val artists = metadata.artists.map { it.name }
+    val uploaders = metadata.artists.map { it.name }
+    // A video can be the original artist's own, so its uploader may be the one looked for.
+    val artists = if (inVideo) emptyList() else uploaders
+    val title = if (inVideo) "${metadata.title} - ${uploaders.joinToString()}" else metadata.title
     val query = originalSongQuery(metadata.title, artists)
     // Some originals, and in some countries all of them, are there only as videos.
     val found =
         listOf(YouTube.SearchFilter.FILTER_SONG, YouTube.SearchFilter.FILTER_VIDEO).firstNotNullOfOrNull { filter ->
-            pickOriginal(metadata.title, artists, YouTube.search(query, filter).getOrThrow().items.filterIsInstance<SongItem>())
+            pickOriginal(title, artists, YouTube.search(query, filter).getOrThrow().items.filterIsInstance<SongItem>())
         }?.toItem()
     synchronized(lock) { lastFound = metadata.id to found }
     return found
@@ -136,10 +143,20 @@ internal fun MediaMetadata.withSongOf(original: Item): MediaMetadata {
     return copy(title = song.title, artists = song.artists, duration = song.duration.takeIf { it > 0 } ?: -1, album = song.album)
 }
 
+/** A song inside a video under the names its line of the tracklist gives. */
+internal fun MediaMetadata.withSongNames(): MediaMetadata {
+    if (songStartOf(id) == null) return this
+    val names = songNames(PlayerTrack(id, title, artists.joinToString { it.name }, thumbnailUrl))
+    return copy(title = names.title, artists = listOf(MediaMetadata.Artist(null, names.artist)))
+}
+
+internal fun MediaMetadata.withNamesSwapped(): MediaMetadata =
+    copy(title = artists.joinToString { it.name }, artists = listOf(MediaMetadata.Artist(null, title)))
+
 /** [found] for the original, without its times when they cannot fit the cover. */
 internal fun LyricsWithProvider.fittedTo(cover: MediaMetadata, original: Item): LyricsWithProvider {
-    // YouTube's own come by the cover's id.
-    if (provider == YouTubeLyricsProvider.name || provider == YouTubeSubtitleLyricsProvider.name) return this
+    // YouTube's own come by the cover's id, which a song inside a video does not have.
+    if (songStartOf(cover.id) == null && (provider == YouTubeLyricsProvider.name || provider == YouTubeSubtitleLyricsProvider.name)) return this
     val fits = cover.duration > 0 && original.durationSeconds > 0 && abs(cover.duration - original.durationSeconds) <= MAX_DURATION_DIFFERENCE
     return if (fits) this else copy(lyrics = lyricsPreview(lyrics))
 }

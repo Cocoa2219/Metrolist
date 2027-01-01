@@ -689,6 +689,11 @@ private struct PlayerSettingsPage: View {
                 isOn: settings.binding(BoolSetting.autoSkipNextOnError)
             )
             SettingsToggle(
+                "skip_within_video",
+                detail: "skip_within_video_desc",
+                isOn: settings.binding(BoolSetting.skipWithinVideo)
+            )
+            SettingsToggle(
                 "auto_download_on_like",
                 detail: "auto_download_on_like_desc",
                 isOn: settings.binding(BoolSetting.autoDownloadOnLike)

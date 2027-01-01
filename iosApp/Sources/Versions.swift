@@ -5,7 +5,6 @@ import SwiftUI
 /// stays on the song it was opened for, so that versions can be compared.
 struct VersionsSheet: View {
     @Environment(\.dismiss) private var dismiss: DismissAction
-    @Environment(PlayerModel.self) private var player: PlayerModel
     /// Kept as opened while the player moves on to other versions.
     @State private var track: PlayerTrack
     @State private var versions: SongVersions?
@@ -45,13 +44,6 @@ struct VersionsSheet: View {
         }
     }
 
-    /// Everything but the song the sheet was opened for.
-    private var queueable: [Item] {
-        guard let versions else { return [] }
-        let all: [Item] = [versions.original].compactMap { $0 } + versions.covers + versions.others
-        return all.filter { (item: Item) -> Bool in item.id != track.id }
-    }
-
     @ViewBuilder
     private var content: some View {
         if failed {
@@ -67,13 +59,6 @@ struct VersionsSheet: View {
                 originalSection(versions)
                 section("versions_covers", items: versions.covers)
                 section("versions_other", items: versions.others)
-                if !player.isGuest && !queueable.isEmpty {
-                    Button {
-                        ItemActions.addToQueue(queueable)
-                    } label: {
-                        Label("versions_queue_all", systemImage: "text.line.last.and.arrowtriangle.forward")
-                    }
-                }
             }
             .listStyle(.plain)
         } else {
@@ -127,6 +112,8 @@ struct VersionsSheet: View {
             ItemRow(item: item, showsAccessory: false)
         }
         .buttonStyle(.plain)
+        .songSwipeActions(item)
+        .songAccessibilityActions(item)
     }
 
     private func load() async {

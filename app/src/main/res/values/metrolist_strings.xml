@@ -1287,6 +1287,16 @@
     <string name="versions_original_not_found">Original not found</string>
     <string name="versions_choose_original">Choose original song</string>
     <string name="versions_detect_original">Detect automatically</string>
-    <string name="versions_queue_all">Add all versions to queue</string>
     <string name="versions_load_failed">Couldn\'t load versions</string>
+    <string name="tracklist">Tracklist</string>
+    <string name="tracklist_position">%1$s of %2$s</string>
+    <string name="tracklist_not_found">No tracklist found</string>
+    <string name="tracklist_not_found_desc">Neither the description nor the top comments list the songs in this video.</string>
+    <string name="tracklist_load_failed">Couldn\'t look for the tracklist</string>
+    <string name="tracklist_write">Write tracklist</string>
+    <string name="tracklist_write_hint">One song per line with its start time, such as “4:05 Coldplay - Fix You”. Leave empty to treat the video as one song.</string>
+    <string name="tracklist_write_invalid">No line has both a time and a title.</string>
+    <string name="tracklist_detect">Detect automatically</string>
+    <string name="skip_within_video">Skip between songs in a video</string>
+    <string name="skip_within_video_desc">Next and previous move through the tracklist of a long video before leaving it</string>
 </resources>

@@ -55,7 +55,7 @@ struct AppCommands: Commands {
             player?.next()
         }
         .keyboardShortcut(.rightArrow)
-        .disabled(player?.hasNext != true || isGuest)
+        .disabled(player?.canSkipForward != true || isGuest)
         Button("previous") {
             player?.previous()
         }
