@@ -131,6 +131,7 @@ final class NowPlayingSession {
     var showDetails: Bool = false
     var showSpeed: Bool = false
     var showComments: Bool = false
+    var showVersions: Bool = false
 
     /// The local audio route: this device, headphones, a Bluetooth or AirPlay speaker.
     private(set) var outputName: String = NowPlayingRouteRow.thisDeviceName
@@ -386,6 +387,13 @@ struct NowPlayingView: View {
             if let track: PlayerTrack = player.current {
                 CommentsSheet(videoId: track.id)
                     .id(track.id)
+            }
+        }
+        .sheet(isPresented: whileShown($session.showVersions)) {
+            if let track: PlayerTrack = player.current {
+                VersionsSheet(track: track)
+                    .environment(app)
+                    .environment(player)
             }
         }
         .playlistPickerSheet(inNowPlaying: true)
@@ -1793,6 +1801,13 @@ struct NowPlayingMoreMenu: View {
                 }
                 // The Listen Together host sets the speed.
                 .disabled(player.isGuest)
+                if VersionsKt.hasVersions(track: track) {
+                    Button {
+                        NowPlayingSession.shared.showVersions = true
+                    } label: {
+                        Label("versions", systemImage: "square.stack")
+                    }
+                }
                 if CommentsKt.hasComments(track: track) {
                     Button {
                         NowPlayingSession.shared.showComments = true

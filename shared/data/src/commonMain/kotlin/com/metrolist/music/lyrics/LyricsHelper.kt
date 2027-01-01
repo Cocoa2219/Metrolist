@@ -58,12 +58,13 @@ class LyricsHelper(
 
     /** The player and the playback service both ask when a song starts; they share one search. */
     suspend fun getLyrics(mediaMetadata: MediaMetadata): LyricsWithProvider {
-        val id = mediaMetadata.id
+        // With the title: a cover can be looked up under another song while the last search still runs.
+        val key = mediaMetadata.id to mediaMetadata.title
         val search = synchronized(searchesLock) {
-            searches.getOrPut(id) {
+            searches.getOrPut(key) {
                 searchScope.async(start = CoroutineStart.LAZY) { searchLyrics(mediaMetadata) }.also { search ->
                     search.invokeOnCompletion {
-                        synchronized(searchesLock) { if (searches[id] === search) searches.remove(id) }
+                        synchronized(searchesLock) { if (searches[key] === search) searches.remove(key) }
                     }
                 }
             }
@@ -211,7 +212,7 @@ class LyricsHelper(
         // Shared across instances, since each caller is injected its own helper.
         private val searchScope = CoroutineScope(SupervisorJob() + ioDispatcher)
         private val searchesLock = SynchronizedObject()
-        private val searches = mutableMapOf<String, Deferred<LyricsWithProvider>>()
+        private val searches = mutableMapOf<Pair<String, String>, Deferred<LyricsWithProvider>>()
     }
 }
 
