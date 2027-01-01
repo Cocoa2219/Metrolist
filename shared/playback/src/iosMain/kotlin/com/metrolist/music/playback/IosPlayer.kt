@@ -469,6 +469,9 @@ object IosPlayer {
                 .collect { wanted -> if (wanted) players.forEach { loaded -> loaded.currentItem?.let(IosEqualizer::process) } }
         }
         scope.launch {
+            IosEqualizer.sing.drop(1).collect { players.forEach { loaded -> loaded.currentItem?.let { IosEqualizer.process(it, renew = true) } } }
+        }
+        scope.launch {
             settings
                 .map {
                     it[DynamicBackgroundBeatKey] == true &&

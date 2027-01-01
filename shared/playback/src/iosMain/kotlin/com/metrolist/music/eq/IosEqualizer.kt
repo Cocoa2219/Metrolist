@@ -52,6 +52,15 @@ object IosEqualizer : EqualizerSink {
     /** Whether items get the tap without a profile too, for the Now Playing background's beat analysis. */
     val analysis = MutableStateFlow(false)
 
+    private val mutableSing = MutableStateFlow(0)
+
+    /** Singing along: 0 is off, anything else has the app's tap take the vocals off. A change needs a new tap. */
+    val sing: StateFlow<Int> = mutableSing.asStateFlow()
+
+    fun setSing(mode: Int) {
+        mutableSing.value = mode
+    }
+
     override fun applyProfile(parametricEQ: ParametricEQ) {
         mutableProfile.value =
             buildList {
@@ -81,12 +90,13 @@ object IosEqualizer : EqualizerSink {
     /**
      * Routes [item]'s audio through the tap when a profile is applied or the beat analysis is wanted.
      * An item that already has one keeps it: its tap follows the profile by itself and passes the
-     * audio on untouched once there is none.
+     * audio on untouched once there is none. With [renew] it gets a new one, as [sing] asks for.
      */
     @OptIn(ExperimentalForeignApi::class)
-    fun process(item: AVPlayerItem) {
+    fun process(item: AVPlayerItem, renew: Boolean = false) {
         val callbacks = tapCallbacks.toCPointer<MTAudioProcessingTapCallbacks>() ?: return
-        if (!(isEnabled() || analysis.value) || item.audioMix != null) return
+        if (renew) item.audioMix = null
+        if (!(isEnabled() || analysis.value || sing.value != 0) || item.audioMix != null) return
         // A stream's tracks are only known once its header has arrived.
         item.asset.loadTracksWithMediaType(AVMediaTypeAudio) { tracks, _ ->
             val track = tracks?.firstOrNull() as? AVAssetTrack ?: return@loadTracksWithMediaType
