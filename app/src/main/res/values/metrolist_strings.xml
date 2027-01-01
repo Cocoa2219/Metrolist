@@ -1287,5 +1287,6 @@
     <string name="versions_original_not_found">Original not found</string>
     <string name="versions_choose_original">Choose original song</string>
     <string name="versions_detect_original">Detect automatically</string>
+    <string name="versions_queue_all">Add all versions to queue</string>
     <string name="versions_load_failed">Couldn\'t load versions</string>
 </resources>

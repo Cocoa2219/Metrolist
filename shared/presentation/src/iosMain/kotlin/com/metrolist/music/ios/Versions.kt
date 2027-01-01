@@ -5,6 +5,8 @@ package com.metrolist.music.ios
 import co.touchlab.kermit.Logger
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.SongItem
+import com.metrolist.music.constants.PauseSearchHistoryKey
+import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.core.appSupportDirectory
 import com.metrolist.music.lyrics.LyricsUtils
 import com.metrolist.music.lyrics.LyricsWithProvider
@@ -14,6 +16,8 @@ import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.playback.IosPlayer
 import com.metrolist.music.playback.PlayerTrack
 import com.metrolist.music.playback.toMediaMetadata
+import com.metrolist.music.utils.dataStore
+import com.metrolist.music.utils.get
 import com.metrolist.music.viewmodels.VersionKind
 import com.metrolist.music.viewmodels.isCover
 import com.metrolist.music.viewmodels.originalSongQuery
@@ -63,6 +67,7 @@ suspend fun songVersions(track: PlayerTrack): SongVersions {
             "$song cover" to YouTube.SearchFilter.FILTER_SONG,
             "$song cover" to YouTube.SearchFilter.FILTER_VIDEO,
             song to YouTube.SearchFilter.FILTER_SONG,
+            song to YouTube.SearchFilter.FILTER_VIDEO,
             "$song live" to YouTube.SearchFilter.FILTER_VIDEO,
         ).map { (query, filter) -> async { YouTube.search(query, filter) } }.awaitAll()
     }
@@ -78,10 +83,21 @@ suspend fun songVersions(track: PlayerTrack): SongVersions {
     return SongVersions(original, chosen != null, covers = self + found[VersionKind.COVER].orEmpty().toItems(), others = found[VersionKind.OTHER].orEmpty().toItems())
 }
 
-/** Songs to name as the original. */
+/**
+ * Songs to name as the original, then videos: YouTube can leave the songs out altogether. Asked as the Search
+ * tab asks, signed in unless the search history is paused.
+ */
 @Throws(Throwable::class)
-suspend fun findOriginals(query: String): List<Item> =
-    YouTube.search(query, YouTube.SearchFilter.FILTER_SONG).getOrThrow().items.filterIsInstance<SongItem>().toItems()
+suspend fun findOriginals(query: String): List<Item> {
+    val recorded = !PlatformContext.INSTANCE.dataStore.get(PauseSearchHistoryKey, false)
+    val answers = coroutineScope {
+        listOf(YouTube.SearchFilter.FILTER_SONG, YouTube.SearchFilter.FILTER_VIDEO)
+            .map { filter -> async { YouTube.search(query, filter, recordSearchHistory = recorded) } }
+            .awaitAll()
+    }
+    if (answers.all { it.isFailure }) answers.first().getOrThrow()
+    return answers.flatMap { it.getOrNull()?.items.orEmpty() }.filterIsInstance<SongItem>().distinctBy { it.id }.toItems()
+}
 
 /** Plays [item] now in the current song's place; the queue goes on after it, and Previous returns to the song before. */
 fun playVersion(item: Item) {

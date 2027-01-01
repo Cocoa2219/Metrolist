@@ -32,17 +32,6 @@ struct VersionsSheet: View {
                         }
                         .accessibilityLabel(Text("close"))
                     }
-                    ToolbarItem(placement: .primaryAction) {
-                        if !player.isGuest {
-                            Button {
-                                ItemActions.addToQueue(queueable)
-                            } label: {
-                                Image(systemName: "text.line.last.and.arrowtriangle.forward")
-                            }
-                            .disabled(queueable.isEmpty)
-                            .accessibilityLabel(Text("add_to_queue"))
-                        }
-                    }
                 }
                 .navigationDestination(isPresented: $choosing) {
                     OriginalPicker(query: versions?.original?.title ?? track.title) { (item: Item) in
@@ -78,6 +67,13 @@ struct VersionsSheet: View {
                 originalSection(versions)
                 section("versions_covers", items: versions.covers)
                 section("versions_other", items: versions.others)
+                if !player.isGuest && !queueable.isEmpty {
+                    Button {
+                        ItemActions.addToQueue(queueable)
+                    } label: {
+                        Label("versions_queue_all", systemImage: "text.line.last.and.arrowtriangle.forward")
+                    }
+                }
             }
             .listStyle(.plain)
         } else {
