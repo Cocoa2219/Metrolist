@@ -40,6 +40,7 @@ import com.metrolist.music.db.entities.Song
 import com.metrolist.music.db.entities.SpeedDialItem
 import com.metrolist.music.extensions.filterVideoSongs
 import com.metrolist.music.extensions.toEnum
+import com.metrolist.music.models.youTubeId
 import com.metrolist.music.models.SimilarRecommendation
 import com.metrolist.music.utils.NetworkConnectivityObserver
 import com.metrolist.music.utils.SyncUtils
@@ -260,7 +261,7 @@ class HomeStateHolder(
         kotlinx.coroutines.coroutineScope {
             seeds.map { seed ->
                 launch(ioDispatcher) {
-                    val endpoint = YouTube.next(WatchEndpoint(videoId = seed.id)).getOrNull()?.relatedEndpoint
+                    val endpoint = YouTube.next(WatchEndpoint(videoId = youTubeId(seed.id))).getOrNull()?.relatedEndpoint
                     if (endpoint != null) {
                         YouTube.related(endpoint).onSuccess { page ->
                             val recommendations = page.songs
@@ -306,7 +307,7 @@ class HomeStateHolder(
                 val ytSimilarSongs = mutableListOf<Song>()
 
                 if (recentSong != null) {
-                    val endpoint = YouTube.next(WatchEndpoint(videoId = recentSong.id)).getOrNull()?.relatedEndpoint
+                    val endpoint = YouTube.next(WatchEndpoint(videoId = youTubeId(recentSong.id))).getOrNull()?.relatedEndpoint
                     if (endpoint != null) {
                         YouTube.related(endpoint).onSuccess { page ->
                             // Convert YouTube songs to local Song format if they exist in database
@@ -372,7 +373,7 @@ class HomeStateHolder(
             
             songSeeds.map { seed ->
                 launch(ioDispatcher) {
-                    val endpoint = YouTube.next(WatchEndpoint(videoId = seed.id)).getOrNull()?.relatedEndpoint
+                    val endpoint = YouTube.next(WatchEndpoint(videoId = youTubeId(seed.id))).getOrNull()?.relatedEndpoint
                     if (endpoint != null) {
                         YouTube.related(endpoint).onSuccess { page ->
                             page.playlists.forEach { playlist ->
@@ -504,7 +505,7 @@ class HomeStateHolder(
                 .filter { it.album != null }
                 .shuffled().take(3)
                 .mapNotNull { song ->
-                    val endpoint = YouTube.next(WatchEndpoint(videoId = song.id)).getOrNull()?.relatedEndpoint
+                    val endpoint = YouTube.next(WatchEndpoint(videoId = youTubeId(song.id))).getOrNull()?.relatedEndpoint
                         ?: return@mapNotNull null
                     val page = YouTube.related(endpoint).getOrNull() ?: return@mapNotNull null
                     SimilarRecommendation(

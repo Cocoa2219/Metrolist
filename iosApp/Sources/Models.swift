@@ -816,6 +816,11 @@ final class AppModel {
 @MainActor
 @Observable
 final class PlayerModel {
+    /// The one model, made by `MetrolistApp.init`. Never in a view's or scene's body: SwiftUI takes what the
+    /// initialiser reads for that body's own, so a change right after it ran the body again, which made another
+    /// model, without end.
+    static let shared: PlayerModel = PlayerModel()
+
     private(set) var state: PlayerState = IosPlayer.shared.state.value
     private(set) var current: PlayerTrack?
     /// Whether the current track's cover is a 16:9 video frame.
@@ -836,29 +841,16 @@ final class PlayerModel {
     /// The tracks a skip forward / back goes to, for the mini player's pager.
     private(set) var nextTrack: PlayerTrack?
     private(set) var previousTrack: PlayerTrack?
-    /// The songs inside the current track, when it is a long video with a known tracklist.
-    private(set) var tracklist: Tracklist?
-    /// The playing one of them; nil before the first.
-    private(set) var songIndex: Int?
-    /// The playing one as a track of its own, for its lyrics and versions; it cannot be queued.
-    private(set) var song: PlayerTrack?
-    /// Where each of them starts, in seconds.
-    private(set) var songStarts: [Double] = []
-    /// Whether the current track is long enough to hold several songs.
-    private(set) var mayHaveTracklist: Bool = false
+    /// Whether the current track is a whole video long enough to hold several songs.
+    private(set) var mayHoldSongs: Bool = false
     /// 0.5...2; not stored, so 1 at every launch. Listen Together and Connect can change it too.
     private(set) var speed: Float = 1
 
-    init() {
+    private init() {
         apply(IosPlayer.shared.state.value)
         Task { [weak self] in
             for await state in IosPlayer.shared.state {
                 self?.apply(state)
-            }
-        }
-        Task { [weak self] in
-            for await list in IosPlayer.shared.tracklist {
-                self?.apply(list)
             }
         }
         Task { [weak self] in
@@ -873,32 +865,6 @@ final class PlayerModel {
         }
     }
 
-    private func apply(_ list: Tracklist?) {
-        tracklist = list
-        songStarts = list.map { (found: Tracklist) -> [Double] in
-            found.entries.map { (entry: TracklistEntry) -> Double in Double(entry.startSeconds) }
-        } ?? []
-        // Rebuilt even at the same index: the list may have been rewritten.
-        songIndex = nil
-        song = nil
-        updateSong()
-    }
-
-    private func updateSong() {
-        var index: Int?
-        if let tracklist, let track: PlayerTrack = current, tracklist.trackId == track.id {
-            let found: Int = Int(tracklist.indexAt(seconds: state.positionSeconds))
-            index = found >= 0 ? found : nil
-        }
-        guard index != songIndex else { return }
-        songIndex = index
-        if let index, let track: PlayerTrack = current {
-            song = tracklist?.song(index: Int32(index), video: track, videoSeconds: state.durationSeconds)
-        } else {
-            song = nil
-        }
-    }
-
     private func apply(_ new: PlayerState) {
         state = new
         let track: PlayerTrack? = new.current
@@ -906,10 +872,9 @@ final class PlayerModel {
             current = track
             hasTrack = track != nil
         }
-        updateSong()
-        let long: Bool = TracklistsKt.mayHaveTracklist(state: new)
-        if long != mayHaveTracklist {
-            mayHaveTracklist = long
+        let long: Bool = TracklistsKt.mayHoldSongs(state: new)
+        if long != mayHoldSongs {
+            mayHoldSongs = long
         }
         if new.currentHasVideoFrame != currentHasVideoFrame {
             currentHasVideoFrame = new.currentHasVideoFrame
@@ -971,27 +936,6 @@ final class PlayerModel {
 
     var currentID: String? { current?.id }
 
-    /// What lyrics and versions are of: the song inside a long video, else the track.
-    var songOrTrack: PlayerTrack? { song ?? current }
-
-    /// The title to show for `track`: the playing song's when it is the current video.
-    func title(of track: PlayerTrack?) -> String {
-        guard let track else { return "" }
-        return track.id == currentID ? (song?.title ?? track.title) : track.title
-    }
-
-    /// The line under it: the artist, or the place in the tracklist and the video's title.
-    func subtitle(of track: PlayerTrack?) -> String? {
-        guard let track else { return nil }
-        guard track.id == currentID, let index: Int = songIndex else { return track.artist }
-        return String(format: String(localized: "tracklist_position"), String(index + 1), String(songStarts.count)) + " · " + track.title
-    }
-
-    /// Whether the Next button has a song or a track to go to.
-    var canSkipForward: Bool {
-        hasNext || (!songStarts.isEmpty && (songIndex ?? -1) + 1 < songStarts.count)
-    }
-
     /// Whether a track's artwork is shown 16:9; the current track follows `currentHasVideoFrame` so every spot agrees with Now Playing.
     func hasVideoFrame(_ track: PlayerTrack?) -> Bool {
         guard let track else { return false }
@@ -1034,31 +978,15 @@ final class PlayerModel {
         }
     }
 
-    /// The Next button: the next song inside a video with a tracklist, else the next track.
     func next() {
-        if !isGuest {
-            IosPlayer.shared.skipForward()
-        }
-    }
-
-    /// The Previous button, inside a video as `next()`.
-    func previous() {
-        if !isGuest {
-            IosPlayer.shared.skipBack()
-        }
-    }
-
-    /// The next track, past whatever songs the current one holds.
-    func skipToNext() {
         if !isGuest {
             IosPlayer.shared.next()
         }
     }
 
-    /// Plays the current track from `seconds`.
-    func play(from seconds: Int) {
+    func previous() {
         if !isGuest {
-            IosPlayer.shared.playFrom(seconds: Int32(seconds))
+            IosPlayer.shared.previous()
         }
     }
 
@@ -1168,15 +1096,6 @@ enum ItemActions {
         PlaybackKt.playSong(item: item)
     }
 
-    /// Plays another version of the current song in its place, keeping the queue. A guest suggests it instead.
-    static func playVersion(_ item: Item) {
-        if ListenTogetherModel.shared.isGuest {
-            ListenTogetherModel.shared.suggest(item)
-            return
-        }
-        VersionsKt.playVersion(item: item)
-    }
-
     /// Plays a song within the songs shown around it.
     static func play(_ item: Item, among siblings: [Item]) {
         let index: Int = siblings.firstIndex(of: item) ?? 0
@@ -1274,7 +1193,10 @@ enum ItemActions {
             return URL(string: "https://music.youtube.com/playlist?list=" + listId)
         }
         if item.kind == ItemKind.song {
-            return URL(string: "https://music.youtube.com/watch?v=" + item.id)
+            // A song inside a video is the video from its time: "id#245".
+            let parts: [Substring] = item.id.split(separator: "#")
+            let time: String = parts.count == 2 ? "&t=\(parts[1])s" : ""
+            return URL(string: "https://music.youtube.com/watch?v=" + String(parts.first ?? "") + time)
         } else if item.kind == ItemKind.artist {
             return URL(string: "https://music.youtube.com/channel/" + item.id)
         } else if item.kind == ItemKind.album {

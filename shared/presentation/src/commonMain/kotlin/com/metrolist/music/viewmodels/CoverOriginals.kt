@@ -2,8 +2,8 @@ package com.metrolist.music.viewmodels
 
 import com.metrolist.innertube.models.SongItem
 
-// Which song a cover's title names, and which search results are versions of a song.
-// ponytail: goes by titles alone, so a cover that does not call itself one reads as an original; the user can name the original.
+// Which song a cover's title names.
+// ponytail: goes by titles alone, so a cover that does not call itself one reads as an original.
 
 private const val STYLES = "(?:\\b(?:acoustic|piano|guitar|violin|drum|vocal|rock|metal|live|band|male|female|full|dance)\\s+)*"
 private const val AFTER_COVER = "(?:\\s+(?:version|ver\\.?|song|video|live|hd))*\\s*(?=$|[-–—|/:,.()\\[\\]【】])"
@@ -11,7 +11,6 @@ private const val AFTER_COVER = "(?:\\s+(?:version|ver\\.?|song|video|live|hd))*
 /** "cover by X", "cover" closing a part of the title or opening a bracket, or a Korean, Japanese or Chinese word for it; not "Cover Me Up". */
 private val COVER_MARK =
     Regex("$STYLES\\b(?:cover(?:ed)?\\s+by\\b[^)\\]】|]*|cover$AFTER_COVER)|(?<=[(\\[【])cover\\b|커버|カバー|歌ってみた|翻唱", RegexOption.IGNORE_CASE)
-private val LIVE_MARK = Regex("\\b(?:live|acoustic|unplugged|session)\\b|라이브|ライブ|现场", RegexOption.IGNORE_CASE)
 private val BRACKETED = Regex("[(\\[【]([^)\\]】]*)[)\\]】]")
 private val SEPARATOR = Regex("\\s-\\s|[–—|/:,~「」『』]")
 private val LATIN = Regex("[a-z]")
@@ -68,25 +67,4 @@ fun pickOriginal(title: String, coverArtists: List<String>, results: List<SongIt
     return songs.firstOrNull { song ->
         names(song.title).any(text::hasWords) && song.artists.any { artist -> names(artist.name).any(text::hasWords) }
     } ?: songs.firstOrNull { song -> !song.isVideoSong && names(song.title).any { it in parts } }
-}
-
-enum class VersionKind {
-    COVER,
-
-    /** The original artist's own: live, acoustic, remastered, the music video. */
-    OTHER,
-}
-
-/** How [item] is a version of the song [title] by [artists]; null when it is another song, or a mere re-upload. */
-fun versionKind(item: SongItem, title: String, artists: List<String>): VersionKind? {
-    val text = words(item.title)
-    if (names(title).none(text::hasWords)) return null
-    val originals = artists.flatMap(::names)
-    return when {
-        // The song is known here, so the word alone tells, wherever it stands.
-        isCover(item.title) || (text.hasWords("cover") && !words(title).hasWords("cover")) -> VersionKind.COVER
-        item.artists.any { artist -> names(artist.name).any { it in originals } } -> VersionKind.OTHER
-        LIVE_MARK.containsMatchIn(item.title) && originals.any(text::hasWords) -> VersionKind.OTHER
-        else -> null
-    }
 }

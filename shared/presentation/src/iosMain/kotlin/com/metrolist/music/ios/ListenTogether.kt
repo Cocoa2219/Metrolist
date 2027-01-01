@@ -3,6 +3,8 @@
 package com.metrolist.music.ios
 
 import com.metrolist.music.core.localizedString
+import com.metrolist.music.playback.toMediaMetadata
+import com.metrolist.music.playback.IosPlayer
 import com.metrolist.music.listentogether.ConnectionState
 import com.metrolist.music.listentogether.ListenTogetherEvent
 import com.metrolist.music.listentogether.RoomRole
@@ -226,7 +228,7 @@ fun transferHost(userId: String) = manager.transferHost(userId)
 
 /** For a guest: asks the host to queue the song. */
 fun suggestTrack(item: Item) {
-    val metadata = item.toMediaMetadata()
+    val metadata = IosPlayer.videoOf(trackOf(item)).toMediaMetadata()
     manager.suggestTrack(
         TrackInfo(
             id = metadata.id,

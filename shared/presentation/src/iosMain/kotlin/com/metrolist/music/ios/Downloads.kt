@@ -6,7 +6,10 @@ import co.touchlab.kermit.Logger
 import com.metrolist.music.constants.AutoDownloadOnLikeKey
 import com.metrolist.music.core.PlatformContext
 import com.metrolist.music.db.entities.SongEntity
+import com.metrolist.music.models.youTubeId
 import com.metrolist.music.playback.DownloadState
+import com.metrolist.music.playback.IosPlayer
+import com.metrolist.music.playback.toMediaMetadata
 import com.metrolist.music.utils.dataStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -66,14 +69,15 @@ fun download(items: List<Item>) {
                     Logger.w(e, "Downloads") { "The songs of ${item.id} could not be fetched for download" }
                     emptyList()
                 }
-            tracks.filter { it.kind == ItemKind.SONG }.forEach { repository.download(it.toMediaMetadata()) }
+            // A song inside a video plays from the download of the video.
+            tracks.filter { it.kind == ItemKind.SONG }.map { IosPlayer.videoOf(trackOf(it)).toMediaMetadata() }.distinctBy { it.id }.forEach { repository.download(it) }
         }
     }
 }
 
 /** Deletes a downloaded song's file, or stops its download. */
 fun removeDownload(id: String) {
-    scope.launch { repository.remove(id) }
+    scope.launch { repository.remove(youTubeId(id)) }
 }
 
 fun removeAllDownloads() {
@@ -93,6 +97,6 @@ fun downloadsSizeBytes(): Long =
 internal fun autoDownloadLiked(song: SongEntity) {
     if (!song.liked) return
     scope.launch {
-        if (PlatformContext.INSTANCE.dataStore.data.first()[AutoDownloadOnLikeKey] == true) repository.download(song.id)
+        if (PlatformContext.INSTANCE.dataStore.data.first()[AutoDownloadOnLikeKey] == true) repository.download(youTubeId(song.id))
     }
 }

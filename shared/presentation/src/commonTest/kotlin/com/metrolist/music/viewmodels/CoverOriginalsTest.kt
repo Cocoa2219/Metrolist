@@ -8,7 +8,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-class CoverVersionsTest {
+class CoverOriginalsTest {
     private fun song(title: String, artist: String) =
         SongItem(id = "$title/$artist", title = title, artists = listOf(Artist(name = artist, id = null)), thumbnail = "")
 
@@ -50,17 +50,5 @@ class CoverVersionsTest {
         val original = song("밤편지 (Through the Night)", "IU (아이유)")
         assertEquals(original, pickOriginal("아이유 - 밤편지 커버", listOf("Jane"), listOf(original)))
         assertEquals(original, pickOriginal("IU - Through the Night (cover by Jane)", listOf("Jane"), listOf(original)))
-    }
-
-    @Test
-    fun `versions are covers or the artist's own but not other songs or re-uploads`() {
-        fun kind(title: String, artist: String) = versionKind(song(title, artist), "Fix You", listOf("Coldplay"))
-        assertEquals(VersionKind.COVER, kind("Fix You (Coldplay cover)", "Jane"))
-        assertEquals(VersionKind.COVER, kind("COLDPLAY - FIX YOU | JANE LIVE COVER #music", "Some Channel"))
-        assertEquals(VersionKind.OTHER, kind("Fix You (Live in Buenos Aires)", "Coldplay"))
-        assertEquals(VersionKind.OTHER, kind("Coldplay - Fix You (Live 2012)", "BBC"))
-        assertNull(kind("Coldplay - Fix You (Lyrics)", "Some Channel"))
-        assertNull(kind("Yellow (Coldplay cover)", "Jane"))
-        assertNull(kind("Yellow", "Coldplay"))
     }
 }

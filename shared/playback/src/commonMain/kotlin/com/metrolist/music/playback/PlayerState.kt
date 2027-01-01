@@ -1,6 +1,9 @@
 package com.metrolist.music.playback
 
 import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.models.isSongInVideo
+import com.metrolist.music.models.songStartOf
+import com.metrolist.music.models.youTubeId
 import kotlin.random.Random
 
 data class PlayerTrack(
@@ -20,6 +23,15 @@ data class PlayerTrack(
 
     /** True when the artwork is a 16:9 video frame; other video-typed tracks (uploads) carry a square cover. */
     val hasVideoFrame: Boolean get() = isVideo && hasFrameArtwork
+
+    /** Whether this is a part of a long video, which the player plays as a song of its own. */
+    val isInVideo: Boolean get() = isSongInVideo(id)
+
+    /** The second of the stream this track starts at; 0 unless [isInVideo]. */
+    val startSeconds: Int get() = songStartOf(id) ?: 0
+
+    /** What YouTube, the cache and the downloads know the stream by. */
+    val streamId: String get() = youTubeId(id)
 
     internal val hasFrameArtwork: Boolean get() = artworkUrl?.contains("ytimg.com/vi") == true
 }
@@ -53,7 +65,7 @@ data class PlayerState(
 
     /** [PlayerTrack.hasVideoFrame] of the current track, with [knownVideo] applied. */
     val currentHasVideoFrame: Boolean
-        get() = current?.let { it.hasFrameArtwork && (knownVideo[it.id] ?: it.isVideo) } == true
+        get() = current?.let { it.hasFrameArtwork && (knownVideo[it.streamId] ?: it.isVideo) } == true
 }
 
 internal fun PlayerState.withPlayNext(tracks: List<PlayerTrack>): PlayerState =

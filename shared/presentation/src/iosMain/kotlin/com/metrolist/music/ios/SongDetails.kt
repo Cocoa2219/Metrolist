@@ -2,9 +2,12 @@ package com.metrolist.music.ios
 
 import com.metrolist.innertube.YouTube
 import com.metrolist.music.core.toEpochMillisUtc
+import com.metrolist.music.models.isSongInVideo
 import com.metrolist.music.models.toMediaMetadata
+import com.metrolist.music.models.youTubeId
 import com.metrolist.music.playback.IosPlayer
 import com.metrolist.music.playback.IosPlayerController
+import kotlinx.coroutines.flow.first
 
 // The song details sheet: what the library and the stored stream know about one song.
 
@@ -36,7 +39,7 @@ data class SongFormat(
 suspend fun songDetails(id: String): SongDetails {
     val database = SharedDependencies.database
     val song = database.getSongById(id)
-    val format = song?.format
+    val format = if (isSongInVideo(id)) database.format(youTubeId(id)).first() else song?.format
     return SongDetails(
         item = song?.toItem(),
         playCount = database.getEventCountForSong(id),
@@ -51,6 +54,8 @@ suspend fun songDetails(id: String): SongDetails {
 /** Android's Refetch: the song's title, artists, album and artwork again from YouTube Music. False when there was nothing to update. */
 @Throws(Throwable::class)
 suspend fun refetchSong(id: String): Boolean {
+    // YouTube Music knows nothing of a part of a video.
+    if (isSongInVideo(id)) return false
     val database = SharedDependencies.database
     val song = database.getSongById(id) ?: return false
     val fresh = YouTube.queue(listOf(id)).getOrThrow().firstOrNull() ?: return false

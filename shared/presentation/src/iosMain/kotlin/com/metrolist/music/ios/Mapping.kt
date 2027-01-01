@@ -6,7 +6,9 @@ import com.metrolist.music.db.entities.ArtistEntity
 import com.metrolist.music.db.entities.LocalItem
 import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.db.entities.Song
+import com.metrolist.music.models.isSongInVideo
 import com.metrolist.music.models.toMediaMetadata
+import com.metrolist.music.models.youTubeId
 
 // Library rows as the flat items of the SwiftUI screens.
 
@@ -20,17 +22,18 @@ internal fun videoFrameUrl(id: String, thumbnail: String?): String =
 internal fun Song.toItem(): Item {
     // A video row can be stored with a square crop of its frame; it gets the frame itself.
     val framed = song.isVideo && !song.isEpisode && !song.isLocal && !song.isUploaded && song.uploadEntityId == null
-    val thumbnail = if (framed) videoFrameUrl(id, thumbnailUrl) else thumbnailUrl
+    val thumbnail = if (framed) videoFrameUrl(youTubeId(id), thumbnailUrl) else thumbnailUrl
     val metadata = toMediaMetadata().let { if (framed) it.copy(thumbnailUrl = thumbnail) else it }
     val artist = metadata.artists.firstOrNull()
     return Item(
-        id, ItemKind.SONG, title, metadata.artists.joinToString { it.name }.ifEmpty { null }, thumbnail, song.explicit,
+        id, ItemKind.SONG, title, metadata.artists.joinToString { it.name }.ifEmpty { if (isSongInVideo(id)) metadata.album?.title else null }, thumbnail, song.explicit,
         // The database stores -1 for an unknown duration.
         durationSeconds = song.duration.coerceAtLeast(0),
         artist = artist?.name,
         artistId = ArtistEntity.pageId(artist?.id),
         album = metadata.album?.title,
-        albumId = metadata.album?.id,
+        // A song inside a video has the video for its album, which has no page.
+        albumId = metadata.album?.id.takeUnless { isSongInVideo(id) },
         year = song.year,
         metadata = metadata,
         isVideo = song.isVideo,
