@@ -1,5 +1,7 @@
 import Accelerate
 import AudioToolbox
+import AVFoundation
+import Darwin
 import Shared
 import SwiftUI
 import Synchronization
@@ -106,7 +108,8 @@ struct SingTap {
             }
         }
         unitCount = made
-        guard made == 1 || made == channels else {
+        // One unit for both channels, or one for each.
+        guard made > 0, made * units[0].channels == channels else {
             free()
             return nil
         }
