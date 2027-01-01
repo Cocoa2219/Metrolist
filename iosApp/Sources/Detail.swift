@@ -398,12 +398,13 @@ final class DetailDownloadStore {
     }
 
     func isDownloaded(_ id: String) -> Bool {
-        states[id] == DownloadState.completed
+        state(id) == DownloadState.completed
     }
 
     /// The state of one song's download; nil for a song that is not downloaded or on its way.
+    /// A song inside a video ("id#245") plays from the download of the video.
     func state(_ id: String) -> DownloadState? {
-        states[id]
+        states[id] ?? states[String(id.prefix { (character: Character) -> Bool in character != "#" })]
     }
 
     /// Follows the albums and library playlists whose every song is downloaded.
@@ -422,7 +423,7 @@ final class DetailDownloadStore {
         var done: Int = 0
         var failed: Bool = false
         for id in ids {
-            guard let state: DownloadState = states[id] else { continue }
+            guard let state: DownloadState = state(id) else { continue }
             switch state {
             case .queued, .downloading, .removing: return Status.running
             case .completed: done += 1

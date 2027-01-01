@@ -1,59 +1,105 @@
 package com.metrolist.music.playback
 
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.models.songInVideoId
 import kotlinx.serialization.Serializable
 
 // The songs inside one long video (a compilation, a concert), as its description or a comment times them.
 
-/** Whether next and previous go from song to song inside a video that has a [Tracklist]. iOS only. */
-val SkipWithinVideoKey = booleanPreferencesKey("skipWithinVideo")
+/** Whether a long video is split into its songs when it plays. iOS only. */
+val SplitLongVideosKey = booleanPreferencesKey("splitLongVideos")
 
 @Serializable
 data class TracklistEntry(val startSeconds: Int, val title: String)
 
-data class Tracklist(
-    val trackId: String,
-    val entries: List<TracklistEntry>,
-    /** Written by the user. */
-    val isManual: Boolean = false,
-) {
-    /** The entry playing at [seconds]; -1 before the first. A seek can land a little before its target, which counts as there. */
-    fun indexAt(seconds: Double): Int = entries.indexOfLast { it.startSeconds <= seconds + SEEK_SLACK }
+private val NAME_SEPARATOR = Regex("\\s[-–—]\\s")
 
-    /** Where Next goes from [seconds]; null past the last song. */
-    fun nextStart(seconds: Double): Int? = entries.getOrNull(indexAt(seconds) + 1)?.startSeconds
-
-    /** Where Previous goes from [seconds]: the song's start, or the song before when it has only just begun; null before the first. */
-    fun previousStart(seconds: Double): Int? {
-        val index = indexAt(seconds)
-        val current = entries.getOrNull(index) ?: return null
-        return if (seconds - current.startSeconds > RESTART_AFTER) current.startSeconds else entries.getOrNull(index - 1)?.startSeconds
-    }
-
-    /** The entry at [index] as a track of its own, for its lyrics; it cannot be played. */
-    fun song(index: Int, video: PlayerTrack, videoSeconds: Double): PlayerTrack? {
-        val entry = entries.getOrNull(index) ?: return null
-        val end = entries.getOrNull(index + 1)?.startSeconds?.toDouble() ?: videoSeconds
-        return PlayerTrack(
-            id = "$trackId$SONG_MARK${entry.startSeconds}",
-            title = entry.title,
-            artist = video.artist,
-            artworkUrl = video.artworkUrl,
-            durationSeconds = (end - entry.startSeconds).coerceAtLeast(0.0),
-        )
-    }
-
-    private companion object {
-        const val SEEK_SLACK = 1.0
-        const val RESTART_AFTER = 3.0
+/**
+ * The entries as tracks of their own inside [video], [videoSeconds] long. A line mostly reads "Artist - Title";
+ * it is taken the other way round when the second names repeat more, as artists do. A line with one name is a title.
+ */
+fun List<TracklistEntry>.toSongs(video: PlayerTrack, videoSeconds: Double): List<PlayerTrack> {
+    val names = map { it.title.split(NAME_SEPARATOR, limit = 2).map(String::trim) }
+    fun repeats(side: Int): Int = names.filter { it.size == 2 }.map { it[side].lowercase() }.let { it.size - it.distinct().size }
+    val artistSide = if (repeats(1) > repeats(0)) 1 else 0
+    return mapIndexed { index, entry ->
+        val end = getOrNull(index + 1)?.startSeconds ?: videoSeconds.toInt()
+        val parts = names[index].takeIf { it.size == 2 && it.none(String::isEmpty) }
+        MediaMetadata(
+            id = songInVideoId(video.id, entry.startSeconds),
+            title = parts?.get(1 - artistSide) ?: entry.title,
+            artists = listOfNotNull(parts?.get(artistSide)?.let { MediaMetadata.Artist(null, it) }),
+            duration = (end - entry.startSeconds).coerceAtLeast(1),
+            thumbnailUrl = video.artworkUrl,
+            album = MediaMetadata.Album(video.id, video.title),
+            musicVideoType = video.metadata?.musicVideoType,
+            explicit = video.isExplicit,
+        ).toPlayerTrack()
     }
 }
 
-// No YouTube id has a "#".
-private const val SONG_MARK = '#'
+/** The video a song is in, as far as the song tells. */
+internal fun PlayerTrack.videoOfSong(): PlayerTrack =
+    MediaMetadata(
+        id = streamId,
+        title = metadata?.album?.title ?: album ?: title,
+        artists = emptyList(),
+        duration = -1,
+        thumbnailUrl = artworkUrl,
+        musicVideoType = metadata?.musicVideoType,
+        explicit = isExplicit,
+    ).toPlayerTrack()
 
-/** The second a song inside a video starts at, from its id; null for any other track's id. */
-fun songStartOf(id: String): Int? = if (SONG_MARK in id) id.substringAfterLast(SONG_MARK).toIntOrNull() else null
+/** Puts [songs] in the place of the current track, the video they are in; what plays goes on playing. */
+internal fun PlayerState.withSplit(songs: List<PlayerTrack>): PlayerState {
+    val video = current ?: return this
+    if (songs.isEmpty() || songs.any { it.streamId != video.id }) return this
+    // Before the first song the first is taken to play.
+    val playing = songs.indexOfLast { it.startSeconds <= positionSeconds }.coerceAtLeast(0)
+    val unshuffledAt = unshuffledQueue.indexOf(video)
+    return copy(
+        queue = queue.take(index) + songs + queue.drop(index + 1),
+        unshuffledQueue = if (unshuffledAt < 0) unshuffledQueue else unshuffledQueue.take(unshuffledAt) + songs + unshuffledQueue.drop(unshuffledAt + 1),
+        index = index + playing,
+        positionSeconds = (positionSeconds - songs[playing].startSeconds).coerceAtLeast(0.0),
+        durationSeconds = songs[playing].durationSeconds,
+    )
+}
+
+/** A queue with its songs inside videos put back together: each run of songs of one video is that video again. */
+internal class JoinedQueue(tracks: List<PlayerTrack>, video: (PlayerTrack) -> PlayerTrack) {
+    val queue: List<PlayerTrack>
+
+    /** Where each entry of the original queue is in [queue]. */
+    private val places: IntArray
+
+    init {
+        val joined = mutableListOf<PlayerTrack>()
+        places = IntArray(tracks.size)
+        tracks.forEachIndexed { index, track ->
+            val goesOn = track.isInVideo && index > 0 && tracks[index - 1].let { it.isInVideo && it.streamId == track.streamId }
+            if (!goesOn) joined += if (track.isInVideo) video(track) else track
+            places[index] = joined.lastIndex
+        }
+        queue = joined
+    }
+
+    fun placeOf(index: Int): Int = places.getOrElse(index) { if (index < 0) index else queue.size }
+}
+
+/** The state as Connect and Listen Together know it, which play whole videos only; [joined] is made of its queue. */
+internal fun PlayerState.whole(joined: JoinedQueue, joinedUnshuffled: JoinedQueue): PlayerState {
+    val place = joined.placeOf(index)
+    val inVideo = current?.isInVideo == true
+    return copy(
+        queue = joined.queue,
+        unshuffledQueue = joinedUnshuffled.queue,
+        index = place,
+        positionSeconds = positionSeconds + (current?.startSeconds ?: 0),
+        durationSeconds = if (inVideo) joined.queue.getOrNull(place)?.durationSeconds ?: 0.0 else durationSeconds,
+    )
+}
 
 private val TIME = Regex("(?:(\\d{1,2}):)?(\\d{1,3}):([0-5]\\d)(?![\\d:])")
 private val LINK = Regex("https?://\\S+")

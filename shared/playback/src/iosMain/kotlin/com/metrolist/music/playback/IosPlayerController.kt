@@ -11,6 +11,7 @@ import com.metrolist.music.db.entities.Song
 import com.metrolist.music.db.entities.SongEntity
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.toMediaMetadata
+import com.metrolist.music.models.youTubeId
 import com.metrolist.music.playback.queues.Queue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -39,16 +40,20 @@ import platform.MediaPlayer.MPRemoteCommandHandlerStatusSuccess
  * Connect and Listen Together drive this device through it. [playQueue] with a shuffle and
  * [startRadioSeamlessly] are the app's own and go where the app plays.
  *
+ * It tells them of whole videos only, see [IosPlayer.whole]; the library is told of the songs inside them.
+ *
  * ponytail: iOS has no user queue, cast, pitch or network-wait state, so those members are constant.
  */
 object IosPlayerController : PlayerController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val player = IosPlayer
-    private val current get() = player.localState.value
+    private val current get() = player.whole(player.localState.value)
+    private val whole: StateFlow<PlayerState> =
+        player.localState.map { player.whole(it) }.stateIn(scope, SharingStarted.Eagerly, player.whole(player.localState.value))
 
     /** [transform] only runs when [key] changes, not on every position tick. */
     private fun <K, T> derive(key: (PlayerState) -> K, transform: (K) -> T): StateFlow<T> =
-        player.localState.map(key).distinctUntilChanged().map(transform)
+        whole.map(key).distinctUntilChanged().map(transform)
             .stateIn(scope, SharingStarted.Eagerly, transform(key(current)))
 
     private fun <T> derive(value: (PlayerState) -> T): StateFlow<T> = derive(value) { it }
@@ -56,11 +61,11 @@ object IosPlayerController : PlayerController {
     override val mediaMetadata = derive({ it.current }) { it?.toMediaMetadata() }
     override val currentSong: StateFlow<Song?> = stored { song(it) }
     override val currentLyrics: StateFlow<LyricsEntity?> = stored { lyrics(it) }
-    override val currentFormat: StateFlow<FormatEntity?> = stored { format(it) }
+    override val currentFormat: StateFlow<FormatEntity?> = stored { format(it?.let(::youTubeId)) }
 
     /** The current track's row in the library. */
     private fun <T> stored(row: MusicDatabase.(String?) -> Flow<T?>): StateFlow<T?> =
-        combine(player.database, mediaMetadata) { database, metadata -> database to metadata?.id }
+        combine(player.database, player.localState.map { it.current?.id }.distinctUntilChanged()) { database, id -> database to id }
             .flatMapLatest { (database, id) ->
                 if (database == null) {
                     flowOf(null)
@@ -100,7 +105,8 @@ object IosPlayerController : PlayerController {
     override val events: Flow<PlayerEvent> get() = player.events
 
     override val currentMediaId: String? get() = mediaMetadata.value?.id
-    override val positionMs: Long get() = (player.livePositionSeconds * 1000).toLong()
+    override val positionMs: Long
+        get() = ((player.livePositionSeconds + (player.localState.value.current?.startSeconds ?: 0)) * 1000).toLong()
     override val durationMs: Long? get() = current.durationSeconds.takeIf { it > 0 }?.let { (it * 1000).toLong() }
     override var playWhenReady: Boolean
         // A load paused meanwhile opens paused: it must read as paused, so that a resume reaches the player.
@@ -149,7 +155,7 @@ object IosPlayerController : PlayerController {
 
     override fun stop() = player.local { player.stop() }
 
-    override fun seekTo(position: Long) = player.local { player.seek(position / 1000.0) }
+    override fun seekTo(position: Long) = player.local { player.seekInVideo(position / 1000.0) }
 
     override fun seekToNext() {
         player.local { player.next() }
@@ -159,7 +165,7 @@ object IosPlayerController : PlayerController {
     override fun seekToPrevious() = player.local { seekToPreviousHere() }
 
     private fun seekToPreviousHere() {
-        val state = current
+        val state = player.localState.value
         if (state.positionSeconds > 3 || state.index <= 0) {
             player.seek(0.0)
             player.resume()
@@ -187,15 +193,15 @@ object IosPlayerController : PlayerController {
     override fun clearUserQueue() = Unit
 
     override fun skipToQueueItem(index: Int) {
-        if (!blocked) player.local { player.jumpTo(index) }
+        if (!blocked) player.local { player.joinAll(); player.jumpTo(index) }
     }
 
     override fun moveQueueItem(from: Int, to: Int, toUserQueue: Boolean) {
-        if (!blocked) player.local { player.moveQueueItem(from, to) }
+        if (!blocked) player.local { player.joinAll(); player.moveQueueItem(from, to) }
     }
 
     override fun restoreQueueItem(index: Int, item: MediaMetadata) {
-        if (!blocked) player.local { player.edit { it.withInserted(index, listOf(item.toPlayerTrack())) } }
+        if (!blocked) player.local { player.joinAll(); player.edit { it.withInserted(index, listOf(item.toPlayerTrack())) } }
     }
 
     override fun itemAt(index: Int): MediaMetadata? = current.withShuffle(false).queue.getOrNull(index)?.toMediaMetadata()
@@ -220,11 +226,14 @@ object IosPlayerController : PlayerController {
 
     override fun insertItems(index: Int, items: List<MediaMetadata>) {
         val tracks = items.map { it.toPlayerTrack() }
+        player.joinAll()
         player.edit { state -> state.editUnshuffled { it.withInserted(index, tracks) } }
     }
 
-    override fun removeItems(fromIndex: Int, toIndex: Int) =
+    override fun removeItems(fromIndex: Int, toIndex: Int) {
+        player.joinAll()
         player.edit { state -> state.editUnshuffled { it.withRemovedRange(fromIndex, toIndex) } }
+    }
 
     override fun clearQueue() = player.local { player.stop() }
 
@@ -239,12 +248,12 @@ object IosPlayerController : PlayerController {
     var onEpisodeSaved: ((SongEntity, String?) -> Unit)? = null
 
     override fun toggleLike() {
-        val track = current.current ?: return
+        val track = player.localState.value.current ?: return
         toggleLike(track.toMediaMetadata())
     }
 
     override fun toggleLibrary() {
-        current.current?.let { toggleLibrary(it.toMediaMetadata()) }
+        player.localState.value.current?.let { toggleLibrary(it.toMediaMetadata()) }
     }
 
     /** Likes or unlikes [song] in the library, as MusicService.toggleLike does; a song the library does not have is stored first. */

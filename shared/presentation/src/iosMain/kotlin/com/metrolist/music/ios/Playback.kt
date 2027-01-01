@@ -2,6 +2,7 @@ package com.metrolist.music.ios
 
 import com.metrolist.innertube.models.WatchEndpoint
 import com.metrolist.music.db.entities.ArtistEntity
+import com.metrolist.music.models.youTubeId
 import com.metrolist.music.playback.IosPlayer
 import com.metrolist.music.playback.IosPlayerController
 import com.metrolist.music.playback.PlayerTrack
@@ -40,7 +41,7 @@ private fun playSongs(items: List<Item>, startIndex: Int, shuffled: Boolean?) {
 fun playSong(item: Item) {
     if (item.kind != ItemKind.SONG) return playItems(listOf(item), 0)
     val metadata = item.toMediaMetadata()
-    IosPlayerController.playQueue(YouTubeQueue(WatchEndpoint(videoId = metadata.id), metadata), null)
+    IosPlayerController.playQueue(YouTubeQueue(WatchEndpoint(videoId = youTubeId(metadata.id)), metadata), null)
 }
 
 /** Start radio from a menu: the song already in the player keeps playing, and its radio replaces what follows. */

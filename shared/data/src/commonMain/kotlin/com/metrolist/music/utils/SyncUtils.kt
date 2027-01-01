@@ -36,6 +36,7 @@ import com.metrolist.music.db.entities.PodcastEntity
 import com.metrolist.music.db.entities.SetVideoIdEntity
 import com.metrolist.music.db.entities.SongEntity
 import com.metrolist.music.extensions.collectLatest
+import com.metrolist.music.models.isSongInVideo
 import com.metrolist.music.models.toMediaMetadata
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -780,10 +781,13 @@ class SyncUtils(
             return@withContext
         }
 
-        withRetry {
-            YouTube.likeVideo(s.id, s.liked)
-        }.onFailure { e ->
-            Logger.e("Failed to like song on YouTube: ${s.id}", e)
+        // YouTube cannot like a part of a video.
+        if (!isSongInVideo(s.id)) {
+            withRetry {
+                YouTube.likeVideo(s.id, s.liked)
+            }.onFailure { e ->
+                Logger.e("Failed to like song on YouTube: ${s.id}", e)
+            }
         }
 
         if (lastfmSendLikes) {
@@ -1801,12 +1805,14 @@ class SyncUtils(
         playlistId: String,
         songIds: List<String>,
     ) {
-        if (songIds.isEmpty()) return
+        // Songs inside videos stay on this device: the sync keeps rows YouTube never had.
+        val youTubeSongs = songIds.filterNot(::isSongInVideo)
+        if (youTubeSongs.isEmpty()) return
         markPlaylistModifying(playlistId)
         syncScope.launch {
             try {
                 val confirmed = mutableListOf<String>()
-                songIds.forEach { songId ->
+                youTubeSongs.forEach { songId ->
                     try {
                         runQueuedPlaylistEdit {
                             YouTube.addToPlaylist(browseId, songId).getOrThrow()
@@ -1861,6 +1867,7 @@ class SyncUtils(
         playlistId: String,
         getSetVideoId: suspend () -> String?
     ) {
+        if (isSongInVideo(songId)) return
         markPlaylistModifying(playlistId)
         syncScope.launch {
             try {

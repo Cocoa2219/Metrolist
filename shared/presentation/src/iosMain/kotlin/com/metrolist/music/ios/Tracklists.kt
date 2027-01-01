@@ -5,21 +5,21 @@ package com.metrolist.music.ios
 import co.touchlab.kermit.Logger
 import com.metrolist.innertube.YouTube
 import com.metrolist.music.core.appSupportDirectory
+import com.metrolist.music.models.isSongInVideo
+import com.metrolist.music.models.songInVideoId
 import com.metrolist.music.playback.IosPlayer
+import com.metrolist.music.playback.IosPlayerController
 import com.metrolist.music.playback.PlayerState
 import com.metrolist.music.playback.PlayerTrack
-import com.metrolist.music.playback.Tracklist
 import com.metrolist.music.playback.TracklistEntry
 import com.metrolist.music.playback.parseTracklist
 import com.metrolist.music.playback.parseWrittenTracklist
-import com.metrolist.music.playback.songStartOf
 import com.metrolist.music.playback.toText
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,9 +39,9 @@ import platform.Foundation.stringWithContentsOfFile
 import platform.Foundation.writeToFile
 import kotlin.math.max
 
-// Finds the songs inside the long video that plays, and keeps what the user wrote about them.
+// Finds the songs inside the long video that plays and has the player split it, and keeps what the user wrote about them.
 
-/** Shorter tracks are one song, unless the user wrote a tracklist. */
+/** Shorter tracks are one song, unless the user wrote their songs down. */
 private const val MIN_SECONDS = 600.0
 
 enum class TracklistStatus { IDLE, LOADING, FAILED }
@@ -49,44 +49,53 @@ enum class TracklistStatus { IDLE, LOADING, FAILED }
 private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 private val mutableStatus = MutableStateFlow(TracklistStatus.IDLE)
 
-/** Of the search for the playing video's tracklist, which itself is [IosPlayer.tracklist]. */
+/** Of the search for the playing video's songs. */
 fun tracklistStatus(): StateFlow<TracklistStatus> = mutableStatus.asStateFlow()
 
 /** Bumped to look again for the same video. */
 private val attempts = MutableStateFlow(0)
 
-/** Whether [state]'s track is long enough to be looked at. */
-fun mayHaveTracklist(state: PlayerState): Boolean {
+/** What was found since launch, by video: the queue may have lost songs of it. */
+private val found = mutableMapOf<String, List<TracklistEntry>>()
+
+/** Whether [state]'s track is a whole video long enough to hold several songs. */
+fun mayHoldSongs(state: PlayerState): Boolean {
     val track = state.current ?: return false
-    return state.seconds >= MIN_SECONDS && track.metadata?.let { it.uploadEntityId == null && !it.isEpisode } != false
+    val seconds = max(state.durationSeconds, track.durationSeconds)
+    return !track.isInVideo && seconds >= MIN_SECONDS && track.metadata?.let { it.uploadEntityId == null && !it.isEpisode } != false
 }
 
-private val PlayerState.seconds: Double get() = max(durationSeconds, current?.durationSeconds ?: 0.0)
-
-/** Follows the player for as long as the app runs, so that the lock screen has the songs too. */
+/** Follows the player for as long as the app runs, also behind the lock screen. */
 internal fun startTracklists() {
     scope.launch {
-        val playing = IosPlayer.state.map { it.current?.id to mayHaveTracklist(it) }.distinctUntilChanged()
-        combine(playing, attempts) { (id, isLong), _ -> id to isLong }.collectLatest { (id, isLong) ->
-            if (IosPlayer.tracklist.value?.trackId != id) IosPlayer.showTracklist(null)
+        val playing = IosPlayer.state.map { it.current?.id to mayHoldSongs(it) }.distinctUntilChanged()
+        val splits = settingsSnapshots().map { it.isOn(BoolSetting.SPLIT_LONG_VIDEOS) }.distinctUntilChanged()
+        combine(playing, splits, attempts) { (id, isLong), splits, _ -> Triple(id, isLong, splits) }.collectLatest { (id, isLong, splits) ->
             mutableStatus.value = TracklistStatus.IDLE
-            val written = id?.let { stored.value.written[it] }
+            // A Listen Together guest plays what the host's queue says.
+            if (id == null || isSongInVideo(id) || IosPlayerController.shouldBlockPlaybackChanges?.invoke() == true) return@collectLatest
+            val written = stored.value.written[id]
             when {
-                id == null -> Unit
-                // An empty one says that the video has none.
-                written != null -> IosPlayer.showTracklist(Tracklist(id, written, isManual = true).takeIf { written.isNotEmpty() })
-                isLong -> find(id)
-                else -> IosPlayer.showTracklist(null)
+                // An empty one says that the video is one track.
+                written != null -> split(id, written)
+                isLong && splits -> split(id, found[id] ?: find(id))
             }
         }
     }
 }
 
-private suspend fun find(id: String) {
+/** Once the video is open: until then its length may be unknown. */
+private suspend fun split(id: String, entries: List<TracklistEntry>) {
+    if (entries.isEmpty()) return
+    IosPlayer.state.first { it.current?.id == id && !it.isLoading && it.durationSeconds > 0 }
+    IosPlayer.splitVideo(id, entries)
+}
+
+private suspend fun find(id: String): List<TracklistEntry> {
     mutableStatus.value = TracklistStatus.LOADING
     try {
         SharedDependencies.networkConnectivity.networkStatus.first { it }
-        val seconds = IosPlayer.state.value.seconds.toInt()
+        val seconds = IosPlayer.state.value.let { max(it.durationSeconds, it.current?.durationSeconds ?: 0.0) }.toInt()
         // Long descriptions are not read on the main thread.
         val entries =
             withContext(Dispatchers.Default) {
@@ -94,72 +103,74 @@ private suspend fun find(id: String) {
                     ?: YouTube.commentsPage(id).getOrThrow().comments
                         .mapNotNull { comment -> comment.properties?.content?.content?.let { parseTracklist(it, seconds) } }
                         .maxByOrNull { it.size }
-            }
-        IosPlayer.showTracklist(entries?.let { Tracklist(id, it) })
+            }.orEmpty()
+        found[id] = entries
         mutableStatus.value = TracklistStatus.IDLE
+        return entries
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        Logger.w("Could not look for the tracklist of $id", e, "Tracklists")
+        Logger.w("Could not look for the songs of $id", e, "Tracklists")
         mutableStatus.value = TracklistStatus.FAILED
+        return emptyList()
     }
 }
 
-/** Looks again for the playing video, also after a failure. */
-fun retryTracklist() = attempts.update { it + 1 }
-
-fun tracklistText(tracklist: Tracklist): String = tracklist.entries.toText()
+/** The songs of [track]'s video as the editor shows them, a timed line each; empty when none are known. */
+fun songsText(track: PlayerTrack): String {
+    val id = track.streamId
+    val known = stored.value.written[id] ?: found[id]
+    if (!known.isNullOrEmpty()) return known.toText()
+    // Restored with the queue: what it still has of them.
+    return IosPlayer.state.value.queue
+        .filter { it.isInVideo && it.streamId == id }
+        .map { song -> TracklistEntry(song.startSeconds, (song.metadata?.artists.orEmpty().map { it.name } + song.title).joinToString(" - ")) }
+        .distinctBy { it.startSeconds }
+        .sortedBy { it.startSeconds }
+        .toText()
+}
 
 /**
- * Makes [text] the tracklist of [trackId]; blank says that the video has none. False, changing nothing, when no
- * line has a time and a title. Songs whose title changed have their lyrics looked up anew.
+ * Splits [track]'s video by [text]; blank makes it one track. False, changing nothing, when no line has a time
+ * and a title. A song with another title has its lyrics looked up anew.
  */
 @Throws(Throwable::class)
-suspend fun writeTracklist(trackId: String, text: String): Boolean {
-    val state = IosPlayer.state.value
-    val seconds = if (state.current?.id == trackId) state.seconds.toInt() else 0
+suspend fun writeSongs(track: PlayerTrack, text: String): Boolean {
+    val id = track.streamId
+    val seconds = IosPlayer.videoOf(track).durationSeconds.toInt()
     val entries = parseWrittenTracklist(text, seconds)
     if (entries.isEmpty() && text.isNotBlank()) return false
-    val before = IosPlayer.tracklist.value?.takeIf { it.trackId == trackId }?.entries.orEmpty().associate { it.startSeconds to it.title }
-    store { it.copy(written = it.written + (trackId to entries)) }
+    val before = parseWrittenTracklist(songsText(track), seconds).associate { it.startSeconds to it.title }
+    store { it.copy(written = it.written + (id to entries)) }
     for (entry in entries) {
-        if (before[entry.startSeconds].let { it != null && it != entry.title }) refetchLyrics("$trackId#${entry.startSeconds}")
+        if (before[entry.startSeconds].let { it != null && it != entry.title }) refetchLyrics(songInVideoId(id, entry.startSeconds))
     }
-    retryTracklist()
+    splitAgain(id)
     return true
 }
 
-/** Drops what the user wrote for [trackId] and looks for its tracklist again. */
-fun detectTracklist(trackId: String) {
-    store { it.copy(written = it.written - trackId) }
-    IosPlayer.showTracklist(null)
-    retryTracklist()
+/** Drops what the user wrote about [track]'s video and looks for its songs again. */
+fun detectSongs(track: PlayerTrack) {
+    store { it.copy(written = it.written - track.streamId) }
+    found -= track.streamId
+    splitAgain(track.streamId)
 }
 
-/** The playing song with [id] inside the playing video. */
-internal fun songInVideo(id: String): PlayerTrack? {
-    val state = IosPlayer.state.value
-    val video = state.current ?: return null
-    val tracklist = IosPlayer.tracklist.value?.takeIf { it.trackId == video.id } ?: return null
-    val index = tracklist.entries.indexOfFirst { it.startSeconds == songStartOf(id) }
-    return tracklist.song(index, video, state.seconds)?.takeIf { it.id == id }
+/** Puts the playing video back together for good; [detectSongs] or [writeSongs] split it again. */
+fun playAsOneTrack(track: PlayerTrack) {
+    store { it.copy(written = it.written + (track.streamId to emptyList())) }
+    splitAgain(track.streamId)
 }
 
-data class SongNames(val title: String, val artist: String)
-
-/** What to search lyrics for: a line of a tracklist mostly reads "Artist - Title". */
-fun songNames(track: PlayerTrack): SongNames {
-    val parts = if (songStartOf(track.id) != null) track.title.split(" - ", " – ", " — ", limit = 2) else emptyList()
-    return if (parts.size == 2) SongNames(parts[1].trim(), parts[0].trim()) else SongNames(track.title, track.artist.orEmpty())
+private fun splitAgain(id: String) {
+    if (IosPlayer.state.value.current?.streamId == id) IosPlayer.joinVideo()
+    attempts.update { it + 1 }
 }
 
-// What the user wrote, in a file in Application Support. The offsets are of songs inside videos, which have no row in the database.
+// What the user wrote, in a file in Application Support.
 
 @Serializable
-private data class StoredTracklists(
-    val written: Map<String, List<TracklistEntry>> = emptyMap(),
-    val lyricsOffsets: Map<String, Int> = emptyMap(),
-)
+private data class StoredTracklists(val written: Map<String, List<TracklistEntry>> = emptyMap())
 
 private val json = Json { ignoreUnknownKeys = true }
 private val path get() = "${appSupportDirectory()}/tracklists.json"
@@ -178,7 +189,3 @@ private fun store(change: (StoredTracklists) -> StoredTracklists) {
     val saved = (json.encodeToString(stored.value) as NSString).writeToFile(path, atomically = true, encoding = NSUTF8StringEncoding, error = null)
     if (!saved) Logger.w("The tracklists could not be stored", tag = "Tracklists")
 }
-
-internal fun songLyricsOffset(id: String): Flow<Int> = stored.map { it.lyricsOffsets[id] ?: 0 }.distinctUntilChanged()
-
-internal fun setSongLyricsOffset(id: String, offsetMs: Int) = store { it.copy(lyricsOffsets = it.lyricsOffsets + (id to offsetMs)) }

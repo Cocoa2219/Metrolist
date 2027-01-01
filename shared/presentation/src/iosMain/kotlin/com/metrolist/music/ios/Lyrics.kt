@@ -16,8 +16,8 @@ import com.metrolist.music.lyrics.lyricsQuality
 import com.metrolist.music.lyrics.lyricsTextLooksSynced
 import com.metrolist.music.lyrics.normalizeIsrc
 import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.models.isSongInVideo
 import com.metrolist.music.playback.IosPlayer
-import com.metrolist.music.playback.songStartOf
 import com.metrolist.music.playback.toMediaMetadata
 import com.metrolist.music.viewmodels.parseLyricsEntries
 import com.mocharealm.accompanist.lyrics.core.model.SyncedLyrics
@@ -101,11 +101,7 @@ fun lyrics(trackId: String): Flow<LyricsState> =
             }
         },
         lyricsOffset(trackId),
-    ) { state, offset ->
-        // A song inside a video has the times of the song; the panel goes by the video's.
-        val start = songStartOf(trackId) ?: 0
-        state.shifted(offset - start * 1000).copy(offsetMs = offset)
-    }
+    ) { state, offset -> state.shifted(offset) }
 
 private fun LyricLine.withoutTranslation(): LyricLine =
     copy(translation = null, background = background.map { it.copy(translation = null) })
@@ -124,9 +120,8 @@ private fun LyricsState.withTranslationsOf(source: LyricsState): LyricsState =
         },
     )
 
-/** The shown track, or the song inside it, when it is [trackId]: on this device, or on the Connect device the app plays on. */
-private fun shownMetadata(trackId: String): MediaMetadata? =
-    (if (songStartOf(trackId) != null) songInVideo(trackId) else IosPlayer.state.value.current?.takeIf { it.id == trackId })?.toMediaMetadata()
+/** The shown track when it is [trackId]: on this device, or on the Connect device the app plays on. */
+private fun shownMetadata(trackId: String): MediaMetadata? = IosPlayer.state.value.current?.takeIf { it.id == trackId }?.toMediaMetadata()
 
 private fun storedLyrics(trackId: String): Flow<LyricsState> =
     flow {
@@ -153,11 +148,10 @@ private fun storedLyrics(trackId: String): Flow<LyricsState> =
                     // A cover has the original's lyrics.
                     val original = originalOf(metadata)
                     if (original == null) {
-                        val named = metadata.withSongNames()
-                        val first = SharedDependencies.lyricsHelper.getLyrics(named)
+                        val first = SharedDependencies.lyricsHelper.getLyrics(metadata)
                         // "Title - Artist" is as common in tracklists as "Artist - Title".
-                        if (first.lyrics == LyricsEntity.LYRICS_NOT_FOUND && named.title != metadata.title) {
-                            SharedDependencies.lyricsHelper.getLyrics(named.withNamesSwapped())
+                        if (first.lyrics == LyricsEntity.LYRICS_NOT_FOUND && isSongInVideo(trackId) && metadata.artists.isNotEmpty()) {
+                            SharedDependencies.lyricsHelper.getLyrics(metadata.withNamesSwapped())
                         } else {
                             first
                         }
@@ -328,9 +322,6 @@ private fun phoneticLanguageTag(text: String, japaneseSong: Boolean): String? = 
 private const val MAX_LYRICS_OFFSET_MS = 15_000
 
 private fun lyricsOffset(trackId: String): Flow<Int> =
-    if (songStartOf(trackId) != null) songLyricsOffset(trackId) else storedLyricsOffset(trackId)
-
-private fun storedLyricsOffset(trackId: String): Flow<Int> =
     SharedDependencies.database.song(trackId)
         .map { it?.song?.lyricsOffset ?: 0 }
         .distinctUntilChanged()
@@ -339,7 +330,6 @@ private fun storedLyricsOffset(trackId: String): Flow<Int> =
 /** Stores the song's lyrics offset, as Android's lyrics menu does; the song is added first when it has no row yet. */
 @Throws(Throwable::class)
 suspend fun setLyricsOffset(trackId: String, offsetMs: Int) {
-    if (songStartOf(trackId) != null) return setSongLyricsOffset(trackId, offsetMs.coerceIn(-MAX_LYRICS_OFFSET_MS, MAX_LYRICS_OFFSET_MS))
     val database = SharedDependencies.database
     if (database.songEntity(trackId) == null) {
         shownMetadata(trackId)?.let { database.insert(it) }

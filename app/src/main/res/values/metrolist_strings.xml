@@ -1279,15 +1279,13 @@
     <string name="sidebar_collection">Collection</string>
     <string name="lyrics_romanization_size">Romanization size</string>
     <string name="lyrics_translation_size">Translation size</string>
-    <string name="tracklist">Tracklist</string>
-    <string name="tracklist_position">%1$s of %2$s</string>
-    <string name="tracklist_not_found">No tracklist found</string>
-    <string name="tracklist_not_found_desc">Neither the description nor the top comments list the songs in this video.</string>
-    <string name="tracklist_load_failed">Couldn\'t look for the tracklist</string>
-    <string name="tracklist_write">Write tracklist</string>
-    <string name="tracklist_write_hint">One song per line with its start time, such as “4:05 Coldplay - Fix You”. Leave empty to treat the video as one song.</string>
-    <string name="tracklist_write_invalid">No line has both a time and a title.</string>
-    <string name="tracklist_detect">Detect automatically</string>
-    <string name="skip_within_video">Skip between songs in a video</string>
-    <string name="skip_within_video_desc">Next and previous move through the tracklist of a long video before leaving it</string>
+    <string name="split_long_videos">Split long videos into songs</string>
+    <string name="split_long_videos_desc">A long video whose description or comments list its songs plays as those songs</string>
+    <string name="video_split">Split into songs</string>
+    <string name="video_edit_songs">Edit songs</string>
+    <string name="video_one_track">Play as one track</string>
+    <string name="video_remove_songs">Remove all songs of this video</string>
+    <string name="video_detect_songs">Find songs automatically</string>
+    <string name="video_songs_hint">One song per line with its start time, such as “4:05 Coldplay - Fix You”. Leave empty to play the video as one track.</string>
+    <string name="video_songs_invalid">No line has both a time and a title.</string>
 </resources>

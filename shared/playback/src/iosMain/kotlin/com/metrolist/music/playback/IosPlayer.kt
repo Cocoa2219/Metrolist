@@ -58,6 +58,8 @@ import com.metrolist.music.db.entities.Event
 import com.metrolist.music.eq.IosEqualizer
 import com.metrolist.music.extensions.toEnum
 import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.models.isSongInVideo
+import com.metrolist.music.models.youTubeId
 import com.metrolist.music.models.PersistPlayerState
 import com.metrolist.music.models.PersistQueue
 import com.metrolist.music.models.toMediaMetadata
@@ -106,6 +108,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
+import kotlin.math.abs
 import kotlin.coroutines.resumeWithException
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.seconds
@@ -214,6 +217,12 @@ private const val CROSSFADE_PREPARE_SECONDS = 10.0
 /** With less than this left of a track, a next track that only now became ready starts the plain way. */
 private const val CROSSFADE_MIN_SECONDS = 1.0
 
+/** A song inside a video that starts this close to where the last one ended plays on without a seek. */
+private const val RUNS_ON_SECONDS = 1.5
+
+/** How long before its end a song inside a video is watched closely: over a tick of the position. */
+private const val SONG_END_SECONDS = 0.7
+
 /** How long a track waits for its Opus download before it plays AAC. */
 private const val OPUS_WAIT_MILLIS = 15_000L
 
@@ -235,6 +244,12 @@ object IosPlayer {
     /** The item of the current track: only its end moves the queue on. */
     private var activeItem: AVPlayerItem? = null
 
+    /** The [PlayerTrack.streamId] the player's item has opened: songs inside the same video go on playing it. */
+    private var openStream: String? = null
+
+    /** Waits for the exact end of a song inside a video, which no notification tells. */
+    private var songEndJob: Job? = null
+
     /** The stored settings, read once at start and then kept current, so that no later read blocks the main thread. */
     private val settings: StateFlow<Preferences> =
         PlatformContext.INSTANCE.dataStore.let { dataStore ->
@@ -254,10 +269,11 @@ object IosPlayer {
         scope.launch { PlatformContext.INSTANCE.safeDataStoreEdit { it[key] = value } }
     }
 
-    private val mutableTracklist = MutableStateFlow<Tracklist?>(null)
+    /** The long videos whose songs were put in the queue, as they were queued, by id. Main thread only. */
+    private val videos = mutableMapOf<String, PlayerTrack>()
 
-    /** The songs inside the shown track, when it is a long video with a known tracklist. */
-    val tracklist: StateFlow<Tracklist?> = mutableTracklist.asStateFlow()
+    /** The track YouTube knows: the whole video for a song inside one. */
+    fun videoOf(track: PlayerTrack): PlayerTrack = if (track.isInVideo) videos[track.streamId] ?: track.videoOfSong() else track
 
     // As on Android: the repeat mode always comes back, the shuffle only when the setting asks for it.
     private val mutableState =
@@ -391,14 +407,21 @@ object IosPlayer {
 
     /** The position now, for sync code that cannot wait for the half-second tick that moves [state]. */
     internal val livePositionSeconds: Double
-        get() = if (player.currentItem == null || mutableState.value.isLoading) mutableState.value.positionSeconds else secondsOf(player.currentTime())
+        get() = if (player.currentItem == null || mutableState.value.isLoading) mutableState.value.positionSeconds else songPosition()
 
     /**
      * The position now, at the playing speed, for views drawn every frame; null while a Connect device plays
      * or a track loads, when only [state] knows where playback is.
      */
     val framePositionSeconds: Double?
-        get() = if (remote != null || player.currentItem == null || mutableState.value.isLoading) null else secondsOf(player.currentTime())
+        get() = if (remote != null || player.currentItem == null || mutableState.value.isLoading) null else songPosition()
+
+    /** The player's position in the current track, which may start later in its stream. */
+    private fun songPosition(): Double =
+        mutableState.value.current.let { track ->
+            val position = secondsOf(player.currentTime())
+            if (track?.isInVideo == true) (position - track.startSeconds).coerceIn(0.0, track.durationSeconds) else position
+        }
 
     /**
      * Counts seeks and track changes, bumped before the state that shows them, so that a view can tell
@@ -416,19 +439,24 @@ object IosPlayer {
                 if (observed !== player) return@addPeriodicTimeObserverForInterval
                 // With nothing loaded the position is the one playback will start from.
                 val item = player.currentItem ?: return@addPeriodicTimeObserverForInterval
-                val duration = durationOf(item, mutableState.value.current)
+                val track = mutableState.value.current
+                val inVideo = track?.isInVideo == true
+                val duration = durationOf(item, track)
+                // currentTime, not the tick's time: right after a seek to another song it already says where playback goes.
+                val position = if (inVideo) songPosition() else secondsOf(time)
                 // A stall can report the length as unknown again: keep the one already shown.
-                mutate { it.copy(positionSeconds = secondsOf(time), durationSeconds = duration.takeIf { d -> d > 0 } ?: it.durationSeconds) }
+                mutate { it.copy(positionSeconds = position, durationSeconds = duration.takeIf { d -> d > 0 } ?: it.durationSeconds) }
                 publishNowPlaying()
+                if (inVideo) songEndTick(duration - position)
                 // A file read as twice its length has only silence after the track's own end, and no end notification there.
                 // currentTime, not the tick's time: after a repeat-one seek to 0 it already says where playback goes.
-                val cut = duration > 0 && duration < secondsOf(item.duration)
+                val cut = !inVideo && duration > 0 && duration < secondsOf(item.duration)
                 if (cut && mutableState.value.isPlaying && !mutableState.value.isLoading && secondsOf(player.currentTime()) >= duration) {
                     advance(userInitiated = false)
                     return@addPeriodicTimeObserverForInterval
                 }
                 // An item that opens and then dies within seconds is no success that ends a run of failures.
-                if (failedInARow != 0 && mutableState.value.isPlaying && secondsOf(time) - openedAtSeconds >= 3) failedInARow = 0
+                if (failedInARow != 0 && mutableState.value.isPlaying && position - openedAtSeconds >= 3) failedInARow = 0
                 // So that an app killed mid-track comes back near where it was.
                 if (mutableState.value.isPlaying && nowMs - savedAtMs >= POSITION_SAVE_INTERVAL_MILLIS) scheduleSave()
                 crossfadeTick()
@@ -465,7 +493,7 @@ object IosPlayer {
                     .map { (it[AudioNormalizationKey] ?: true) to it[LoudnessLevelKey].toEnum(LoudnessLevel.BALANCED) }
                     .distinctUntilChanged()
             // The format row is written when the stream is resolved, which can be after the track became current.
-            combine(mutableState.map { it.current?.id }.distinctUntilChanged(), database, wanted) { id, database, (enabled, level) ->
+            combine(mutableState.map { it.current?.streamId }.distinctUntilChanged(), database, wanted) { id, database, (enabled, level) ->
                 if (id == null || database == null || !enabled) {
                     flowOf(1f)
                 } else {
@@ -497,9 +525,9 @@ object IosPlayer {
                 // The retry stays the same listen and, as load keeps playWhenReady on, sends no pause to Connect or Listen Together.
                 if (track != null && retriedFailureOf != track.id) {
                     retriedFailureOf = track.id
-                    streamResolver.cache.invalidate(track.id)
-                    IosSongCache.discard(track.id)
-                    if (activeItem?.asset.isOpusFile) IosOpusStream.reject(track.id)
+                    streamResolver.cache.invalidate(track.streamId)
+                    IosSongCache.discard(track.streamId)
+                    if (activeItem?.asset.isOpusFile) IosOpusStream.reject(track.streamId)
                     load(failed.index, startSeconds = position, keepListen = true)
                     return@addObserverForName
                 }
@@ -541,12 +569,12 @@ object IosPlayer {
         val guest = { IosPlayerController.shouldBlockPlaybackChanges?.invoke() == true }
         commands.nextTrackCommand.addTargetWithHandler { _ ->
             if (guest()) return@addTargetWithHandler MPRemoteCommandHandlerStatusCommandFailed
-            skipForward()
+            next()
             MPRemoteCommandHandlerStatusSuccess
         }
         commands.previousTrackCommand.addTargetWithHandler { _ ->
             if (guest()) return@addTargetWithHandler MPRemoteCommandHandlerStatusCommandFailed
-            skipBack()
+            previous()
             MPRemoteCommandHandlerStatusSuccess
         }
         commands.changePlaybackPositionCommand.addTargetWithHandler { event ->
@@ -612,7 +640,7 @@ object IosPlayer {
                     // The preloaded track plays on by itself.
                     if (preload == null) {
                         mutate { it.copy(error = e.message ?: e.toString()) }
-                    } else if (mutableState.value.current == preload) {
+                    } else if (mutableState.value.current?.streamId == preload.streamId) {
                         autoplaySeed = null
                         loadMoreIfNeeded()
                     }
@@ -627,8 +655,9 @@ object IosPlayer {
                 )
                 return@launch
             }
-            if (mutableState.value.current != preload) return@launch
-            val at = tracks.indexOfFirst { it.id == preload.id }
+            // By the stream: the preloaded video may be in its songs by now, and a song inside a video is queued as the video.
+            if (mutableState.value.current?.streamId != preload.streamId) return@launch
+            val at = tracks.indexOfFirst { it.id == preload.streamId }
             val before = tracks.take(at.coerceAtLeast(0))
             val after = tracks.drop(at + 1)
             pageJob?.cancel()
@@ -699,7 +728,7 @@ object IosPlayer {
         val current = mutableState.value.current ?: return
         queueJob?.cancel()
         queueJob = scope.launch {
-            val radio = YouTubeQueue(WatchEndpoint(videoId = current.id))
+            val radio = YouTubeQueue(WatchEndpoint(videoId = current.streamId))
             val status =
                 try {
                     radio.getInitialStatus().visible()
@@ -709,8 +738,8 @@ object IosPlayer {
                     Logger.w("Could not load the radio of ${current.id}", e, TAG)
                     return@launch
                 }
-            val tracks = status.items.filter { it.id != current.id }.map { it.toPlayerTrack() }
-            if (tracks.isEmpty() || mutableState.value.current != current) return@launch
+            val tracks = status.items.filter { it.id != current.streamId }.map { it.toPlayerTrack() }
+            if (tracks.isEmpty() || mutableState.value.current?.streamId != current.streamId) return@launch
             pageJob?.cancel()
             sourceQueue = radio
             status.title?.let { queueTitle.value = it }
@@ -865,47 +894,104 @@ object IosPlayer {
         }
     }
 
-    fun showTracklist(tracklist: Tracklist?) {
-        mutableTracklist.value = tracklist
-        publishNowPlaying()
-    }
-
-    private fun skippableTracklist(state: PlayerState): Tracklist? =
-        mutableTracklist.value?.takeIf { it.trackId == state.current?.id && setting(SkipWithinVideoKey, true) }
-
-    /** The Next button: the next song inside the video, else the next track. */
-    fun skipForward() {
-        val state = shown ?: mutableState.value
-        val start = skippableTracklist(state)?.nextStart(state.positionSeconds) ?: return next()
-        playFrom(start)
-    }
-
-    /** The Previous button: the start of the song inside the video or the song before it, else as [previous]. */
-    fun skipBack() {
-        val state = shown ?: mutableState.value
-        val start = skippableTracklist(state)?.previousStart(state.positionSeconds) ?: return previous()
-        playFrom(start)
-    }
-
-    fun playFrom(seconds: Int) {
-        seek(seconds.toDouble())
-        resume()
-    }
-
-    /** The title and artist for the lock screen: a song inside a video goes before the video. */
-    internal fun nowPlayingNames(state: PlayerState, track: PlayerTrack): Pair<String, String> {
-        val tracklist = mutableTracklist.value?.takeIf { it.trackId == track.id }
-        val song = tracklist?.entries?.getOrNull(tracklist.indexAt(state.positionSeconds)) ?: return track.title to track.artist.orEmpty()
-        return song.title to track.title
-    }
-
     fun seek(seconds: Double) {
         if (remote?.seek(seconds) == true) return
         endCrossfade()
-        if (player.currentItem == null) pendingStartSeconds = seconds else player.seekToTime(seconds(seconds))
+        val start = mutableState.value.current?.startSeconds ?: 0
+        if (player.currentItem == null) pendingStartSeconds = seconds else seekStream(start + seconds)
         discontinuities++
         mutate { it.copy(positionSeconds = seconds) }
-        mutableEvents.tryEmit(PlayerEvent.Seek((seconds * 1000).toLong()))
+        mutableEvents.tryEmit(PlayerEvent.Seek(((start + seconds) * 1000).toLong()))
+    }
+
+    /** Moves the player to [position] of its item; exactly there for a song inside a video, which must not start in the one before. */
+    private fun seekStream(position: Double) {
+        if (mutableState.value.current?.isInVideo == true) {
+            player.seekToTime(seconds(position), toleranceBefore = seconds(0.0), toleranceAfter = seconds(0.5))
+        } else {
+            player.seekToTime(seconds(position))
+        }
+    }
+
+    /** [seek] in the whole video while one of its songs plays: to the song of the queue that is at [seconds], if any. */
+    internal fun seekInVideo(seconds: Double) {
+        val state = mutableState.value
+        val current = state.current
+        if (current?.isInVideo != true) return seek(seconds)
+        fun PlayerTrack.holds() = streamId == current.streamId && seconds >= startSeconds && seconds < startSeconds + durationSeconds
+        val index = if (current.holds()) state.index else state.queue.indexOfFirst { it.holds() }
+        if (index < 0) return
+        if (index == state.index) seek(seconds - current.startSeconds) else load(index, startSeconds = seconds - state.queue[index].startSeconds)
+    }
+
+    /** Puts the songs of the playing video [videoId] in its place in the queue. False when it is not what plays here, or is still loading. */
+    fun splitVideo(videoId: String, entries: List<TracklistEntry>): Boolean {
+        val state = mutableState.value
+        val video = state.current
+        if (remote != null || video?.id != videoId || state.isLoading || entries.isEmpty()) return false
+        val seconds = state.durationSeconds.takeIf { it > 0 } ?: video.durationSeconds
+        videos[videoId] = video.copy(durationSeconds = seconds)
+        mutate { it.withSplit(entries.toSongs(video, seconds)) }
+        publishNowPlaying()
+        return true
+    }
+
+    /** Puts the video whose song plays back as one track in the place of its songs, all of them. */
+    fun joinVideo() {
+        val current = mutableState.value.current?.takeIf { remote == null && it.isInVideo } ?: return
+        val known = videoOf(current)
+        // A queue restored at launch has lost the video's length: it ends with the last of its songs.
+        val end = mutableState.value.queue.filter { it.isInVideo && it.streamId == known.id }.maxOf { it.startSeconds + it.durationSeconds }
+        val video = if (known.durationSeconds > 0) known else known.copy(durationSeconds = end)
+        fun List<PlayerTrack>.withVideoAt(at: Int): List<PlayerTrack> =
+            flatMapIndexed { index, track -> if (index == at) listOf(video) else if (track.isInVideo && track.streamId == video.id) emptyList() else listOf(track) }
+        discontinuities++
+        mutate { state ->
+            val at = state.index
+            val queue = state.queue.withVideoAt(at)
+            val first = state.unshuffledQueue.indexOfFirst { it.isInVideo && it.streamId == video.id }
+            state.copy(
+                queue = queue,
+                index = state.queue.take(at).count { !(it.isInVideo && it.streamId == video.id) },
+                unshuffledQueue = if (first < 0) state.unshuffledQueue else state.unshuffledQueue.withVideoAt(first),
+                positionSeconds = state.positionSeconds + current.startSeconds,
+                durationSeconds = video.durationSeconds,
+            )
+        }
+        publishNowPlaying()
+    }
+
+    /** Takes all songs of the playing video out of the queue, which goes on with what follows. */
+    fun removeVideo() {
+        val stream = mutableState.value.current?.takeIf { remote == null && it.isInVideo }?.streamId ?: return
+        fun PlayerTrack.stays() = !(isInVideo && streamId == stream)
+        edit { state ->
+            val queue = state.queue.filter { it.stays() }
+            state.copy(
+                queue = queue,
+                index = state.queue.take(state.index).count { it.stays() }.coerceAtMost(queue.lastIndex),
+                unshuffledQueue = state.unshuffledQueue.filter { it.stays() },
+            )
+        }
+    }
+
+    // Connect and Listen Together play whole videos only, so this is what they are told, and what their commands count by.
+
+    private var joinedQueue: Pair<List<PlayerTrack>, JoinedQueue>? = null
+    private var joinedUnshuffled: Pair<List<PlayerTrack>, JoinedQueue>? = null
+
+    /** [state] with the songs inside videos put back together; the queue is only gone over when it has changed. */
+    internal fun whole(state: PlayerState): PlayerState {
+        val queue = joinedQueue?.takeIf { it.first === state.queue } ?: (state.queue to JoinedQueue(state.queue, ::videoOf)).also { joinedQueue = it }
+        val unshuffled =
+            joinedUnshuffled?.takeIf { it.first === state.unshuffledQueue }
+                ?: (state.unshuffledQueue to JoinedQueue(state.unshuffledQueue, ::videoOf)).also { joinedUnshuffled = it }
+        return state.whole(queue.second, unshuffled.second)
+    }
+
+    /** Makes the queue what [whole] says it is, before a command that counts its entries. */
+    internal fun joinAll() {
+        if (mutableState.value.queue.any { it.isInVideo }) mutate { whole(it) }
     }
 
     fun jumpTo(index: Int) {
@@ -1002,7 +1088,7 @@ object IosPlayer {
     }
 
     /** Whether the song's audio is in the cache, so it plays offline. */
-    fun isCached(id: String): Boolean = IosSongCache.has(id)
+    fun isCached(id: String): Boolean = IosSongCache.has(youTubeId(id))
 
     /** Puts an entry taken out with [removeQueueItem] back at [index]. */
     fun insertQueueItem(index: Int, track: PlayerTrack) {
@@ -1083,7 +1169,8 @@ object IosPlayer {
                 scrobble(before)
                 seek(0.0)
                 if (sleepTimer.pauseWhenSongEnd.value) sleepTimer.notifySongTransition() else resume()
-                mutableEvents.tryEmit(PlayerEvent.MediaItemTransition(before.current?.toMediaMetadata(), TransitionReason.REPEAT))
+                // The seek told those who only know the whole video.
+                if (before.current?.isInVideo != true) mutableEvents.tryEmit(PlayerEvent.MediaItemTransition(before.current?.toMediaMetadata(), TransitionReason.REPEAT))
             }
             else -> load(target, if (userInitiated) TransitionReason.SEEK else TransitionReason.AUTO)
         }
@@ -1094,6 +1181,8 @@ object IosPlayer {
     private fun unload(keepListen: Boolean = false) {
         if (!keepListen) finishListen()
         loadJob?.cancel()
+        songEndJob?.cancel()
+        openStream = null
         // A pause fading out must not stop the track that is loaded next.
         fadeJob?.cancel()
         endCrossfade()
@@ -1110,6 +1199,9 @@ object IosPlayer {
 
     private fun load(index: Int, reason: TransitionReason = TransitionReason.SEEK, startSeconds: Double = 0.0, keepListen: Boolean = false) {
         val track = mutableState.value.queue.getOrNull(index) ?: return
+        if (track.isInVideo && track.streamId == openStream && player.currentItem != null && !mutableState.value.isLoading && !keepListen) {
+            return playInOpenVideo(index, track, reason, startSeconds)
+        }
         discontinuities++
         unload(keepListen)
         playWhenLoaded = true
@@ -1141,17 +1233,18 @@ object IosPlayer {
                 val asset = announcedStreamAsset(track)
                 val item =
                     try {
-                        open(asset).also { if (asset.isOpusFile) IosOpusStream.opened(track.id, ok = true) }
+                        open(asset).also { if (asset.isOpusFile) IosOpusStream.opened(track.streamId, ok = true) }
                     } catch (e: ItemFailedException) {
                         // The URL may be a cached one that has stopped working: resolve a fresh one, once.
                         Logger.w("Stream of ${track.id} did not open, resolving it again", e, TAG)
-                        streamResolver.cache.invalidate(track.id)
-                        IosSongCache.discard(track.id)
-                        if (asset.isOpusFile) IosOpusStream.opened(track.id, ok = false)
+                        streamResolver.cache.invalidate(track.streamId)
+                        IosSongCache.discard(track.streamId)
+                        if (asset.isOpusFile) IosOpusStream.opened(track.streamId, ok = false)
                         // Without an item a seek made meanwhile moves the start again.
                         player.replaceCurrentItemWithPlayerItem(null)
                         open(announcedStreamAsset(track))
                     }
+                openStream = track.streamId
                 openedAtSeconds = pendingStartSeconds
                 pendingStartSeconds = 0.0
                 // The user may have paused while the item was still opening.
@@ -1175,9 +1268,46 @@ object IosPlayer {
         }
     }
 
+    /** [load] for a song inside the video that is open already: the player only moves, or plays on when the song follows the last one. */
+    private fun playInOpenVideo(index: Int, track: PlayerTrack, reason: TransitionReason, startSeconds: Double) {
+        val target = track.startSeconds + startSeconds
+        val runsOn = reason == TransitionReason.AUTO && abs(secondsOf(player.currentTime()) - target) < RUNS_ON_SECONDS
+        songEndJob?.cancel()
+        endCrossfade()
+        discardPrepared()
+        finishListen()
+        retriedFailureOf = null
+        openedAtSeconds = startSeconds
+        playWhenLoaded = true
+        discontinuities++
+        mutate(reason) { it.copy(index = index, positionSeconds = startSeconds, durationSeconds = track.durationSeconds, error = null) }
+        // After the state, which says that the track is inside a video.
+        if (!runsOn) {
+            seekStream(target)
+            mutableEvents.tryEmit(PlayerEvent.Seek((target * 1000).toLong()))
+        }
+        publishNowPlaying()
+        loadMoreIfNeeded()
+        // The timer ends with the song that was playing, as in load.
+        if (sleepTimer.pauseWhenSongEnd.value) sleepTimer.notifySongTransition() else if (!mutableState.value.isPlaying) local { resume() }
+    }
+
+    /** Ends the song inside a video that has [remaining] seconds left; the ticks are half a second apart, so the last stretch is waited for. */
+    private fun songEndTick(remaining: Double) {
+        val state = mutableState.value
+        if (!state.isPlaying || state.isLoading || remaining > SONG_END_SECONDS || songEndJob?.isActive == true) return
+        val track = state.current
+        songEndJob = scope.launch {
+            delay((remaining / speed.coerceAtLeast(0.01f) * 1000).toLong())
+            val now = mutableState.value
+            // Moved or paused meanwhile: the ticks see to it again.
+            if (now.current == track && now.isPlaying && !now.isLoading && now.durationSeconds - songPosition() < 0.1) advance(userInitiated = false)
+        }
+    }
+
     /** The sharpest cover there is: a video's frame at 16:9, like the app shows it, anything else as a square. */
     private suspend fun loadArtwork(track: PlayerTrack) {
-        artwork = artworkFor(track, track.hasFrameArtwork && (mutableState.value.knownVideo[track.id] ?: track.isVideo)) ?: return
+        artwork = artworkFor(track, track.hasFrameArtwork && (mutableState.value.knownVideo[track.streamId] ?: track.isVideo)) ?: return
         publishNowPlaying()
     }
 
@@ -1239,6 +1369,8 @@ object IosPlayer {
             state.nextIndex(userInitiated = false)?.let(state.queue::getOrNull)
                 ?: state.autoplayQueue.firstOrNull()?.takeIf { state.autoplay }
                 ?: return null
+        // The songs of a video flow into each other as they are.
+        if (current.isInVideo && next.streamId == current.streamId) return null
         // Android's gapless check looks at the track behind this one in the queue, also with repeat-one.
         val following = if (state.repeatMode == RepeatMode.ONE) state.queue.getOrNull(state.index + 1) else next
         if (setting(CrossfadeGaplessKey, true) && current.album != null && current.album == following?.album) return null
@@ -1270,6 +1402,7 @@ object IosPlayer {
                 IosEqualizer.process(item)
                 // A paused player still opens and buffers its item.
                 idlePlayer.replaceCurrentItemWithPlayerItem(item)
+                if (track.isInVideo) idlePlayer.seekToTime(seconds(track.startSeconds.toDouble()), toleranceBefore = seconds(0.0), toleranceAfter = seconds(0.5))
                 prepared = PreparedTrack(track, item, client)
             } catch (e: CancellationException) {
                 throw e
@@ -1313,13 +1446,15 @@ object IosPlayer {
         fadingPlayer = outgoing
         player = idlePlayer
         activeItem = next.item
+        openStream = next.track.streamId
+        songEndJob?.cancel()
         crossfadeGain = 0f
         player.volume = 0f
         artwork = null
         streamClient.value = next.streamClient
         failedInARow = 0
         retriedFailureOf = null
-        if (next.item.asset.isOpusFile) IosOpusStream.opened(next.track.id, ok = true)
+        if (next.item.asset.isOpusFile) IosOpusStream.opened(next.track.streamId, ok = true)
         discontinuities++
         mutate(TransitionReason.AUTO) {
             it.copy(
@@ -1373,8 +1508,8 @@ object IosPlayer {
         IosEqualizer.process(item)
         activeItem = item
         player.replaceCurrentItemWithPlayerItem(item)
-        val start = pendingStartSeconds
-        if (start > 0) player.seekToTime(seconds(start))
+        val start = pendingStartSeconds + (mutableState.value.current?.startSeconds ?: 0)
+        if (start > 0) seekStream(start)
         if (playWhenLoaded) startPlayer()
         // A stream that cannot be opened only shows in the item's status, never as a notification.
         while (item.status == AVPlayerItemStatusUnknown) delay(100)
@@ -1413,14 +1548,14 @@ object IosPlayer {
             return
         }
         if (!current.autoplay || current.autoplayQueue.isNotEmpty()) return
-        val seed = current.queue.lastOrNull()?.id?.takeIf { it != autoplaySeed } ?: return
+        val seed = current.queue.lastOrNull()?.streamId?.takeIf { it != autoplaySeed } ?: return
         autoplaySeed = seed
         pageJob = scope.launch {
             val similar =
                 withContext(ioDispatcher) { YouTube.next(WatchEndpoint(videoId = seed)).getOrNull() }
                     ?.items.orEmpty().map { it.toMediaMetadata() }.visible().map { it.toPlayerTrack() }
             mutate { state ->
-                val queued = state.queue.mapTo(HashSet()) { it.id }
+                val queued = state.queue.mapTo(HashSet()) { it.streamId }
                 state.copy(autoplayQueue = similar.filter { it.id !in queued })
             }
         }
@@ -1440,7 +1575,9 @@ object IosPlayer {
         val queueChanged = old.queue != new.queue
         if (queueChanged) mutableEvents.tryEmit(PlayerEvent.TimelineChanged)
         val trackChanged = old.index != new.index || old.current != new.current
-        if (trackChanged) mutableEvents.tryEmit(PlayerEvent.MediaItemTransition(new.current?.toMediaMetadata(), reason))
+        // For those who know whole videos only, going on to another song of one is no new track.
+        val sameVideo = (old.current?.isInVideo == true || new.current?.isInVideo == true) && old.current?.streamId == new.current?.streamId
+        if (trackChanged && !sameVideo) mutableEvents.tryEmit(PlayerEvent.MediaItemTransition(new.current?.let(::videoOf)?.toMediaMetadata(), reason))
         val settingsChanged = old.shuffle != new.shuffle || old.repeatMode != new.repeatMode || old.autoplayQueue != new.autoplayQueue
         if (queueChanged || trackChanged || settingsChanged || (old.isPlaying && !new.isPlaying)) scheduleSave()
         if (old.repeatMode != new.repeatMode) storeSetting(RepeatModeKey, new.repeatMode.persisted)
@@ -1464,6 +1601,8 @@ object IosPlayer {
     private fun scrobble(state: PlayerState) {
         val signedIn = LastFM.isInitialized() && !LastFM.sessionKey.isNullOrEmpty()
         if (!signedIn || !setting(EnableLastFMScrobblingKey, false)) return
+        // A song whose tracklist names no artist is not known well enough.
+        if (state.current?.let { it.isInVideo && it.metadata?.artists.isNullOrEmpty() } == true) return
         scrobbler.minSongDuration = setting(ScrobbleMinSongDurationKey, LastFM.DEFAULT_SCROBBLE_MIN_SONG_DURATION)
         scrobbler.scrobbleDelayPercent = setting(ScrobbleDelayPercentKey, LastFM.DEFAULT_SCROBBLE_DELAY_PERCENT)
         scrobbler.scrobbleDelaySeconds = setting(ScrobbleDelaySecondsKey, LastFM.DEFAULT_SCROBBLE_DELAY_SECONDS)
@@ -1504,8 +1643,11 @@ object IosPlayer {
     /** What Android does when the playback statistics of a track are ready. */
     private fun recordListen(mediaId: String, playedMs: Long) {
         if (playedMs < (setting(HistoryDuration, 30f) * 1000).toLong() || setting(PauseListenHistoryKey, false)) return
+        // No stream leaves a row for a song inside a video.
+        val song = mutableState.value.queue.find { it.id == mediaId && it.isInVideo }?.toMediaMetadata()
         database.value?.query {
             try {
+                song?.let { insert(it) }
                 incrementTotalPlayTime(mediaId, playedMs)
                 insert(Event(songId = mediaId, timestamp = nowLocalDateTime(), playTime = playedMs))
             } catch (e: CancellationException) {
@@ -1522,7 +1664,12 @@ object IosPlayer {
      *
      * ponytail: one attempt; Android repeats a failed one when the track ends.
      */
-    private fun registerPlayback(videoId: String) {
+    private fun registerPlayback(mediaId: String) {
+        val videoId = youTubeId(mediaId)
+        // A video counts once, not with each of its songs.
+        val goesOn = isSongInVideo(mediaId) && videoId == registeredVideo
+        registeredVideo = videoId
+        if (goesOn) return
         if (setting(PauseListenHistoryKey, false) || YouTube.cookie.isNullOrBlank()) return
         val account = Triple(YouTube.cookie, YouTube.dataSyncId, YouTube.authUser)
         val nonce = generateClientPlaybackNonce()
@@ -1532,6 +1679,8 @@ object IosPlayer {
             }.onFailure { Logger.w("Could not register the playback of $videoId", it, TAG) }
         }
     }
+
+    private var registeredVideo: String? = null
 
     private fun scheduleSave() {
         savedAtMs = nowMs
@@ -1603,7 +1752,8 @@ object IosPlayer {
     }
 
     /** The asset to play [track] from, with the name of the client its stream was resolved with. */
-    private suspend fun streamAsset(track: PlayerTrack): Pair<AVURLAsset, String?> {
+    private suspend fun streamAsset(wanted: PlayerTrack): Pair<AVURLAsset, String?> {
+        val track = videoOf(wanted)
         // The row is only trusted when it says video: an untyped first play leaves it unset.
         if (!track.isVideo && database.value?.getSongById(track.id)?.song?.isVideo == true) knowVideo(track, true)
         downloadedFile(track.id)?.let { return AVURLAsset.URLAssetWithURL(it, options = null) to null }
@@ -1709,10 +1859,9 @@ object IosPlayer {
         val track = state.current
         MPNowPlayingInfoCenter.defaultCenter().nowPlayingInfo =
             track?.let {
-                val (title, artist) = nowPlayingNames(state, it)
                 mapOf<Any?, Any?>(
-                    MPMediaItemPropertyTitle to title,
-                    MPMediaItemPropertyArtist to artist,
+                    MPMediaItemPropertyTitle to it.title,
+                    MPMediaItemPropertyArtist to it.artist.orEmpty(),
                     MPMediaItemPropertyAlbumTitle to it.album.orEmpty(),
                     MPMediaItemPropertyPlaybackDuration to state.durationSeconds,
                     MPNowPlayingInfoPropertyElapsedPlaybackTime to state.positionSeconds,
@@ -1731,6 +1880,7 @@ object IosPlayer {
     private fun durationOf(item: AVPlayerItem, track: PlayerTrack?): Double {
         val reported = secondsOf(item.duration)
         val known = track?.durationSeconds ?: 0.0
+        if (track?.isInVideo == true) return known
         return if (known <= 0 || reported < known * 1.5) reported else known
     }
 

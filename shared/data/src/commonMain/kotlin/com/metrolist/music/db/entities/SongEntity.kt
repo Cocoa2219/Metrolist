@@ -6,6 +6,7 @@
 package com.metrolist.music.db.entities
 
 import com.metrolist.music.core.ioDispatcher
+import com.metrolist.music.models.isSongInVideo
 import com.metrolist.music.core.nowLocalDateTime
 import androidx.compose.runtime.Immutable
 import androidx.room.ColumnInfo
@@ -84,7 +85,7 @@ data class SongEntity(
             likedDate = if (!liked) nowLocalDateTime() else null,
             inLibrary = if (!liked) inLibrary ?: nowLocalDateTime() else inLibrary,
         ).also {
-            if (syncToYouTube) {
+            if (syncToYouTube && !isSongInVideo(id)) {
                 CoroutineScope(ioDispatcher).launch {
                     YouTube.likeVideo(id, !liked)
                 }
@@ -97,7 +98,7 @@ data class SongEntity(
             inLibrary = if (inLibrary == null) nowLocalDateTime() else null,
             likedDate = if (inLibrary == null) likedDate else null,
         ).also {
-            if (syncToYouTube) {
+            if (syncToYouTube && !isSongInVideo(id)) {
                 CoroutineScope(ioDispatcher).launch {
                     // Use the new reliable method that fetches fresh tokens
                     val addToLibrary = inLibrary == null

@@ -2,6 +2,7 @@ package com.metrolist.music.playback
 
 import com.metrolist.music.db.entities.ArtistEntity
 import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.models.isSongInVideo
 import kotlin.random.Random
 
 // PlayerState as PlayerController presents it.
@@ -10,12 +11,14 @@ fun MediaMetadata.toPlayerTrack() =
     PlayerTrack(
         id = id,
         title = title,
-        artist = artists.joinToString { it.name }.ifEmpty { null },
+        // A song whose tracklist names no artist shows the video it is in.
+        artist = artists.joinToString { it.name }.ifEmpty { if (isSongInVideo(id)) album?.title else null },
         artworkUrl = thumbnailUrl,
         durationSeconds = duration.coerceAtLeast(0).toDouble(),
         artistId = ArtistEntity.pageId(artists.firstOrNull()?.id),
         album = album?.title,
-        albumId = album?.id,
+        // A video has no album page.
+        albumId = album?.id.takeUnless { isSongInVideo(id) },
         isExplicit = explicit,
         metadata = this,
     )

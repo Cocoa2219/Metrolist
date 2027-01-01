@@ -179,16 +179,20 @@ internal object IosConnectRemote {
         return send { if (index == 0 || track == null) seek(it, 0) else skipTo(it, track) }
     }
 
-    fun playNext(tracks: List<PlayerTrack>) = send { addToQueue(it, tracks.map { t -> t.toMediaMetadata().toTrack() }, playNext = true) }
+    fun playNext(tracks: List<PlayerTrack>) = send { addToQueue(it, tracks.whole(), playNext = true) }
 
-    fun addToQueue(tracks: List<PlayerTrack>) = send { addToQueue(it, tracks.map { t -> t.toMediaMetadata().toTrack() }, playNext = false) }
+    fun addToQueue(tracks: List<PlayerTrack>) = send { addToQueue(it, tracks.whole(), playNext = false) }
 
     fun play(tracks: List<PlayerTrack>, startIndex: Int): Boolean {
-        val wanted = tracks.drop(startIndex.coerceAtLeast(0)).map { it.toMediaMetadata().toTrack() }
+        val from = tracks.drop(startIndex.coerceAtLeast(0))
+        val wanted = from.whole()
         // Local files only play here.
         if (wanted.none { it.isRemotePlayable() }) return false
-        return send { playQueue(it, wanted, 0L) }
+        return send { playQueue(it, wanted, (from.firstOrNull()?.startSeconds ?: 0) * 1000L) }
     }
+
+    /** As the other devices know them, which play whole videos only. */
+    private fun List<PlayerTrack>.whole() = map(IosPlayer::videoOf).distinctBy { it.id }.map { it.toMediaMetadata().toTrack() }
 
     /** Plays [queue] on the device; its first page is resolved here. False when this device plays itself. */
     fun playQueue(queue: Queue): Boolean {
@@ -203,7 +207,8 @@ internal object IosConnectRemote {
                     Logger.w("Could not load the queue for $target", e, TAG)
                     return@launch
                 }
-            val tracks = status.items.drop(status.mediaItemIndex.coerceAtLeast(0)).map { it.toTrack() }
+            val from = status.items.drop(status.mediaItemIndex.coerceAtLeast(0)).map { it.toPlayerTrack() }
+            val tracks = from.whole()
             if (tracks.none { it.isRemotePlayable() }) {
                 // Local files only play here.
                 playback?.controlLocally()
@@ -211,7 +216,7 @@ internal object IosConnectRemote {
                 IosPlayer.playQueue(queue)
                 return@launch
             }
-            if (this@IosConnectRemote.target == target) playback?.playQueue(target, tracks, status.position, status.title)
+            if (this@IosConnectRemote.target == target) playback?.playQueue(target, tracks, status.position + (from.firstOrNull()?.startSeconds ?: 0) * 1000L, status.title)
         }
         return true
     }
@@ -249,10 +254,9 @@ internal object IosConnectRemote {
         val image = artwork?.takeIf { it.first == track?.id }?.second
         MPNowPlayingInfoCenter.defaultCenter().nowPlayingInfo =
             track?.let {
-                val (title, artist) = IosPlayer.nowPlayingNames(state, it)
                 mapOf<Any?, Any?>(
-                    MPMediaItemPropertyTitle to title,
-                    MPMediaItemPropertyArtist to artist,
+                    MPMediaItemPropertyTitle to it.title,
+                    MPMediaItemPropertyArtist to it.artist.orEmpty(),
                     MPMediaItemPropertyAlbumTitle to it.album.orEmpty(),
                     MPMediaItemPropertyPlaybackDuration to state.durationSeconds,
                     MPNowPlayingInfoPropertyElapsedPlaybackTime to state.positionSeconds,

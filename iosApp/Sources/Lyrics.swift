@@ -22,18 +22,10 @@ struct LyricsView: View {
     /// An AI translation of this track under way, done or failed.
     @State private var translating: LyricsTranslationState?
 
-    /// `PlayerModel.songOrTrack`'s id, for the initialiser, which has no environment yet.
-    private static var playingID: String? {
-        let state: PlayerState = IosPlayer.shared.state.value
-        guard let track: PlayerTrack = state.current else { return nil }
-        guard let list: Tracklist = IosPlayer.shared.tracklist.value, list.trackId == track.id else { return track.id }
-        return list.song(index: list.indexAt(seconds: state.positionSeconds), video: track, videoSeconds: state.durationSeconds)?.id ?? track.id
-    }
-
     /// Opens on the lyrics last shown for this track, if any, rather than on the loading state.
     init(margin: CGFloat = Theme.Spacing.nowPlayingMargin) {
         self.margin = margin
-        if let cached = NowPlayingSession.shared.lyrics, cached.id == LyricsView.playingID {
+        if let cached = NowPlayingSession.shared.lyrics, cached.id == IosPlayer.shared.state.value.current?.id {
             _lines = State(initialValue: cached.lines)
             _synced = State(initialValue: cached.synced)
             _status = State(initialValue: cached.status)
@@ -74,9 +66,9 @@ struct LyricsView: View {
                 .padding(.top, NowPlayingMetrics.hitTarget + 8)
                 .animation(.smooth(duration: 0.3), value: translating)
         }
-        .task(id: player.songOrTrack?.id) {
+        .task(id: player.currentID) {
             translating = nil
-            guard let id: String = player.songOrTrack?.id else { return }
+            guard let id: String = player.currentID else { return }
             for await state in TranslationKt.lyricsTranslation(trackId: id) {
                 // A translation that arrives is shown, even if translations were turned off.
                 if state.done && !showsTranslation {
@@ -86,17 +78,17 @@ struct LyricsView: View {
             }
         }
         // Kept subscribed while closed once this track's lyrics are cached, so a reopen does not look them up again.
-        .task(id: LyricsRequest(track: player.songOrTrack?.id, attempt: attempt, shown: shown || NowPlayingSession.shared.lyrics?.id == player.songOrTrack?.id)) {
+        .task(id: LyricsRequest(track: player.currentID, attempt: attempt, shown: shown || NowPlayingSession.shared.lyrics?.id == player.currentID)) {
             let session: NowPlayingSession = NowPlayingSession.shared
             // Closed on a track not loaded yet: nothing is looked up, and the previous track's lines are not shown on opening.
-            guard shown || session.lyrics?.id == player.songOrTrack?.id else {
+            guard shown || session.lyrics?.id == player.currentID else {
                 if !lines.isEmpty {
                     lines = []
                     status = LyricsStatus.loading
                 }
                 return
             }
-            guard let id: String = player.songOrTrack?.id else {
+            guard let id: String = player.currentID else {
                 lines = []
                 status = LyricsStatus.notFound
                 return
@@ -133,8 +125,7 @@ struct LyricsView: View {
     private func sheetContent(_ sheet: LyricsSheet) -> some View {
         switch sheet {
         case .search(let track):
-            let names: SongNames = TracklistsKt.songNames(track: track)
-            LyricsSearchSheet(trackId: track.id, title: names.title, artist: names.artist)
+            LyricsSearchSheet(trackId: track.id, title: track.title, artist: track.artist ?? "")
         case .timing(let track, let offset):
             LyricsTimingSheet(trackId: track.id, offset: offset)
         case .edit(let track):
@@ -145,7 +136,7 @@ struct LyricsView: View {
     }
 
     private func present(_ make: (PlayerTrack) -> LyricsSheet) {
-        guard let track: PlayerTrack = player.songOrTrack else { return }
+        guard let track: PlayerTrack = player.current else { return }
         sheet = make(track)
     }
 
@@ -162,7 +153,7 @@ struct LyricsView: View {
             if lines.contains(where: { (line: LyricLine) -> Bool in line.translation != nil }) {
                 LyricsCircleToggle(isOn: $showsTranslation, systemImage: "translate", label: "lyrics_translation")
             }
-            if player.songOrTrack?.id != nil {
+            if player.currentID != nil {
                 menu
             }
         }
@@ -193,7 +184,7 @@ struct LyricsView: View {
             }
             Section {
                 Button {
-                    guard let id: String = player.songOrTrack?.id else { return }
+                    guard let id: String = player.currentID else { return }
                     TranslationKt.translateLyrics(trackId: id)
                 } label: {
                     Label("translate_with_ai", systemImage: "character.bubble")
@@ -312,7 +303,7 @@ struct LyricsView: View {
 
     /// Forgets the stored answer and looks again, also when nothing was stored to forget.
     private func refetch() {
-        guard let id: String = player.songOrTrack?.id else { return }
+        guard let id: String = player.currentID else { return }
         Task {
             try? await LyricsKt.refetchLyrics(trackId: id)
             attempt += 1

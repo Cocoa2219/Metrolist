@@ -44,28 +44,54 @@ class TracklistTest {
         assertEquals(written, parseWrittenTracklist(written.toText(), 0))
     }
 
+    private val video = PlayerTrack("vid-_1", "Mix", "Channel", "art", 600.0)
+    private val before = PlayerTrack("b", "B", null, null)
+    private val after = PlayerTrack("a", "A", null, null)
+    private val parts = listOf(TracklistEntry(0, "Coldplay - Fix You"), TracklistEntry(100, "Interlude"), TracklistEntry(300, "IU - Blueming")).toSongs(video, 600.0)
+
     @Test
-    fun `next and previous go from song to song`() {
-        val list = Tracklist("id", listOf(TracklistEntry(10, "A"), TracklistEntry(100, "B"), TracklistEntry(200, "C")))
-        assertEquals(-1, list.indexAt(0.0))
-        assertEquals(10, list.nextStart(0.0))
-        assertNull(list.previousStart(0.0))
-        // A seek that landed just before its target.
-        assertEquals(1, list.indexAt(99.5))
-        assertEquals(200, list.nextStart(99.5))
-        assertEquals(100, list.previousStart(150.0))
-        assertEquals(10, list.previousStart(101.0))
-        assertNull(list.previousStart(11.0))
-        assertNull(list.nextStart(250.0))
+    fun `an entry is a track with an id and length and names of its own`() {
+        assertEquals(listOf("vid-_1#0", "vid-_1#100", "vid-_1#300"), parts.map { it.id })
+        assertEquals(listOf(100.0, 200.0, 300.0), parts.map { it.durationSeconds })
+        assertEquals(listOf("Fix You" to "Coldplay", "Interlude" to "Mix", "Blueming" to "IU"), parts.map { it.title to it.artist })
+        assertEquals(emptyList(), parts[1].toMediaMetadata().artists)
+        assertEquals(listOf("vid-_1", "vid-_1"), listOf(parts[1].streamId, video.streamId))
+        // As the queue file and the library give it back.
+        assertEquals(parts[2], parts[2].toMediaMetadata().toPlayerTrack())
+        assertNull(parts[0].albumId)
     }
 
     @Test
-    fun `a song inside a video has an id and length of its own`() {
-        val list = Tracklist("vid-_1", listOf(TracklistEntry(0, "A"), TracklistEntry(100, "B")))
-        val video = PlayerTrack("vid-_1", "Mix", "Channel", null, 260.0)
-        assertEquals("vid-_1#0" to 100.0, list.song(0, video, 260.0)?.let { it.id to it.durationSeconds })
-        assertEquals(160.0, list.song(1, video, 260.0)?.durationSeconds)
-        assertEquals(100, songStartOf("vid-_1#100"))
-        assertNull(songStartOf("vid-_1"))
+    fun `names the other way round are told by the artist who comes again`() {
+        val songs = listOf("As It Was - Stereo Dub", "Angels - Sarah Menescal", "Creep - Stereo Dub").mapIndexed { i, t -> TracklistEntry(i * 100, t) }
+        assertEquals(listOf("Stereo Dub", "Sarah Menescal", "Stereo Dub"), songs.toSongs(video, 600.0).map { it.artist })
+    }
+
+    @Test
+    fun `splitting the playing video keeps its place and the queue around it`() {
+        val state = PlayerState(listOf(before, video, after), index = 1, positionSeconds = 130.0, durationSeconds = 600.0)
+        val split = state.withSplit(parts)
+        assertEquals(listOf("b", "vid-_1#0", "vid-_1#100", "vid-_1#300", "a"), split.queue.map { it.id })
+        assertEquals(Triple(2, 30.0, 200.0), Triple(split.index, split.positionSeconds, split.durationSeconds))
+        // Not the songs of another video.
+        assertEquals(state.copy(index = 0), state.copy(index = 0).withSplit(parts))
+    }
+
+    @Test
+    fun `others see the video whole`() {
+        val state = PlayerState(listOf(before, video, after), index = 1, positionSeconds = 130.0, durationSeconds = 600.0)
+        val split = state.withSplit(parts)
+        fun joined(tracks: List<PlayerTrack>) = JoinedQueue(tracks) { video }
+        assertEquals(state, split.whole(joined(split.queue), joined(split.unshuffledQueue)))
+        val last = split.copy(index = 4, positionSeconds = 5.0, durationSeconds = 50.0)
+        assertEquals(2 to 5.0, last.whole(joined(last.queue), joined(emptyList())).let { it.index to it.positionSeconds })
+    }
+
+    @Test
+    fun `turning shuffle off brings the songs back in order`() {
+        val shuffled = PlayerState(listOf(video, after, before), index = 0, shuffle = true, unshuffledQueue = listOf(before, video, after))
+        val restored = shuffled.withSplit(parts).withShuffle(false)
+        assertEquals(listOf("b", "vid-_1#0", "vid-_1#100", "vid-_1#300", "a"), restored.queue.map { it.id })
+        assertEquals("vid-_1#0", restored.current?.id)
     }
 }

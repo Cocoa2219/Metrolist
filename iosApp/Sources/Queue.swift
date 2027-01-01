@@ -49,6 +49,10 @@ struct QueueView: View {
                 QueueHeader(canClear: !upcoming.isEmpty)
                     .modifier(chrome(separator: false, vertical: 10))
                     .id(QueueView.nextID)
+                if let track: PlayerTrack = player.current, track.isInVideo {
+                    QueueVideoHeader(track: track)
+                        .modifier(chrome(separator: false, vertical: 4))
+                }
                 upcomingRows
                 autoplayRows
             }
@@ -266,6 +270,52 @@ struct QueueView: View {
             }
             .moveDisabled(player.isGuest)
         }
+    }
+}
+
+/// The video the playing song is a part of, over what follows, with what can be done to all of its songs.
+struct QueueVideoHeader: View {
+    let track: PlayerTrack
+
+    @Environment(PlayerModel.self) private var player: PlayerModel
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "play.rectangle")
+                .font(.system(size: 13, weight: .semibold))
+                .accessibilityHidden(true)
+            Text(verbatim: track.album ?? "")
+                .font(Theme.Fonts.footnote)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            if !player.isGuest {
+                Menu {
+                    Button {
+                        NowPlayingSession.shared.showSongs = true
+                    } label: {
+                        Label("video_edit_songs", systemImage: "pencil")
+                    }
+                    Button {
+                        TracklistsKt.playAsOneTrack(track: track)
+                    } label: {
+                        Label("video_one_track", systemImage: "rectangle.compress.vertical")
+                    }
+                    Button(role: .destructive) {
+                        IosPlayer.shared.removeVideo()
+                    } label: {
+                        Label("video_remove_songs", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(width: 36, height: 28)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("more_options"))
+            }
+        }
+        .foregroundStyle(Color.white.opacity(0.6))
     }
 }
 
