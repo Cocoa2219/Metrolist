@@ -5,7 +5,6 @@ import SwiftUI
 /// stays on the song it was opened for, so that versions can be compared.
 struct VersionsSheet: View {
     @Environment(\.dismiss) private var dismiss: DismissAction
-    @Environment(PlayerModel.self) private var player: PlayerModel
     /// Kept as opened while the player moves on to other versions.
     @State private var track: PlayerTrack
     @State private var versions: SongVersions?
@@ -32,17 +31,6 @@ struct VersionsSheet: View {
                         }
                         .accessibilityLabel(Text("close"))
                     }
-                    ToolbarItem(placement: .primaryAction) {
-                        if !player.isGuest {
-                            Button {
-                                ItemActions.addToQueue(queueable)
-                            } label: {
-                                Image(systemName: "text.line.last.and.arrowtriangle.forward")
-                            }
-                            .disabled(queueable.isEmpty)
-                            .accessibilityLabel(Text("add_to_queue"))
-                        }
-                    }
                 }
                 .navigationDestination(isPresented: $choosing) {
                     OriginalPicker(query: versions?.original?.title ?? track.title) { (item: Item) in
@@ -54,13 +42,6 @@ struct VersionsSheet: View {
         .task(id: attempt) {
             await load()
         }
-    }
-
-    /// Everything but the song the sheet was opened for.
-    private var queueable: [Item] {
-        guard let versions else { return [] }
-        let all: [Item] = [versions.original].compactMap { $0 } + versions.covers + versions.others
-        return all.filter { (item: Item) -> Bool in item.id != track.id }
     }
 
     @ViewBuilder
@@ -131,6 +112,8 @@ struct VersionsSheet: View {
             ItemRow(item: item, showsAccessory: false)
         }
         .buttonStyle(.plain)
+        .songSwipeActions(item)
+        .songAccessibilityActions(item)
     }
 
     private func load() async {

@@ -249,9 +249,10 @@ internal object IosConnectRemote {
         val image = artwork?.takeIf { it.first == track?.id }?.second
         MPNowPlayingInfoCenter.defaultCenter().nowPlayingInfo =
             track?.let {
+                val (title, artist) = IosPlayer.nowPlayingNames(state, it)
                 mapOf<Any?, Any?>(
-                    MPMediaItemPropertyTitle to it.title,
-                    MPMediaItemPropertyArtist to it.artist.orEmpty(),
+                    MPMediaItemPropertyTitle to title,
+                    MPMediaItemPropertyArtist to artist,
                     MPMediaItemPropertyAlbumTitle to it.album.orEmpty(),
                     MPMediaItemPropertyPlaybackDuration to state.durationSeconds,
                     MPNowPlayingInfoPropertyElapsedPlaybackTime to state.positionSeconds,

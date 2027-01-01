@@ -92,6 +92,8 @@ fun doInitKoin() {
         .onFailure { Logger.e(it, "Dependencies") { "The equalizer could not be started" } }
     runCatching { IosPlayer.attach(koin.get(), koin.get()) }
         .onFailure { Logger.e(it, "Dependencies") { "The library could not be opened" } }
+    runCatching { startTracklists() }
+        .onFailure { Logger.e(it, "Dependencies") { "The tracklists could not be started" } }
     IosPlayerController.onLikeChanged = {
         SharedDependencies.syncUtils.likeSong(it)
         autoDownloadLiked(it)

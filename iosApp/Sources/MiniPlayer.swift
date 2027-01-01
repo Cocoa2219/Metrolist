@@ -65,11 +65,12 @@ struct MiniPlayerLabels: View {
     let subtitleFont: Font
 
     @Environment(\.miniPlayerTitleShift) private var titleShift: CGFloat?
+    @Environment(PlayerModel.self) private var player: PlayerModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let track: PlayerTrack {
-                Text(verbatim: track.title)
+                Text(verbatim: player.title(of: track))
                     .font(titleFont)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
@@ -84,7 +85,7 @@ struct MiniPlayerLabels: View {
                         .font(subtitleFont)
                         .foregroundStyle(.tint)
                         .lineLimit(1)
-                } else if let artist: String = track.artist {
+                } else if let artist: String = player.subtitle(of: track) {
                     Text(verbatim: artist)
                         .font(subtitleFont)
                         .foregroundStyle(.secondary)
@@ -621,7 +622,7 @@ struct MiniPlayerPager<Row: View>: View {
             if player.hasTrack && !player.isGuest {
                 if player.nextTrack != nil {
                     Button("next") {
-                        player.next()
+                        player.skipToNext()
                     }
                 }
                 if player.previousTrack != nil {
@@ -708,7 +709,8 @@ final class TrackPager {
         } completion: {
             guard self.committing else { return }
             if forward {
-                player.next()
+                // The neighbour is a track: not `next()`, which may stay inside a video.
+                player.skipToNext()
             } else {
                 // Not `previous()`, which restarts the track once it is a few seconds in.
                 player.skipToPrevious()

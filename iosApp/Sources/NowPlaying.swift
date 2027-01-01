@@ -132,6 +132,7 @@ final class NowPlayingSession {
     var showSpeed: Bool = false
     var showComments: Bool = false
     var showVersions: Bool = false
+    var showTracklist: Bool = false
 
     /// The local audio route: this device, headphones, a Bluetooth or AirPlay speaker.
     private(set) var outputName: String = NowPlayingRouteRow.thisDeviceName
@@ -390,10 +391,17 @@ struct NowPlayingView: View {
             }
         }
         .sheet(isPresented: whileShown($session.showVersions)) {
-            if let track: PlayerTrack = player.current {
+            if let track: PlayerTrack = player.songOrTrack {
                 VersionsSheet(track: track)
                     .environment(app)
                     .environment(player)
+            }
+        }
+        .sheet(isPresented: whileShown($session.showTracklist)) {
+            if let track: PlayerTrack = player.current {
+                TracklistSheet(track: track)
+                    .environment(player)
+                    .id(track.id)
             }
         }
         .playlistPickerSheet(inNowPlaying: true)
@@ -1630,7 +1638,7 @@ struct NowPlayingTitleMenu: View {
                         Color.clear.contentShape(.rect)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(Text(verbatim: [track.title, track.artist].compactMap { $0 }.joined(separator: ", ")))
+                    .accessibilityLabel(Text(verbatim: [player.title(of: track), player.subtitle(of: track)].compactMap { $0 }.joined(separator: ", ")))
                 }
             } else {
                 NowPlayingTitleLabels(dimsArtist: dimsArtist, large: large)
@@ -1698,13 +1706,13 @@ private struct NowPlayingTitleLabels: View {
     /// `artistShift` nil: the artist line is left to the current track's.
     private func lines(_ track: PlayerTrack?, shift: CGFloat, artistShift: CGFloat?) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(verbatim: track?.title ?? "")
+            Text(verbatim: player.title(of: track))
                 .font(titleFont)
                 .foregroundStyle(Color.white)
                 .lineLimit(1)
                 .contentTransition(.opacity)
                 .offset(x: shift)
-            Text(verbatim: track?.artist ?? "")
+            Text(verbatim: player.subtitle(of: track) ?? "")
                 .font(large ? Font.title3 : Theme.Fonts.rowTitle)
                 .foregroundStyle(Color.white.opacity(large ? 0.65 : (dimsArtist ? 0.5 : 1.0)))
                 .lineLimit(1)
@@ -1801,6 +1809,13 @@ struct NowPlayingMoreMenu: View {
                 }
                 // The Listen Together host sets the speed.
                 .disabled(player.isGuest)
+                if player.mayHaveTracklist || player.tracklist != nil {
+                    Button {
+                        NowPlayingSession.shared.showTracklist = true
+                    } label: {
+                        Label("tracklist", systemImage: "list.number")
+                    }
+                }
                 if VersionsKt.hasVersions(track: track) {
                     Button {
                         NowPlayingSession.shared.showVersions = true
@@ -1873,6 +1888,8 @@ struct NowPlayingBar: View {
     let value: Double
     let fill: Color
     let track: Color
+    /// Where songs inside the track start, 0...1, shown as gaps in the bar.
+    var marks: [Double] = []
     let onDrag: (Double) -> Void
     let onEnded: (Double) -> Void
     /// A drag the system cancelled (Control Center, a call) ends without `onEnded`.
@@ -1891,6 +1908,12 @@ struct NowPlayingBar: View {
                 Rectangle()
                     .fill(fill)
                     .frame(width: proxy.size.width * CGFloat(min(1, max(0, value))))
+                ForEach(marks.indices, id: \.self) { (index: Int) in
+                    Rectangle()
+                        .fill(Color.black.opacity(0.5))
+                        .frame(width: 1.5)
+                        .offset(x: proxy.size.width * CGFloat(marks[index]))
+                }
             }
             .frame(height: isDragging ? NowPlayingMetrics.barDragHeight : Theme.Size.sliderTrack)
             .clipShape(Capsule())
@@ -1940,6 +1963,14 @@ struct NowPlayingScrubber: View {
     /// the old position would flash in between.
     @State private var seeking: Double?
 
+    /// Where the songs inside a long video start, as shares of its length.
+    private func songMarks(_ duration: Double) -> [Double] {
+        guard player.state.durationSeconds > 0 else { return [] }
+        return player.songStarts
+            .filter { (start: Double) -> Bool in start > 0 && start < duration }
+            .map { (start: Double) -> Double in start / duration }
+    }
+
     var body: some View {
         let duration: Double = max(player.state.durationSeconds, 1)
         // While the length is unknown (a track loading) the bar stays empty, not full.
@@ -1951,6 +1982,7 @@ struct NowPlayingScrubber: View {
                 value: fraction,
                 fill: Color.white,
                 track: Color.white.opacity(0.3),
+                marks: songMarks(duration),
                 onDrag: { (value: Double) in
                     scrub = value
                     NowPlayingSession.shared.wake()

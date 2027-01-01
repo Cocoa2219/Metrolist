@@ -254,6 +254,11 @@ object IosPlayer {
         scope.launch { PlatformContext.INSTANCE.safeDataStoreEdit { it[key] = value } }
     }
 
+    private val mutableTracklist = MutableStateFlow<Tracklist?>(null)
+
+    /** The songs inside the shown track, when it is a long video with a known tracklist. */
+    val tracklist: StateFlow<Tracklist?> = mutableTracklist.asStateFlow()
+
     // As on Android: the repeat mode always comes back, the shuffle only when the setting asks for it.
     private val mutableState =
         MutableStateFlow(
@@ -536,12 +541,12 @@ object IosPlayer {
         val guest = { IosPlayerController.shouldBlockPlaybackChanges?.invoke() == true }
         commands.nextTrackCommand.addTargetWithHandler { _ ->
             if (guest()) return@addTargetWithHandler MPRemoteCommandHandlerStatusCommandFailed
-            next()
+            skipForward()
             MPRemoteCommandHandlerStatusSuccess
         }
         commands.previousTrackCommand.addTargetWithHandler { _ ->
             if (guest()) return@addTargetWithHandler MPRemoteCommandHandlerStatusCommandFailed
-            previous()
+            skipBack()
             MPRemoteCommandHandlerStatusSuccess
         }
         commands.changePlaybackPositionCommand.addTargetWithHandler { event ->
@@ -858,6 +863,40 @@ object IosPlayer {
         } else {
             load(state.index - 1)
         }
+    }
+
+    fun showTracklist(tracklist: Tracklist?) {
+        mutableTracklist.value = tracklist
+        publishNowPlaying()
+    }
+
+    private fun skippableTracklist(state: PlayerState): Tracklist? =
+        mutableTracklist.value?.takeIf { it.trackId == state.current?.id && setting(SkipWithinVideoKey, true) }
+
+    /** The Next button: the next song inside the video, else the next track. */
+    fun skipForward() {
+        val state = shown ?: mutableState.value
+        val start = skippableTracklist(state)?.nextStart(state.positionSeconds) ?: return next()
+        playFrom(start)
+    }
+
+    /** The Previous button: the start of the song inside the video or the song before it, else as [previous]. */
+    fun skipBack() {
+        val state = shown ?: mutableState.value
+        val start = skippableTracklist(state)?.previousStart(state.positionSeconds) ?: return previous()
+        playFrom(start)
+    }
+
+    fun playFrom(seconds: Int) {
+        seek(seconds.toDouble())
+        resume()
+    }
+
+    /** The title and artist for the lock screen: a song inside a video goes before the video. */
+    internal fun nowPlayingNames(state: PlayerState, track: PlayerTrack): Pair<String, String> {
+        val tracklist = mutableTracklist.value?.takeIf { it.trackId == track.id }
+        val song = tracklist?.entries?.getOrNull(tracklist.indexAt(state.positionSeconds)) ?: return track.title to track.artist.orEmpty()
+        return song.title to track.title
     }
 
     fun seek(seconds: Double) {
@@ -1670,9 +1709,10 @@ object IosPlayer {
         val track = state.current
         MPNowPlayingInfoCenter.defaultCenter().nowPlayingInfo =
             track?.let {
+                val (title, artist) = nowPlayingNames(state, it)
                 mapOf<Any?, Any?>(
-                    MPMediaItemPropertyTitle to it.title,
-                    MPMediaItemPropertyArtist to it.artist.orEmpty(),
+                    MPMediaItemPropertyTitle to title,
+                    MPMediaItemPropertyArtist to artist,
                     MPMediaItemPropertyAlbumTitle to it.album.orEmpty(),
                     MPMediaItemPropertyPlaybackDuration to state.durationSeconds,
                     MPNowPlayingInfoPropertyElapsedPlaybackTime to state.positionSeconds,

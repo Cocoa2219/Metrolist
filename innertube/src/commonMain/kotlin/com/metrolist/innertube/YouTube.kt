@@ -3207,6 +3207,19 @@ object YouTube {
                 .orEmpty()
         }
 
+    /** [videoId]'s description alone: unlike [getMediaInfo] it asks nobody but YouTube. Null when there is none. */
+    suspend fun description(videoId: String): Result<String?> =
+        runCatching {
+            innerTube
+                .next(WEB, videoId, null, null, null, null)
+                .body<NextResponse>()
+                .contents.twoColumnWatchNextResults
+                ?.results
+                ?.results
+                ?.content
+                ?.firstNotNullOfOrNull { it?.videoSecondaryInfoRenderer?.attributedDescription?.content }
+        }
+
     /** The first page of [videoId]'s comments, most popular first; empty when the video has none or they are off. */
     suspend fun commentsPage(videoId: String): Result<CommentsPage> =
         runCatching {
