@@ -1134,12 +1134,17 @@ struct ItemMenu: View {
     var removal: ItemRemoval? = nil
     /// Playing actions first, then Share with Copy link, then Edit details (a pinned library tile).
     var actionsFirst: Bool = false
+    /// The queue's row of a video split into its songs: what can be done to it as a whole follows the top row.
+    var splitVideo: PlayerTrack? = nil
 
     var body: some View {
         if hasTopRow && !actionsFirst {
             ControlGroup {
                 topRow
             }
+        }
+        if let splitVideo {
+            QueueVideoMenu(video: splitVideo)
         }
         if item.kind == ItemKind.song {
             songSections
@@ -2630,20 +2635,25 @@ private struct SwipeHighlight: ViewModifier {
 
 private struct SwipeStateProbe: UIViewRepresentable {
     let changed: (Bool) -> Void
+    var dragged: (Bool) -> Void = { (_: Bool) in }
 
     func makeUIView(context: Context) -> SwipeStateProbeView {
         let view: SwipeStateProbeView = SwipeStateProbeView()
         view.changed = changed
+        view.dragged = dragged
         return view
     }
 
     func updateUIView(_ view: SwipeStateProbeView, context: Context) {
         view.changed = changed
+        view.dragged = dragged
     }
 }
 
 final class SwipeStateProbeView: UIView {
     var changed: ((Bool) -> Void)?
+    /// Whether the row is lifted or being dragged.
+    var dragged: ((Bool) -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -2679,10 +2689,12 @@ final class SwipeStateProbeView: UIView {
         cell.configurationUpdateHandler = { (cell: UICollectionViewCell, state: UICellConfigurationState) in
             original?(cell, state)
             let swiped: Bool = state.isSwiped
+            let dragged: Bool = state.cellDragState != UICellConfigurationState.DragState.none
             let probe: SwipeStateProbeView? = probes.object(forKey: cell)
             // After the cell's own update, which may run inside one of SwiftUI's.
             Task { @MainActor in
                 probe?.changed?(swiped)
+                probe?.dragged?(dragged)
             }
         }
     }
@@ -2692,6 +2704,13 @@ extension View {
     /// Lights the row up while its swipe actions are open. Only inside a List row that has swipe actions.
     func swipeHighlight() -> some View {
         modifier(SwipeHighlight())
+    }
+
+    /// Tells whether the List row is lifted or being dragged.
+    func onRowDrag(_ changed: @escaping (Bool) -> Void) -> some View {
+        background {
+            SwipeStateProbe(changed: { (_: Bool) in }, dragged: changed)
+        }
     }
 }
 

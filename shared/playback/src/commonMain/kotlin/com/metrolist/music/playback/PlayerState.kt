@@ -104,6 +104,12 @@ internal fun PlayerState.withInserted(at: Int, track: PlayerTrack): PlayerState 
 
 internal fun PlayerState.withUpcomingCleared(): PlayerState = copy(queue = queue.take(index + 1))
 
+/** What follows the current track becomes its radio, [tracks]; the songs still to come of the video it is in stay before it. */
+internal fun PlayerState.withRadio(tracks: List<PlayerTrack>): PlayerState {
+    val video = current?.takeIf { it.isInVideo }?.streamId
+    return copy(queue = queue.filterIndexed { i, track -> i <= index || (track.isInVideo && track.streamId == video) } + tracks)
+}
+
 internal fun PlayerState.withAutoplayAppended(): PlayerState =
     copy(queue = queue + autoplayQueue, autoplayQueue = emptyList())
 

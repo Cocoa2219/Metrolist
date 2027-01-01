@@ -4,9 +4,18 @@ package com.metrolist.music.playback
 
 /**
  * A row of the queue: a track, or with [isVideo] the video over the [count] songs from [index] on, where [track]
- * is the video. [index] counts the tracks, not the rows.
+ * is the video. [index] counts the tracks, not the rows. [isFirst] and [isLast] are of a song among those under its video.
  */
-data class QueueTreeRow(val id: String, val track: PlayerTrack, val index: Int, val count: Int, val isVideo: Boolean, val isFolded: Boolean = false)
+data class QueueTreeRow(
+    val id: String,
+    val track: PlayerTrack,
+    val index: Int,
+    val count: Int,
+    val isVideo: Boolean,
+    val isFolded: Boolean = false,
+    val isFirst: Boolean = false,
+    val isLast: Boolean = false,
+)
 
 /** Moves [count] tracks from [index] on so that they stand before the track now at [to]. */
 data class QueueMove(val index: Int, val count: Int, val to: Int)
@@ -32,7 +41,7 @@ internal fun queueTree(tracks: List<PlayerTrack>, folded: Set<String>, videoOf: 
         for (at in index until end) {
             // Counted also while folded, so that a song keeps its id.
             val songId = idOf(tracks[at].id)
-            if (!isFolded) rows += QueueTreeRow(songId, tracks[at], at, 1, isVideo = false)
+            if (!isFolded) rows += QueueTreeRow(songId, tracks[at], at, 1, isVideo = false, isFirst = at == index, isLast = at == end - 1)
         }
         index = end
     }
