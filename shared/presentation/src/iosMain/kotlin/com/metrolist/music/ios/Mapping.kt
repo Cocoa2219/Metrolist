@@ -26,7 +26,7 @@ internal fun Song.toItem(): Item {
     val metadata = toMediaMetadata().let { if (framed) it.copy(thumbnailUrl = thumbnail) else it }
     val artist = metadata.artists.firstOrNull()
     return Item(
-        id, ItemKind.SONG, title, metadata.artists.joinToString { it.name }.ifEmpty { if (isSongInVideo(id)) metadata.album?.title else null }, thumbnail, song.explicit,
+        id, ItemKind.SONG, title, metadata.artists.joinToString { it.name }.ifEmpty { null }, thumbnail, song.explicit,
         // The database stores -1 for an unknown duration.
         durationSeconds = song.duration.coerceAtLeast(0),
         artist = artist?.name,

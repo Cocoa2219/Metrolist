@@ -924,47 +924,66 @@ object IosPlayer {
         if (index == state.index) seek(seconds - current.startSeconds) else load(index, startSeconds = seconds - state.queue[index].startSeconds)
     }
 
-    /** Puts the songs of the playing video [videoId] in its place in the queue. False when it is not what plays here, or is still loading. */
+    /** Gives back what an earlier launch knew of a video, which the songs in the queue and the library do not tell. */
+    fun rememberVideo(video: PlayerTrack) {
+        if (video.id !in videos) videos[video.id] = video
+    }
+
+    /** The artist a tracklist names for [track]; null when it only has the video's channel for one. */
+    fun performerOf(track: PlayerTrack): String? = track.artist?.takeUnless { track.isInVideo && it == videoOf(track).artist }
+
+    /** The line under the title of a song inside a video: the video, and its channel when the artist is someone else. */
+    fun videoLine(track: PlayerTrack): String? {
+        if (!track.isInVideo) return null
+        val video = videoOf(track)
+        return listOfNotNull(video.title, video.artist.takeIf { performerOf(track) != null }).joinToString(" · ")
+    }
+
+    /** Puts the songs of the video [videoId] in its place in the queue. False when it is not there, or plays and is still loading. */
     fun splitVideo(videoId: String, entries: List<TracklistEntry>): Boolean {
         val state = mutableState.value
-        val video = state.current
-        if (remote != null || video?.id != videoId || state.isLoading || entries.isEmpty()) return false
-        val seconds = state.durationSeconds.takeIf { it > 0 } ?: video.durationSeconds
+        val playing = state.current?.id == videoId
+        val at = if (playing) state.index else state.queue.indexOfFirst { it.id == videoId }
+        val video = state.queue.getOrNull(at)
+        if (remote != null || video == null || entries.isEmpty() || (playing && state.isLoading)) return false
+        val seconds = state.durationSeconds.takeIf { playing && it > 0 } ?: video.durationSeconds
         videos[videoId] = video.copy(durationSeconds = seconds)
-        mutate { it.withSplit(entries.toSongs(video, seconds)) }
+        mutate { it.withSplit(entries.toSongs(video, seconds), at) }
         publishNowPlaying()
         return true
     }
 
-    /** Puts the video whose song plays back as one track in the place of its songs, all of them. */
-    fun joinVideo() {
-        val current = mutableState.value.current?.takeIf { remote == null && it.isInVideo } ?: return
-        val known = videoOf(current)
-        // A queue restored at launch has lost the video's length: it ends with the last of its songs.
-        val end = mutableState.value.queue.filter { it.isInVideo && it.streamId == known.id }.maxOf { it.startSeconds + it.durationSeconds }
+    /** Puts the video [videoId] back as one track in the place of its songs, all of them: where it plays, else where the first is. */
+    fun joinVideo(videoId: String) {
+        fun PlayerTrack.isPart() = isInVideo && streamId == videoId
+        val before = mutableState.value
+        val playing = before.current?.takeIf { it.isPart() }
+        val at = if (playing != null) before.index else before.queue.indexOfFirst { it.isPart() }
+        if (remote != null || at < 0) return
+        val known = videoOf(before.queue[at])
+        // A video known from its songs only ends with the last of them.
+        val end = before.queue.filter { it.isPart() }.maxOf { it.startSeconds + it.durationSeconds }
         val video = if (known.durationSeconds > 0) known else known.copy(durationSeconds = end)
-        fun List<PlayerTrack>.withVideoAt(at: Int): List<PlayerTrack> =
-            flatMapIndexed { index, track -> if (index == at) listOf(video) else if (track.isInVideo && track.streamId == video.id) emptyList() else listOf(track) }
-        discontinuities++
+        fun List<PlayerTrack>.withVideoAt(at: Int) =
+            withIndex().filter { (index, track) -> index == at || !track.isPart() }.map { (index, track) -> if (index == at) video else track }
+        if (playing != null) discontinuities++
         mutate { state ->
-            val at = state.index
-            val queue = state.queue.withVideoAt(at)
-            val first = state.unshuffledQueue.indexOfFirst { it.isInVideo && it.streamId == video.id }
-            state.copy(
-                queue = queue,
-                index = state.queue.take(at).count { !(it.isInVideo && it.streamId == video.id) },
-                unshuffledQueue = if (first < 0) state.unshuffledQueue else state.unshuffledQueue.withVideoAt(first),
-                positionSeconds = state.positionSeconds + current.startSeconds,
-                durationSeconds = video.durationSeconds,
-            )
+            val first = state.unshuffledQueue.indexOfFirst { it.isPart() }
+            val joined =
+                state.copy(
+                    queue = state.queue.withVideoAt(at),
+                    index = state.queue.take(state.index).filterIndexed { index, track -> index == at || !track.isPart() }.size,
+                    unshuffledQueue = if (first < 0) state.unshuffledQueue else state.unshuffledQueue.withVideoAt(first),
+                )
+            if (playing == null) joined else joined.copy(positionSeconds = state.positionSeconds + playing.startSeconds, durationSeconds = video.durationSeconds)
         }
         publishNowPlaying()
     }
 
-    /** Takes all songs of the playing video out of the queue, which goes on with what follows. */
-    fun removeVideo() {
-        val stream = mutableState.value.current?.takeIf { remote == null && it.isInVideo }?.streamId ?: return
-        fun PlayerTrack.stays() = !(isInVideo && streamId == stream)
+    /** Takes all songs of the video [videoId] out of the queue, which goes on with what follows when one of them played. */
+    fun removeVideo(videoId: String) {
+        if (remote != null) return
+        fun PlayerTrack.stays() = !(isInVideo && streamId == videoId)
         edit { state ->
             val queue = state.queue.filter { it.stays() }
             state.copy(
@@ -973,6 +992,14 @@ object IosPlayer {
                 unshuffledQueue = state.unshuffledQueue.filter { it.stays() },
             )
         }
+    }
+
+    /** [tracks] as the queue lists them, see [QueueTreeRow]; [folded] are the ids of the videos whose songs are hidden. */
+    fun queueRows(tracks: List<PlayerTrack>, folded: Set<String>): List<QueueTreeRow> = queueTree(tracks, folded, ::videoOf)
+
+    /** [move] counts from the start of the queue. */
+    fun moveQueueItems(move: QueueMove) {
+        if (remote == null) mutate { it.withMoved(move) }
     }
 
     // Connect and Listen Together play whole videos only, so this is what they are told, and what their commands count by.
@@ -1602,7 +1629,7 @@ object IosPlayer {
         val signedIn = LastFM.isInitialized() && !LastFM.sessionKey.isNullOrEmpty()
         if (!signedIn || !setting(EnableLastFMScrobblingKey, false)) return
         // A song whose tracklist names no artist is not known well enough.
-        if (state.current?.let { it.isInVideo && it.metadata?.artists.isNullOrEmpty() } == true) return
+        if (state.current?.let { it.isInVideo && performerOf(it) == null } == true) return
         scrobbler.minSongDuration = setting(ScrobbleMinSongDurationKey, LastFM.DEFAULT_SCROBBLE_MIN_SONG_DURATION)
         scrobbler.scrobbleDelayPercent = setting(ScrobbleDelayPercentKey, LastFM.DEFAULT_SCROBBLE_DELAY_PERCENT)
         scrobbler.scrobbleDelaySeconds = setting(ScrobbleDelaySecondsKey, LastFM.DEFAULT_SCROBBLE_DELAY_SECONDS)

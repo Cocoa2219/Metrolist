@@ -1,14 +1,14 @@
 package com.metrolist.music.playback
 
-import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.songInVideoId
 import kotlinx.serialization.Serializable
 
 // The songs inside one long video (a compilation, a concert), as its description or a comment times them.
 
-/** Whether a long video is split into its songs when it plays. iOS only. */
-val SplitLongVideosKey = booleanPreferencesKey("splitLongVideos")
+/** What to do with a long video whose songs are known: "ASK", "SPLIT" it into them or "KEEP" it whole. iOS only. */
+val LongVideosKey = stringPreferencesKey("longVideos")
 
 @Serializable
 data class TracklistEntry(val startSeconds: Int, val title: String)
@@ -17,11 +17,13 @@ private val NAME_SEPARATOR = Regex("\\s[-–—]\\s")
 
 /**
  * The entries as tracks of their own inside [video], [videoSeconds] long. A line mostly reads "Artist - Title";
- * it is taken the other way round when the second names repeat more, as artists do. A line with one name is a title.
+ * it is taken the other way round when the second names repeat more, as artists do. A line with one name is a title,
+ * and its artist the video's channel.
  */
 fun List<TracklistEntry>.toSongs(video: PlayerTrack, videoSeconds: Double): List<PlayerTrack> {
     val names = map { it.title.split(NAME_SEPARATOR, limit = 2).map(String::trim) }
     fun repeats(side: Int): Int = names.filter { it.size == 2 }.map { it[side].lowercase() }.let { it.size - it.distinct().size }
+    val channel = video.metadata?.artists?.firstOrNull() ?: video.artist?.let { MediaMetadata.Artist(video.artistId, it) }
     val artistSide = if (repeats(1) > repeats(0)) 1 else 0
     return mapIndexed { index, entry ->
         val end = getOrNull(index + 1)?.startSeconds ?: videoSeconds.toInt()
@@ -29,7 +31,7 @@ fun List<TracklistEntry>.toSongs(video: PlayerTrack, videoSeconds: Double): List
         MediaMetadata(
             id = songInVideoId(video.id, entry.startSeconds),
             title = parts?.get(1 - artistSide) ?: entry.title,
-            artists = listOfNotNull(parts?.get(artistSide)?.let { MediaMetadata.Artist(null, it) }),
+            artists = listOfNotNull(parts?.get(artistSide)?.let { MediaMetadata.Artist(null, it) } ?: channel),
             duration = (end - entry.startSeconds).coerceAtLeast(1),
             thumbnailUrl = video.artworkUrl,
             album = MediaMetadata.Album(video.id, video.title),
@@ -51,16 +53,20 @@ internal fun PlayerTrack.videoOfSong(): PlayerTrack =
         explicit = isExplicit,
     ).toPlayerTrack()
 
-/** Puts [songs] in the place of the current track, the video they are in; what plays goes on playing. */
-internal fun PlayerState.withSplit(songs: List<PlayerTrack>): PlayerState {
-    val video = current ?: return this
+/** Puts [songs] in the place of the track at [at], the video they are in; what plays goes on playing. */
+internal fun PlayerState.withSplit(songs: List<PlayerTrack>, at: Int = index): PlayerState {
+    val video = queue.getOrNull(at) ?: return this
     if (songs.isEmpty() || songs.any { it.streamId != video.id }) return this
+    val unshuffledAt = unshuffledQueue.indexOf(video)
+    val split =
+        copy(
+            queue = queue.take(at) + songs + queue.drop(at + 1),
+            unshuffledQueue = if (unshuffledAt < 0) unshuffledQueue else unshuffledQueue.take(unshuffledAt) + songs + unshuffledQueue.drop(unshuffledAt + 1),
+        )
+    if (at != index) return split.copy(index = if (at < index) index + songs.size - 1 else index)
     // Before the first song the first is taken to play.
     val playing = songs.indexOfLast { it.startSeconds <= positionSeconds }.coerceAtLeast(0)
-    val unshuffledAt = unshuffledQueue.indexOf(video)
-    return copy(
-        queue = queue.take(index) + songs + queue.drop(index + 1),
-        unshuffledQueue = if (unshuffledAt < 0) unshuffledQueue else unshuffledQueue.take(unshuffledAt) + songs + unshuffledQueue.drop(unshuffledAt + 1),
+    return split.copy(
         index = index + playing,
         positionSeconds = (positionSeconds - songs[playing].startSeconds).coerceAtLeast(0.0),
         durationSeconds = songs[playing].durationSeconds,

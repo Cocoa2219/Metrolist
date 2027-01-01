@@ -131,7 +131,7 @@ private fun storedLyrics(trackId: String): Flow<LyricsState> =
                 emit(withContext(Dispatchers.Default) { stored.toState() })
                 return@collect
             }
-            val metadata = shownMetadata(trackId)
+            val metadata = shownMetadata(trackId)?.withPerformer()
             if (metadata == null) {
                 emit(LyricsState(isLoading = false))
                 return@collect

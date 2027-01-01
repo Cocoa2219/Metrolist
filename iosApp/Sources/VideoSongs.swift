@@ -1,17 +1,17 @@
 import Shared
 import SwiftUI
 
-/// The songs of the playing long video as text, a timed line each: written where none were found, or put right.
+/// The songs of a long video as text, a timed line each: written where none were found, or put right.
 struct VideoSongsSheet: View {
     @Environment(\.dismiss) private var dismiss: DismissAction
-    /// Kept as opened while the video plays on into other songs.
-    @State private var track: PlayerTrack
+    /// The video.
+    private let track: PlayerTrack
     @State private var text: String
     @State private var invalid: Bool = false
     @State private var saving: Bool = false
 
     init(track: PlayerTrack) {
-        _track = State(initialValue: track)
+        self.track = track
         _text = State(initialValue: TracklistsKt.songsText(track: track))
     }
 
@@ -27,7 +27,7 @@ struct VideoSongsSheet: View {
                     .padding(.horizontal, 12)
             }
             .padding(.top, 8)
-            .navigationTitle(Text(title))
+            .navigationTitle("video_edit_songs")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -58,10 +58,6 @@ struct VideoSongsSheet: View {
         .presentationDetents([.medium, .large])
     }
 
-    private var title: LocalizedStringKey {
-        track.isInVideo ? "video_edit_songs" : "video_split"
-    }
-
     private var hint: LocalizedStringKey {
         invalid ? "video_songs_invalid" : "video_songs_hint"
     }
@@ -79,5 +75,54 @@ struct VideoSongsSheet: View {
                 invalid = true
             }
         }
+    }
+}
+
+/// Asks whether a long video is split into the songs that were found in it.
+struct SplitOfferSheet: View {
+    let offer: SplitOffer
+
+    @State private var remember: Bool = false
+
+    var body: some View {
+        VStack(spacing: 16) {
+            VStack(spacing: 6) {
+                Text("split_offer_title")
+                    .font(Theme.Fonts.headline)
+                Text(verbatim: String(format: String(localized: "split_offer_message"), offer.title, String(offer.songs)))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(4)
+            }
+            .multilineTextAlignment(.center)
+            Toggle(isOn: $remember) {
+                Text("split_offer_remember")
+                Text("split_offer_remember_desc")
+            }
+            VStack(spacing: 10) {
+                Button {
+                    answer(true)
+                } label: {
+                    Text("video_split")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+                Button {
+                    answer(false)
+                } label: {
+                    Text("split_offer_keep")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+            }
+            .controlSize(.large)
+        }
+        .padding(24)
+        .presentationDetents([.height(360), .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func answer(_ split: Bool) {
+        TracklistsKt.answerSplit(offer: offer, split: split, remember: remember)
     }
 }

@@ -11,8 +11,7 @@ fun MediaMetadata.toPlayerTrack() =
     PlayerTrack(
         id = id,
         title = title,
-        // A song whose tracklist names no artist shows the video it is in.
-        artist = artists.joinToString { it.name }.ifEmpty { if (isSongInVideo(id)) album?.title else null },
+        artist = artists.joinToString { it.name }.ifEmpty { null },
         artworkUrl = thumbnailUrl,
         durationSeconds = duration.coerceAtLeast(0).toDouble(),
         artistId = ArtistEntity.pageId(artists.firstOrNull()?.id),
