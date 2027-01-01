@@ -131,7 +131,6 @@ final class NowPlayingSession {
     var showDetails: Bool = false
     var showSpeed: Bool = false
     var showComments: Bool = false
-    var showVersions: Bool = false
     var showTracklist: Bool = false
 
     /// The local audio route: this device, headphones, a Bluetooth or AirPlay speaker.
@@ -388,13 +387,6 @@ struct NowPlayingView: View {
             if let track: PlayerTrack = player.current {
                 CommentsSheet(videoId: track.id)
                     .id(track.id)
-            }
-        }
-        .sheet(isPresented: whileShown($session.showVersions)) {
-            if let track: PlayerTrack = player.songOrTrack {
-                VersionsSheet(track: track)
-                    .environment(app)
-                    .environment(player)
             }
         }
         .sheet(isPresented: whileShown($session.showTracklist)) {
@@ -1814,13 +1806,6 @@ struct NowPlayingMoreMenu: View {
                         NowPlayingSession.shared.showTracklist = true
                     } label: {
                         Label("tracklist", systemImage: "list.number")
-                    }
-                }
-                if VersionsKt.hasVersions(track: track) {
-                    Button {
-                        NowPlayingSession.shared.showVersions = true
-                    } label: {
-                        Label("versions", systemImage: "square.stack")
                     }
                 }
                 if CommentsKt.hasComments(track: track) {

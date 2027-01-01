@@ -30,7 +30,7 @@ data class Tracklist(
         return if (seconds - current.startSeconds > RESTART_AFTER) current.startSeconds else entries.getOrNull(index - 1)?.startSeconds
     }
 
-    /** The entry at [index] as a track of its own, for its lyrics and versions; it cannot be played. */
+    /** The entry at [index] as a track of its own, for its lyrics; it cannot be played. */
     fun song(index: Int, video: PlayerTrack, videoSeconds: Double): PlayerTrack? {
         val entry = entries.getOrNull(index) ?: return null
         val end = entries.getOrNull(index + 1)?.startSeconds?.toDouble() ?: videoSeconds

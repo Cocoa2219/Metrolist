@@ -770,14 +770,15 @@ struct AccompanistFocus: Equatable {
 
     init() {}
 
-    init(items: [AccompanistItem], time: Double) {
+    /// `origin` is when the song starts, in ms: later than 0 for one inside a long video.
+    init(items: [AccompanistItem], time: Double, origin: Double = 0) {
         focused = items.filter { (item: AccompanistItem) -> Bool in item.end > item.start && item.start <= time && time < item.end }
             .map { (item: AccompanistItem) -> Int in item.id }
         let next: AccompanistItem? = items.first(where: { (item: AccompanistItem) -> Bool in item.start > time })
         target = focused.first ?? next?.id ?? max(0, items.count - 1)
         guard let first = items.first else { return }
-        if first.start > AccompanistFocus.breakMs, time >= 0, time < first.start {
-            dots = AccompanistBreak(item: 0, start: 0, end: first.start)
+        if first.start - origin > AccompanistFocus.breakMs, time >= origin, time < first.start {
+            dots = AccompanistBreak(item: 0, start: origin, end: first.start)
             return
         }
         for index in items.indices.dropFirst() {
@@ -1721,7 +1722,7 @@ struct AccompanistLyricsLines: View {
                 AccompanistLyricsLines.captionHeights = [:]
             }
             scroller.reset(heights: estimates(of: items, style: style))
-            focus = AccompanistFocus(items: items, time: clock.ms(at: Date.now))
+            focus = AccompanistFocus(items: items, time: clock.ms(at: Date.now), origin: player.songStart * 1000)
             revision += 1
         }
         .task(id: shown) {
@@ -1833,7 +1834,7 @@ struct AccompanistLyricsLines: View {
         if step.seek {
             seeked(to: step.time)
         }
-        let next: AccompanistFocus = AccompanistFocus(items: items, time: step.time)
+        let next: AccompanistFocus = AccompanistFocus(items: items, time: step.time, origin: player.songStart * 1000)
         if next != focus {
             focus = next
         }

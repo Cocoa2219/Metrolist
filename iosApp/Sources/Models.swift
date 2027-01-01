@@ -816,6 +816,11 @@ final class AppModel {
 @MainActor
 @Observable
 final class PlayerModel {
+    /// The one model, made by `MetrolistApp.init`. Never in a view's or scene's body: SwiftUI takes what the
+    /// initialiser reads for that body's own, so a change right after it ran the body again, which made another
+    /// model, without end while a tracklist was there.
+    static let shared: PlayerModel = PlayerModel()
+
     private(set) var state: PlayerState = IosPlayer.shared.state.value
     private(set) var current: PlayerTrack?
     /// Whether the current track's cover is a 16:9 video frame.
@@ -840,7 +845,7 @@ final class PlayerModel {
     private(set) var tracklist: Tracklist?
     /// The playing one of them; nil before the first.
     private(set) var songIndex: Int?
-    /// The playing one as a track of its own, for its lyrics and versions; it cannot be queued.
+    /// The playing one as a track of its own, for its lyrics; it cannot be queued.
     private(set) var song: PlayerTrack?
     /// Where each of them starts, in seconds.
     private(set) var songStarts: [Double] = []
@@ -849,7 +854,7 @@ final class PlayerModel {
     /// 0.5...2; not stored, so 1 at every launch. Listen Together and Connect can change it too.
     private(set) var speed: Float = 1
 
-    init() {
+    private init() {
         apply(IosPlayer.shared.state.value)
         Task { [weak self] in
             for await state in IosPlayer.shared.state {
@@ -971,8 +976,13 @@ final class PlayerModel {
 
     var currentID: String? { current?.id }
 
-    /// What lyrics and versions are of: the song inside a long video, else the track.
+    /// What the lyrics are of: the song inside a long video, else the track.
     var songOrTrack: PlayerTrack? { song ?? current }
+
+    /// Where the playing song starts inside the current video, in seconds; 0 for a track of its own.
+    var songStart: Double {
+        songIndex.map { (index: Int) -> Double in songStarts[index] } ?? 0
+    }
 
     /// The title to show for `track`: the playing song's when it is the current video.
     func title(of track: PlayerTrack?) -> String {
@@ -1166,15 +1176,6 @@ enum ItemActions {
             return
         }
         PlaybackKt.playSong(item: item)
-    }
-
-    /// Plays another version of the current song in its place, keeping the queue. A guest suggests it instead.
-    static func playVersion(_ item: Item) {
-        if ListenTogetherModel.shared.isGuest {
-            ListenTogetherModel.shared.suggest(item)
-            return
-        }
-        VersionsKt.playVersion(item: item)
     }
 
     /// Plays a song within the songs shown around it.

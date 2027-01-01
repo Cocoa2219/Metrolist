@@ -1279,15 +1279,6 @@
     <string name="sidebar_collection">Collection</string>
     <string name="lyrics_romanization_size">Romanization size</string>
     <string name="lyrics_translation_size">Translation size</string>
-    <string name="versions">Versions</string>
-    <string name="versions_original">Original</string>
-    <string name="versions_covers">Covers</string>
-    <string name="versions_other">Live and other versions</string>
-    <string name="versions_original_hint">Lyrics for this cover are looked up under the original song.</string>
-    <string name="versions_original_not_found">Original not found</string>
-    <string name="versions_choose_original">Choose original song</string>
-    <string name="versions_detect_original">Detect automatically</string>
-    <string name="versions_load_failed">Couldn\'t load versions</string>
     <string name="tracklist">Tracklist</string>
     <string name="tracklist_position">%1$s of %2$s</string>
     <string name="tracklist_not_found">No tracklist found</string>

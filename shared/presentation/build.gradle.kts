@@ -44,7 +44,6 @@ kotlin {
             implementation(libs.ktor.serialization.json)
         }
         iosMain.dependencies {
-            implementation(libs.atomicfu)
             implementation(libs.koin.core)
             // The readings for Japanese, Mandarin and Cantonese, as the phone bundles them.
             implementation(libs.accompanist.lyrics.phonetics.data.japanese)

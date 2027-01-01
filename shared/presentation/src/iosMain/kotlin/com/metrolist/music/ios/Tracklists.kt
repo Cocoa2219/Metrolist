@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import platform.Foundation.NSString
@@ -86,11 +87,14 @@ private suspend fun find(id: String) {
     try {
         SharedDependencies.networkConnectivity.networkStatus.first { it }
         val seconds = IosPlayer.state.value.seconds.toInt()
+        // Long descriptions are not read on the main thread.
         val entries =
-            YouTube.description(id).getOrThrow()?.let { parseTracklist(it, seconds) }
-                ?: YouTube.commentsPage(id).getOrThrow().comments
-                    .mapNotNull { comment -> comment.properties?.content?.content?.let { parseTracklist(it, seconds) } }
-                    .maxByOrNull { it.size }
+            withContext(Dispatchers.Default) {
+                YouTube.description(id).getOrThrow()?.let { parseTracklist(it, seconds) }
+                    ?: YouTube.commentsPage(id).getOrThrow().comments
+                        .mapNotNull { comment -> comment.properties?.content?.content?.let { parseTracklist(it, seconds) } }
+                        .maxByOrNull { it.size }
+            }
         IosPlayer.showTracklist(entries?.let { Tracklist(id, it) })
         mutableStatus.value = TracklistStatus.IDLE
     } catch (e: CancellationException) {

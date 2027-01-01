@@ -10,6 +10,8 @@ struct MetrolistApp: App {
         ConnectCryptoPrimitives.shared.bridge = CryptoKitConnectBridge()
         EqualizerTap.install()
         DependenciesKt.doInitKoin()
+        // Here, where nothing watches what it reads.
+        _ = PlayerModel.shared
     }
 
     var body: some Scene {
@@ -24,7 +26,7 @@ struct MetrolistApp: App {
 
 struct RootView: View {
     @State private var app: AppModel = AppModel()
-    @State private var player: PlayerModel = PlayerModel()
+    private let player: PlayerModel = PlayerModel.shared
     @State private var restored: Bool = false
 
     var body: some View {

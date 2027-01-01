@@ -92,17 +92,9 @@ struct TracklistSheet: View {
         let entries: [TracklistEntry] = tracklist.entries
         return ScrollViewReader { (proxy: ScrollViewProxy) in
             List {
-                Section {
-                    ForEach(entries.indices, id: \.self) { (index: Int) in
-                        row(entries[index], index: index)
-                            .id(index)
-                    }
-                }
-                Section {
-                    Toggle(isOn: AppSettings.shared.binding(BoolSetting.skipWithinVideo)) {
-                        Text("skip_within_video")
-                        Text("skip_within_video_desc")
-                    }
+                ForEach(entries.indices, id: \.self) { (index: Int) in
+                    row(entries[index], index: index)
+                        .id(index)
                 }
             }
             .listStyle(.plain)
