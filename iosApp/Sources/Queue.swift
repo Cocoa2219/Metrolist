@@ -23,9 +23,9 @@ struct QueueView: View {
     @State private var upcomingTree: [QueueTreeRow] = []
     @State private var foldedHistory: Set<String> = []
     @State private var foldedUpcoming: Set<String> = []
-    /// The open video folded while it is held to be dragged, so that its songs go with it.
-    @State private var lifted: String?
-    @State private var lift: QueueLift = QueueLift()
+    /// The video being dragged, whose songs are out of sight meanwhile. They stay in the list: a change of its rows,
+    /// or a gesture of our own on them, ends or prevents the drag.
+    @State private var dragged: QueueTreeRow?
 
     private static let nextID: String = "queue-next-up"
 
@@ -162,12 +162,15 @@ struct QueueView: View {
         }
         ForEach(upcomingTree, id: \.id) { (row: QueueTreeRow) in
             QueueTreeRowView(row: row, wide: wide, showsHandle: true)
-                .modifier(QueueVideoLift(isActive: row.isVideo && !player.isGuest, lift: lift) {
-                    fold(row)
+                .modifier(QueueVideoDrag(isActive: row.isVideo) { (dragging: Bool) in
+                    withAnimation(.snappy(duration: 0.25)) {
+                        dragged = dragging ? row : nil
+                    }
                 })
+                .frame(height: isHidden(row) ? 0 : nil)
+                .opacity(isHidden(row) ? 0 : 1)
                 .onTapGesture {
                     if row.isVideo {
-                        lifted = nil
                         foldedUpcoming.formSymmetricDifference([row.id])
                         withAnimation(.snappy) {
                             setUpcoming(upcoming)
@@ -176,7 +179,7 @@ struct QueueView: View {
                         player.jump(toUpcoming: Int(row.index))
                     }
                 }
-                .modifier(QueueRowCard(track: row.track, onPreview: row.isVideo ? { (shown: Bool) in lift.menuShown = shown } : nil) {
+                .modifier(QueueRowCard(track: row.track) {
                     upcomingMenu(row)
                 })
                 // An icon, unlike the list's own delete action, which always reads "Delete".
@@ -207,10 +210,11 @@ struct QueueView: View {
                         }
                     }
                 }
-                .modifier(chrome(separator: wide, vertical: rowPadding))
+                .modifier(chrome(separator: wide && !isHidden(row), vertical: isHidden(row) ? 0 : rowPadding))
         }
         .onMove { source, destination in
             guard let from: Int = source.first else { return }
+            dragged = nil
             if let change: QueueMove = QueueTreeKt.moveInTree(rows: upcomingTree, from: Int32(from), to: Int32(destination)) {
                 move(change)
             }
@@ -221,32 +225,13 @@ struct QueueView: View {
 
     private func setUpcoming(_ tracks: [PlayerTrack]) {
         upcoming = tracks
-        upcomingTree = IosPlayer.shared.queueRows(tracks: tracks, folded: lifted.map { (id: String) -> Set<String> in foldedUpcoming.union([id]) } ?? foldedUpcoming)
+        upcomingTree = IosPlayer.shared.queueRows(tracks: tracks, folded: foldedUpcoming)
     }
 
-    /// Folds an open video that is held, before the list lifts its row, and opens it again once it was dropped,
-    /// let go, or its menu is closed.
-    private func fold(_ row: QueueTreeRow) {
-        guard !row.isFolded else { return }
-        lifted = row.id
-        withAnimation(.snappy(duration: 0.2)) {
-            setUpcoming(upcoming)
-        }
-        lift.wait?.cancel()
-        lift.wait = Task { @MainActor in
-            // The list lifts a row, or opens its menu, half a second into the hold; a menu can turn into a drag.
-            try? await Task.sleep(for: .milliseconds(700))
-            var idle: Int = 0
-            while idle < 3 && !Task.isCancelled {
-                idle = lift.dragging || lift.menuShown ? 0 : idle + 1
-                try? await Task.sleep(for: .milliseconds(100))
-            }
-            guard !Task.isCancelled, lifted != nil else { return }
-            lifted = nil
-            withAnimation(.snappy) {
-                setUpcoming(upcoming)
-            }
-        }
+    /// Whether `row` is a song of the video being dragged.
+    private func isHidden(_ row: QueueTreeRow) -> Bool {
+        guard let dragged, !row.isVideo else { return false }
+        return row.index >= dragged.index && row.index < dragged.index + dragged.count
     }
 
     /// Shown at once; the player's own answer is the same.
@@ -344,27 +329,14 @@ struct QueueView: View {
     }
 }
 
-/// What a held video's row is doing; not observed, as nothing is drawn from it.
-@MainActor
-final class QueueLift {
-    var dragging: Bool = false
-    var menuShown: Bool = false
-    var wait: Task<Void, Never>?
-}
-
-/// Tells when a video's row is held, a little before the list lifts it, and follows its drag.
-struct QueueVideoLift: ViewModifier {
+/// Tells when a video's row starts and stops being dragged.
+struct QueueVideoDrag: ViewModifier {
     let isActive: Bool
-    let lift: QueueLift
-    let onHold: () -> Void
+    let onChange: (Bool) -> Void
 
     func body(content: Content) -> some View {
         if isActive {
-            content
-                .onRowDrag { (dragging: Bool) in
-                    lift.dragging = dragging
-                }
-                .simultaneousGesture(LongPressGesture(minimumDuration: 0.2).onEnded { (_: Bool) in onHold() })
+            content.onRowDrag(onChange)
         } else {
             content
         }
@@ -533,8 +505,6 @@ struct QueueEntry: Identifiable {
 /// A held queue row shrinks to its song's card, as songs do everywhere else.
 struct QueueRowCard<Menu: View>: ViewModifier {
     let track: PlayerTrack
-    /// Told as the menu opens and closes.
-    var onPreview: ((Bool) -> Void)? = nil
     @ViewBuilder let menu: () -> Menu
 
     func body(content: Content) -> some View {
@@ -544,8 +514,6 @@ struct QueueRowCard<Menu: View>: ViewModifier {
                 menu()
             } preview: {
                 SongPreviewCard(item: PlaybackKt.itemOf(track: track), showsAlbumArrow: false)
-                    .onAppear { onPreview?(true) }
-                    .onDisappear { onPreview?(false) }
             }
     }
 }

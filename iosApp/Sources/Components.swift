@@ -2652,8 +2652,9 @@ private struct SwipeStateProbe: UIViewRepresentable {
 
 final class SwipeStateProbeView: UIView {
     var changed: ((Bool) -> Void)?
-    /// Whether the row is lifted or being dragged.
+    /// Told as a drag of the row starts and ends.
     var dragged: ((Bool) -> Void)?
+    private var isDragged: Bool = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -2677,6 +2678,30 @@ final class SwipeStateProbeView: UIView {
         SwipeStateProbeView.probes.setObject(self, forKey: cell)
     }
 
+    private static func list(of cell: UICollectionViewCell) -> UICollectionView? {
+        var ancestor: UIView? = cell.superview
+        while let view: UIView = ancestor, !(view is UICollectionView) {
+            ancestor = view.superview
+        }
+        return ancestor as? UICollectionView
+    }
+
+    /// The end is asked of the list: the row may be in another cell by then, which was never dragged.
+    private func followDrag(in list: UICollectionView?) {
+        guard !isDragged, let dragged else { return }
+        isDragged = true
+        dragged(true)
+        Task { @MainActor [weak self, weak list] in
+            var idle: Int = 0
+            while idle < 2 {
+                try? await Task.sleep(for: .milliseconds(100))
+                idle = list?.hasActiveDrag == true ? 0 : idle + 1
+            }
+            self?.isDragged = false
+            dragged(false)
+        }
+    }
+
     /// The probe now in each cell; weak both ways, so that neither outlives its row.
     private static let probes: NSMapTable<UICollectionViewCell, SwipeStateProbeView> = NSMapTable.weakToWeakObjects()
     private static let hooked: NSHashTable<UICollectionViewCell> = NSHashTable.weakObjects()
@@ -2689,12 +2714,15 @@ final class SwipeStateProbeView: UIView {
         cell.configurationUpdateHandler = { (cell: UICollectionViewCell, state: UICellConfigurationState) in
             original?(cell, state)
             let swiped: Bool = state.isSwiped
-            let dragged: Bool = state.cellDragState != UICellConfigurationState.DragState.none
+            let dragged: Bool = state.cellDragState == UICellConfigurationState.DragState.dragging
+            let list: UICollectionView? = SwipeStateProbeView.list(of: cell)
             let probe: SwipeStateProbeView? = probes.object(forKey: cell)
             // After the cell's own update, which may run inside one of SwiftUI's.
             Task { @MainActor in
                 probe?.changed?(swiped)
-                probe?.dragged?(dragged)
+                if dragged {
+                    probe?.followDrag(in: list)
+                }
             }
         }
     }
@@ -2706,7 +2734,7 @@ extension View {
         modifier(SwipeHighlight())
     }
 
-    /// Tells whether the List row is lifted or being dragged.
+    /// Tells when a drag of the List row starts and ends, without a part in it.
     func onRowDrag(_ changed: @escaping (Bool) -> Void) -> some View {
         background {
             SwipeStateProbe(changed: { (_: Bool) in }, dragged: changed)
