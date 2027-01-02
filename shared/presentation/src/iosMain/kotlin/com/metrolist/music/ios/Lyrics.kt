@@ -19,6 +19,9 @@ import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.isSongInVideo
 import com.metrolist.music.playback.IosPlayer
 import com.metrolist.music.playback.toMediaMetadata
+import com.metrolist.music.playback.toPlayerTrack
+import com.metrolist.music.viewmodels.getSongLyrics
+import com.metrolist.music.viewmodels.lyricsPreview
 import com.metrolist.music.viewmodels.parseLyricsEntries
 import com.mocharealm.accompanist.lyrics.core.model.SyncedLyrics
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeAlignment
@@ -145,19 +148,7 @@ private fun storedLyrics(trackId: String): Flow<LyricsState> =
             emit(LyricsState(isLoading = true))
             val found =
                 try {
-                    // A cover has the original's lyrics.
-                    val original = originalOf(metadata)
-                    if (original == null) {
-                        val first = SharedDependencies.lyricsHelper.getLyrics(metadata)
-                        // "Title - Artist" is as common in tracklists as "Artist - Title".
-                        if (first.lyrics == LyricsEntity.LYRICS_NOT_FOUND && isSongInVideo(trackId) && metadata.artists.isNotEmpty()) {
-                            SharedDependencies.lyricsHelper.getLyrics(metadata.withNamesSwapped())
-                        } else {
-                            first
-                        }
-                    } else {
-                        SharedDependencies.lyricsHelper.getLyrics(metadata.withSongOf(original)).fittedTo(metadata, original)
-                    }
+                    SharedDependencies.lyricsHelper.getSongLyrics(metadata, IosPlayer.videoOf(metadata.toPlayerTrack()).toMediaMetadata())
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -172,6 +163,10 @@ private fun storedLyrics(trackId: String): Flow<LyricsState> =
         Logger.w("Could not load the lyrics of $trackId", e, "Lyrics")
         emit(LyricsState(isLoading = false, status = LyricsStatus.FAILED))
     }
+
+/** A song inside a video without the channel for its artist, who seldom is the one who performs it. */
+private fun MediaMetadata.withPerformer(): MediaMetadata =
+    if (isSongInVideo(id) && IosPlayer.performerOf(toPlayerTrack()) == null) copy(artists = emptyList()) else this
 
 /** Forgets the stored lyrics of [trackId]; a [lyrics] flow that is being collected then searches again. */
 @Throws(Throwable::class)
@@ -383,9 +378,6 @@ fun searchLyrics(trackId: String, title: String, artist: String, isrc: String): 
         }
         send(LyricsSearchState(results.value, isLoading = false))
     }.conflate()
-
-internal fun lyricsPreview(lyrics: String): String =
-    if (isTtml(lyrics) || lyricsTextLooksSynced(lyrics)) LyricsUtils.parseLyrics(lyrics).joinToString("\n") { it.text } else lyrics
 
 private fun lyricsSync(lyrics: String): LyricsSync =
     when (lyricsQuality(lyrics)) {

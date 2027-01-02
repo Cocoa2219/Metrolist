@@ -8,14 +8,17 @@ package com.metrolist.music.playback.queues
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.WatchEndpoint
 import com.metrolist.music.models.toMediaMetadata
+import com.metrolist.music.models.youTubeId
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.core.ioDispatcher
 import kotlinx.coroutines.withContext
 
 class YouTubeQueue(
-    private var endpoint: WatchEndpoint,
+    endpoint: WatchEndpoint,
     override val preloadItem: MediaMetadata? = null,
 ) : Queue {
+    // A song inside a video has its radio by the video.
+    private var endpoint = endpoint.copy(videoId = endpoint.videoId?.let(::youTubeId), playlistId = endpoint.playlistId?.let(::youTubeId))
     private var continuation: String? = null
     private var retryCount = 0
     private val maxRetries = 3

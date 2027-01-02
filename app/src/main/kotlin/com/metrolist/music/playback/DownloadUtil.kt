@@ -23,6 +23,8 @@ import androidx.media3.exoplayer.offline.DownloadService
 import coil3.imageLoader
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
+import com.metrolist.music.models.youTubeId
+import com.metrolist.music.models.isSongInVideo
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.music.constants.AudioQuality
@@ -283,7 +285,7 @@ class DownloadUtil(
             downloadPreparations.withPermit {
                 if (!shouldPrepareDownload(downloads.value[mediaMetadata.id]?.state)) return@withPermit
 
-                mediaMetadata.album?.let { album ->
+                mediaMetadata.album?.takeUnless { isSongInVideo(mediaMetadata.id) }?.let { album ->
                     if (database.albumEntity(album.id) == null) {
                         database.insert(
                             AlbumEntity(
@@ -315,8 +317,10 @@ class DownloadUtil(
 
                 val request =
                     DownloadRequest
-                        .Builder(mediaMetadata.id, mediaMetadata.id.toUri())
-                        .setCustomCacheKey(mediaMetadata.id)
+                        // ponytail: the songs of a video share its one download, so removing one song's removes the others' too;
+                        // count who uses it if that bothers anyone.
+                        .Builder(mediaMetadata.id, youTubeId(mediaMetadata.id).toUri())
+                        .setCustomCacheKey(youTubeId(mediaMetadata.id))
                         .setData(mediaMetadata.title.toByteArray())
                         .build()
                 DownloadService.sendAddDownload(

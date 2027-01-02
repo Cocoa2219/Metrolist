@@ -33,6 +33,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
+import com.metrolist.music.playback.LongVideosKey
 import com.metrolist.music.BuildConfig
 import com.metrolist.music.LocalPlayerAwareWindowInsets
 import com.metrolist.music.R
@@ -114,6 +115,10 @@ fun PlayerSettings(
     val (persistentQueue, onPersistentQueueChange) = rememberPreference(
         PersistentQueueKey,
         defaultValue = true
+    )
+    val (longVideos, onLongVideosChange) = rememberPreference(
+        LongVideosKey,
+        defaultValue = "ASK"
     )
     val (skipSilence, onSkipSilenceChange) = rememberPreference(
         SkipSilenceKey,
@@ -251,6 +256,24 @@ fun PlayerSettings(
         )
     }
 
+    var showLongVideosDialog by remember {
+        mutableStateOf(false)
+    }
+
+    if (showLongVideosDialog) {
+        EnumDialog(
+            onDismiss = { showLongVideosDialog = false },
+            onSelect = {
+                onLongVideosChange(it)
+                showLongVideosDialog = false
+            },
+            title = stringResource(R.string.long_videos),
+            current = longVideos,
+            values = listOf("ASK", "SPLIT", "KEEP"),
+            valueText = { getLongVideosLabel(it) }
+        )
+    }
+
     if (showLoudnessLevelDialog) {
         EnumDialog(
             onDismiss = { showLoudnessLevelDialog = false },
@@ -372,6 +395,17 @@ fun PlayerSettings(
                             )
                         }
                     }
+                ))
+                add(Material3SettingsItem(
+                    icon = painterResource(R.drawable.list),
+                    title = { Text(stringResource(R.string.long_videos)) },
+                    description = {
+                        Column {
+                            Text(stringResource(R.string.long_videos_desc))
+                            Text(getLongVideosLabel(longVideos))
+                        }
+                    },
+                    onClick = { showLongVideosDialog = true }
                 ))
                 add(Material3SettingsItem(
                     icon = painterResource(R.drawable.fast_forward),
@@ -1106,3 +1140,13 @@ fun PlayerSettings(
         }
     )
 }
+
+@Composable
+private fun getLongVideosLabel(value: String): String =
+    stringResource(
+        when (value) {
+            "SPLIT" -> R.string.long_videos_split
+            "KEEP" -> R.string.long_videos_keep
+            else -> R.string.long_videos_ask
+        }
+    )

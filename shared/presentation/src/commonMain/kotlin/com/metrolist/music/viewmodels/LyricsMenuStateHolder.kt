@@ -12,6 +12,7 @@ import com.metrolist.music.lyrics.LyricsHelper
 import com.metrolist.music.lyrics.LrcRedLyricsProvider
 import com.metrolist.music.lyrics.LyricsResult
 import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.models.isSongInVideo
 import com.metrolist.music.utils.NetworkConnectivityObserver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -87,6 +88,8 @@ class LyricsMenuStateHolder(
     ) {
         database.query {
             lyricsEntity?.let { delete(it) }
+            // The player, which knows the video, looks these up once they are gone.
+            if (isSongInVideo(mediaMetadata.id)) return@query
             val lyricsWithProvider = lyricsHelper.getLyrics(mediaMetadata)
             upsert(LyricsEntity(mediaMetadata.id, lyricsWithProvider.lyrics, lyricsWithProvider.provider))
         }

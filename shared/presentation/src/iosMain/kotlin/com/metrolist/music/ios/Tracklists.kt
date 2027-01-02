@@ -3,17 +3,17 @@
 package com.metrolist.music.ios
 
 import co.touchlab.kermit.Logger
-import com.metrolist.innertube.YouTube
 import com.metrolist.music.core.appSupportDirectory
-import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.isSongInVideo
 import com.metrolist.music.models.songInVideoId
 import com.metrolist.music.playback.IosPlayer
 import com.metrolist.music.playback.IosPlayerController
 import com.metrolist.music.playback.PlayerState
 import com.metrolist.music.playback.PlayerTrack
+import com.metrolist.music.playback.StoredTracklists
+import com.metrolist.music.playback.StoredVideo
 import com.metrolist.music.playback.TracklistEntry
-import com.metrolist.music.playback.parseTracklist
+import com.metrolist.music.playback.findTracklist
 import com.metrolist.music.playback.parseWrittenTracklist
 import com.metrolist.music.playback.toPlayerTrack
 import com.metrolist.music.playback.toText
@@ -33,8 +33,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import platform.Foundation.NSString
 import platform.Foundation.NSUTF8StringEncoding
 import platform.Foundation.stringWithContentsOfFile
@@ -90,7 +88,7 @@ private fun retry() = attempts.update { it + 1 }
 
 /** Follows the player for as long as the app runs, also behind the lock screen. */
 internal fun startTracklists() {
-    stored.value.videos.forEach { (id, video) -> IosPlayer.rememberVideo(video.toTrack(id)) }
+    stored.value.videos.forEach { (id, video) -> IosPlayer.rememberVideo(video.toMediaMetadata(id).toPlayerTrack()) }
     scope.launch {
         val playing = IosPlayer.state.map { it.current?.id to mayHoldSongs(it) }.distinctUntilChanged()
         val setting = settingsSnapshots().map { it.text(TextSetting.LONG_VIDEOS) }.distinctUntilChanged()
@@ -132,11 +130,8 @@ private suspend fun find(id: String): List<TracklistEntry> {
         // Long descriptions are not read on the main thread.
         val entries =
             withContext(Dispatchers.Default) {
-                YouTube.description(id).getOrThrow()?.let { parseTracklist(it, seconds) }
-                    ?: YouTube.commentsPage(id).getOrThrow().comments
-                        .mapNotNull { comment -> comment.properties?.content?.content?.let { parseTracklist(it, seconds) } }
-                        .maxByOrNull { it.size }
-            }.orEmpty()
+                findTracklist(id, seconds)
+            }
         found[id] = entries
         mutableStatus.value = TracklistStatus.IDLE
         return entries
@@ -204,33 +199,12 @@ private fun splitAgain(id: String) {
 
 // What the user wrote and the videos that were split, in a file in Application Support.
 
-@Serializable
-private data class StoredTracklists(
-    val written: Map<String, List<TracklistEntry>> = emptyMap(),
-    val videos: Map<String, StoredVideo> = emptyMap(),
-)
-
-/** What the songs of a video do not tell of it. */
-@Serializable
-private data class StoredVideo(val title: String, val channel: String?, val channelId: String?, val artworkUrl: String?, val seconds: Int, val isVideo: Boolean) {
-    fun toTrack(id: String): PlayerTrack =
-        MediaMetadata(
-            id = id,
-            title = title,
-            artists = listOfNotNull(channel?.let { MediaMetadata.Artist(channelId, it) }),
-            duration = seconds,
-            thumbnailUrl = artworkUrl,
-            musicVideoType = if (isVideo) "MUSIC_VIDEO_TYPE_UGC" else null,
-        ).toPlayerTrack()
-}
-
-private val json = Json { ignoreUnknownKeys = true }
 private val path get() = "${appSupportDirectory()}/tracklists.json"
 
 private val stored by lazy {
     MutableStateFlow(
         runCatching {
-            NSString.stringWithContentsOfFile(path, encoding = NSUTF8StringEncoding, error = null)?.let { json.decodeFromString<StoredTracklists>(it) }
+            NSString.stringWithContentsOfFile(path, encoding = NSUTF8StringEncoding, error = null)?.let(StoredTracklists::ofJson)
         }.getOrNull() ?: StoredTracklists(),
     )
 }
@@ -238,6 +212,6 @@ private val stored by lazy {
 private fun store(change: (StoredTracklists) -> StoredTracklists) {
     stored.update(change)
     @Suppress("CAST_NEVER_SUCCEEDS")
-    val saved = (json.encodeToString(stored.value) as NSString).writeToFile(path, atomically = true, encoding = NSUTF8StringEncoding, error = null)
+    val saved = (stored.value.toJson() as NSString).writeToFile(path, atomically = true, encoding = NSUTF8StringEncoding, error = null)
     if (!saved) Logger.w("The tracklists could not be stored", tag = "Tracklists")
 }

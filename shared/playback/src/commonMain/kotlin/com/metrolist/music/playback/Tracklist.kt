@@ -7,7 +7,7 @@ import kotlinx.serialization.Serializable
 
 // The songs inside one long video (a compilation, a concert), as its description or a comment times them.
 
-/** What to do with a long video whose songs are known: "ASK", "SPLIT" it into them or "KEEP" it whole. iOS only. */
+/** What to do with a long video whose songs are known: "ASK", "SPLIT" it into them or "KEEP" it whole. */
 val LongVideosKey = stringPreferencesKey("longVideos")
 
 @Serializable
@@ -42,7 +42,7 @@ fun List<TracklistEntry>.toSongs(video: PlayerTrack, videoSeconds: Double): List
 }
 
 /** The video a song is in, as far as the song tells. */
-internal fun PlayerTrack.videoOfSong(): PlayerTrack =
+fun PlayerTrack.videoOfSong(): PlayerTrack =
     MediaMetadata(
         id = streamId,
         title = metadata?.album?.title ?: album ?: title,

@@ -207,6 +207,18 @@ class YouTubeHistoryReporterTest {
         assertEquals(listOf("song"), second.reports)
     }
 
+    @Test
+    fun `the songs inside one video make a single listen of it`() = playback("video#0").run {
+        advance(30_000)
+        next("video#100")
+        advance(30_000)
+        next("other")
+        advance(30_000)
+        next("video#200")
+        advance(30_000)
+        assertEquals(listOf("video", "other", "video"), reports)
+    }
+
     private fun playback(id: String = "song") = Playback(id).also {
         fixtures += it
         it.event(AnalyticsListener.EVENT_TIMELINE_CHANGED)
