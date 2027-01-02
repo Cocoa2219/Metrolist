@@ -54,6 +54,8 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadService
 import coil3.compose.AsyncImage
+import com.metrolist.music.models.isSongInVideo
+import com.metrolist.music.models.youTubeId
 import com.metrolist.music.LocalNavController
 import com.metrolist.innertube.YouTube
 import com.metrolist.music.LocalDatabase
@@ -85,7 +87,8 @@ fun QueueMenu(
     playerBottomSheetState: BottomSheetState,
     onShowDetailsDialog: () -> Unit,
     onDismiss: () -> Unit,
-    onRemoveFromQueue: (() -> Unit)? = null
+    onRemoveFromQueue: (() -> Unit)? = null,
+    videoActions: List<Material3MenuItemData> = emptyList(),
 ) {
     mediaMetadata ?: return
     val navController = LocalNavController.current
@@ -284,7 +287,7 @@ fun QueueMenu(
                             val currentMediaId = playerConnection.player.currentMediaItemIndex.let {
                                 playerConnection.player.getMediaItemAt(it).mediaId
                             }
-                            if (mediaMetadata.id == currentMediaId) {
+                            if (mediaMetadata.id == currentMediaId || mediaMetadata.id == youTubeId(currentMediaId)) {
                                 playerConnection.startRadioSeamlessly()
                             } else {
                                 playerConnection.playQueue(
@@ -322,7 +325,7 @@ fun QueueMenu(
                                 type = "text/plain"
                                 putExtra(
                                     Intent.EXTRA_TEXT,
-                                    "https://music.youtube.com/watch?v=${mediaMetadata.id}"
+                                    "https://music.youtube.com/watch?v=${youTubeId(mediaMetadata.id)}"
                                 )
                             }
                             context.startActivity(Intent.createChooser(intent, null))
@@ -390,6 +393,11 @@ fun QueueMenu(
                     } else null
                 )
             )
+        }
+
+        if (videoActions.isNotEmpty()) {
+            item { Spacer(modifier = Modifier.height(12.dp)) }
+            item { Material3MenuGroup(items = videoActions) }
         }
 
         item { Spacer(modifier = Modifier.height(12.dp)) }
@@ -499,7 +507,7 @@ fun QueueMenu(
                             )
                         )
                     }
-                    if (mediaMetadata.album != null) {
+                    if (mediaMetadata.album != null && !isSongInVideo(mediaMetadata.id)) {
                         add(
                             Material3MenuItemData(
                                 title = { Text(text = stringResource(R.string.view_album)) },
@@ -549,7 +557,7 @@ fun QueueMenu(
                             onClick = {
                                 refetchIconDegree -= 360
                                 coroutineScope.launch(Dispatchers.IO) {
-                                    YouTube.queue(listOf(mediaMetadata.id)).onSuccess {
+                                    if (!isSongInVideo(mediaMetadata.id)) YouTube.queue(listOf(mediaMetadata.id)).onSuccess {
                                         val newSong = it.firstOrNull()
                                         if (newSong != null && librarySong != null) {
                                             database.transaction {

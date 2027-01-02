@@ -18,6 +18,7 @@ import androidx.media3.common.Player.REPEAT_MODE_OFF
 import androidx.media3.common.Player.STATE_ENDED
 import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.ExoPlayer
+import com.metrolist.music.models.youTubeId
 import com.metrolist.music.connect.RemoteConnectPlayer
 import com.metrolist.music.constants.SleepTimerCustomDaysKey
 import com.metrolist.music.constants.SleepTimerDayTimesKey
@@ -186,7 +187,7 @@ class PlayerConnection(
         }.stateIn(scope, SharingStarted.Lazily, null)
     override val currentFormat =
         mediaMetadata.flatMapLatest { mediaMetadata ->
-            database.format(mediaMetadata?.id)
+            database.format(mediaMetadata?.id?.let(::youTubeId))
         }.stateIn(scope, SharingStarted.Lazily, null)
 
     override val queueTitle = MutableStateFlow<String?>(null)
@@ -421,7 +422,16 @@ class PlayerConnection(
         to: Int,
         toUserQueue: Boolean,
     ) {
-        if (canEditQueue("moveQueueItem")) service.moveQueueItem(from, to, toUserQueue)
+        moveQueueItems(from, 1, to, toUserQueue)
+    }
+
+    fun moveQueueItems(
+        from: Int,
+        count: Int,
+        to: Int,
+        toUserQueue: Boolean,
+    ) {
+        if (canEditQueue("moveQueueItem")) service.moveQueueItem(from, to, toUserQueue, count)
     }
 
     fun restoreQueueItem(

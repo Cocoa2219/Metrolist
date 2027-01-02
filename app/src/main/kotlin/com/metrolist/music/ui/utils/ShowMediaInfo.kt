@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.metrolist.music.models.youTubeId
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.MediaInfo
 import com.metrolist.music.LocalArtistNameAliases
@@ -95,7 +96,7 @@ fun ShowMediaInfo(videoId: String) {
     val targetLufs: Float = loudnessLevel.targetLufs
 
     LaunchedEffect(Unit, videoId) {
-        info = YouTube.getMediaInfo(videoId).getOrNull()
+        info = YouTube.getMediaInfo(youTubeId(videoId)).getOrNull()
     }
 
     LaunchedEffect(Unit, videoId) {
