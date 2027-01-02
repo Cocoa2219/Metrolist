@@ -5,6 +5,12 @@
 
 package com.metrolist.music.ui.component
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
 import android.os.Build
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -61,14 +67,17 @@ val LocalGlassBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 
 /**
  * Liquid Glass over [LocalGlassBackdrop]: refraction from Android 13, blur only on 12, nearly opaque below.
- * Without a backdrop it is a translucent fill with the same rim light.
+ * Without a backdrop it is a translucent fill with the same rim light. With an [interactionSource] it swells
+ * and brightens under a press.
  */
 @Composable
 fun Modifier.liquidGlass(
     shape: CornerBasedShape = CircleShape,
     tint: Color = Color.Unspecified,
     exportedBackdrop: LayerBackdrop? = null,
+    interactionSource: InteractionSource? = null,
 ): Modifier {
+    val press = if (interactionSource != null) pressAmount(interactionSource) else null
     val backdrop = LocalGlassBackdrop.current
     val live = backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val colors = MaterialTheme.colorScheme
@@ -92,8 +101,25 @@ fun Modifier.liquidGlass(
         // A shadow would show through the translucent fill of glass without a backdrop.
         shadow = if (backdrop != null) ({ com.kyant.backdrop.shadow.Shadow.Default }) else null,
         exportedBackdrop = exportedBackdrop,
-        onDrawSurface = { drawRect(fill) },
+        layerBlock =
+            press?.let {
+                {
+                    // The same few dp on every side, whatever the shape's proportions.
+                    scaleX = 1f + 6.dp.toPx() * it.value / size.width.coerceAtLeast(1f)
+                    scaleY = 1f + 6.dp.toPx() * it.value / size.height.coerceAtLeast(1f)
+                }
+            },
+        onDrawSurface = {
+            drawRect(fill)
+            if (press != null) drawRect(Color.White, alpha = (0.15f * press.value).coerceIn(0f, 1f))
+        },
     )
+}
+
+@Composable
+private fun pressAmount(interactionSource: InteractionSource): State<Float> {
+    val pressed by interactionSource.collectIsPressedAsState()
+    return animateFloatAsState(if (pressed) 1f else 0f, spring(dampingRatio = 0.45f, stiffness = 450f), label = "glassPress")
 }
 
 /**

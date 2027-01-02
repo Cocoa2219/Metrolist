@@ -347,8 +347,8 @@ fun AppNavigationBar(
                 modifier =
                     Modifier
                         .align(Alignment.TopEnd)
-                        .tabBarSize(barHeight, barHeight, minimize)
-                        .liquidGlass(),
+                        .tabBarSize(barHeight, barHeight, minimize),
+                glass = true,
             )
         }
     }
@@ -376,13 +376,14 @@ private fun GlassTab(
     holdMillis: Long,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    glass: Boolean = false,
 ) {
     val tab = rememberTabPress(holdMillis, onHold, onClick)
     val color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
     val title = stringResource(screen.titleId)
     Column(
         modifier =
-            modifier.selectable(
+            modifier.then(if (glass) Modifier.liquidGlass(interactionSource = tab.interactionSource) else Modifier).selectable(
                 selected = selected,
                 interactionSource = tab.interactionSource,
                 indication = null,

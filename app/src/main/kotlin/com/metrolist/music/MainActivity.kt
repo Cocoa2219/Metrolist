@@ -1329,6 +1329,8 @@ class MainActivity : FragmentActivity() {
                                                         } else {
                                                             // Read progress only during draw phase
                                                             val progress = playerBottomSheetState.progress.coerceIn(0f, 1f)
+                                                            // The bar is drawn over the card that grows out of the mini player.
+                                                            alpha = (1f - progress * 5f).coerceAtLeast(0f)
                                                             val slideOffset = totalHeightPx * progress
                                                             val hideOffset =
                                                                 totalHeightPx * (1 - navBarHeightPx / NavigationBarHeight.toPx())

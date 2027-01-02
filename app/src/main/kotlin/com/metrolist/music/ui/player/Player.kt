@@ -5,6 +5,11 @@
 
 package com.metrolist.music.ui.player
 
+import com.metrolist.music.ui.component.playerMorph
+import com.metrolist.music.ui.component.PlayerMorphCover
+import com.metrolist.music.ui.component.PlayerMorph
+import com.metrolist.music.ui.component.MorphSlot
+import com.metrolist.music.ui.component.LocalPlayerMorph
 import com.materialkolor.rememberDynamicColorScheme
 import com.materialkolor.dynamiccolor.ColorSpec
 import com.materialkolor.PaletteStyle
@@ -866,8 +871,6 @@ fun BottomSheetPlayer(
             }
         }
 
-    val backgroundAlpha = state.progress.coerceIn(0f, 1f)
-
     var dynamicTexture by remember { mutableStateOf<Bitmap?>(null) }
     val dynamicBlur by rememberPreference(DynamicBackgroundBlurKey, DynamicBackgroundBlurDefault)
     // The Blur style keeps its fixed look; only Dynamic follows the blur setting.
@@ -891,9 +894,15 @@ fun BottomSheetPlayer(
         )
     val playerColorScheme = if (playerBackground == PlayerBackgroundStyle.DEFAULT) MaterialTheme.colorScheme else darkColorScheme
 
+    val currentState by rememberUpdatedState(state)
+    val morph = remember { PlayerMorph { currentState.progress } }
+    CompositionLocalProvider(LocalPlayerMorph provides morph) {
     BottomSheet(
         state = state,
         modifier = modifier,
+        morph = morph,
+        // Without its artwork Now Playing has nowhere for the bar's cover to land.
+        morphCover = { if (!hidePlayerThumbnail) PlayerMorphCover(morph, mediaMetadata?.thumbnailUrl) },
         background = {
             Box(
                 modifier =
@@ -913,7 +922,7 @@ fun BottomSheetPlayer(
                             if (texture != null) {
                                 BlurredCoverBackground(
                                     texture = texture,
-                                    alpha = { state.progress.coerceIn(0f, 1f) },
+                                    alpha = { 1f },
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
@@ -928,7 +937,7 @@ fun BottomSheetPlayer(
                         DynamicBackground(
                             texture = dynamicTexture,
                             animate = isPlaying && state.isExpanded,
-                            alpha = { state.progress.coerceIn(0f, 1f) },
+                            alpha = { 1f },
                             speed = speed,
                             warp = warp,
                             saturation = saturation,
@@ -962,7 +971,6 @@ fun BottomSheetPlayer(
                                 Box(
                                     Modifier
                                         .fillMaxSize()
-                                        .alpha(backgroundAlpha)
                                         .background(Brush.verticalGradient(colorStops = gradientColorStops))
                                         .background(Color.Black.copy(alpha = 0.2f)),
                                 )
@@ -1041,6 +1049,7 @@ fun BottomSheetPlayer(
                                     Modifier
                                         .size(56.dp)
                                         .playerArtwork(artworkScope)
+                                        .then(if (hidePlayerThumbnail) Modifier else Modifier.playerMorph(MorphSlot.LyricsCover))
                                         .clip(RoundedCornerShape(ThumbnailCornerRadius))
                                         .then(
                                             if (isFullScreen) {
@@ -1932,6 +1941,7 @@ fun BottomSheetPlayer(
         }
         }
         }
+    }
     }
 }
 

@@ -5,6 +5,7 @@
 
 package com.metrolist.music.ui.component
 
+import androidx.compose.ui.layout.onPlaced
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
@@ -66,6 +67,8 @@ fun BottomSheet(
     collapsedContent: @Composable BoxScope.() -> Unit,
     isExpandable: Boolean = true,
     collapsedClickable: Boolean = true,
+    morph: PlayerMorph? = null,
+    morphCover: @Composable () -> Unit = {},
     content: @Composable BoxScope.() -> Unit,
 ) {
     val density = LocalDensity.current
@@ -73,6 +76,13 @@ fun BottomSheet(
     Box(
         modifier = modifier
             .graphicsLayer {
+                if (morph != null) {
+                    val sheetTop = (state.expandedBound - state.value).toPx().coerceAtLeast(0f)
+                    alpha = morph.cardAlpha
+                    shape = morph.cardShape(this, top = 0f, sheetTop, barTop = (state.expandedBound - state.collapsedBound).toPx())
+                    clip = !state.isExpanded
+                    return@graphicsLayer
+                }
                 // background fades during about 10%-61% progress
                 alpha = (1.4f * (state.progress.coerceAtLeast(0.1f) - 0.1f).pow(0.5f)).coerceIn(0f, 1f)
             }
@@ -89,6 +99,7 @@ fun BottomSheet(
                     .coerceAtLeast(0f)
                 translationY = y
             }
+            .then(if (morph != null) Modifier.onPlaced { morph.sheet = it } else Modifier)
             .pointerInput(state, isExpandable) {
                 if (!isExpandable) return@pointerInput
                 val velocityTracker = VelocityTracker()
@@ -112,8 +123,8 @@ fun BottomSheet(
             .graphicsLayer {
                 val cornerRadius = if (!state.isExpanded) 16.dp.toPx() else 0f
                 shape = RoundedCornerShape(topStart = cornerRadius, topEnd = cornerRadius)
-                // Collapsed, it would cut off the shadow of the glass bar at its top.
-                clip = !state.isCollapsed
+                // A morphing player has its own card, and its bar a shadow that this would cut off.
+                clip = morph == null
             }
     ) {
         if (!state.isCollapsed && !state.isDismissed) {
@@ -139,7 +150,14 @@ fun BottomSheet(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        alpha = ((state.progress - 0.15f) * 4).coerceIn(0f, 1f)
+                        if (morph == null) {
+                            alpha = ((state.progress - 0.15f) * 4).coerceIn(0f, 1f)
+                        } else {
+                            val sheetTop = (state.expandedBound - state.value).toPx().coerceAtLeast(0f)
+                            alpha = morph.contentAlpha
+                            shape = morph.cardShape(this, top = sheetTop, sheetTop, barTop = (state.expandedBound - state.collapsedBound).toPx())
+                            clip = !state.isExpanded
+                        }
                     },
             ) {
                 // The open sheet hides the pages, so its glass must not refract them.
@@ -152,7 +170,7 @@ fun BottomSheet(
                 modifier =
                 Modifier
                     .graphicsLayer {
-                        alpha = 1f - (state.progress * 4).coerceAtMost(1f)
+                        alpha = if (morph != null) 1f - morph.cardAlpha else 1f - (state.progress * 4).coerceAtMost(1f)
                     }.clickable(
                         enabled = collapsedClickable,
                         interactionSource = remember { MutableInteractionSource() },
@@ -165,8 +183,14 @@ fun BottomSheet(
                 content = collapsedContent,
             )
         }
+
+        // Above both, which fade while it travels between them.
+        morphCover()
     }
 }
+
+/** iOS's 0.45 s spring: a closing player carries its bar a little below its place and back. */
+private val SheetSpring = spring<Dp>(dampingRatio = 0.8f, stiffness = 200f)
 
 @Stable
 class BottomSheetState(
@@ -215,19 +239,19 @@ class BottomSheetState(
     }
 
     private fun collapse() {
-        collapse(SpringSpec())
+        collapse(SheetSpring)
     }
 
     private fun expand() {
-        expand(SpringSpec())
+        expand(SheetSpring)
     }
 
     fun collapseSoft() {
-        collapse(spring(stiffness = Spring.StiffnessMediumLow))
+        collapse(SheetSpring)
     }
 
     fun expandSoft() {
-        expand(spring(stiffness = Spring.StiffnessMediumLow))
+        expand(SheetSpring)
     }
 
     fun dismiss() {

@@ -7,6 +7,8 @@
 
 package com.metrolist.music.ui.player
 
+import com.metrolist.music.ui.component.playerMorph
+import com.metrolist.music.ui.component.MorphSlot
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
@@ -402,10 +404,11 @@ private fun GlassMiniPlayer(
                 Modifier
                     .then(if (isTabletLandscape) Modifier.width(500.dp).align(Alignment.Center) else Modifier.fillMaxWidth())
                     .height(GlassMiniPlayerHeight)
+                    .playerMorph(MorphSlot.Bar)
                     .offset { IntOffset(offsetXAnimatable.value.roundToInt(), 0) }
                     .then(
                         if (miniPlayerBackground == MiniPlayerBackgroundStyle.DEFAULT) {
-                            Modifier.liquidGlass()
+                            Modifier.liquidGlass(interactionSource = interactionSource)
                         } else {
                             Modifier
                                 .clip(CircleShape)
@@ -464,7 +467,7 @@ private fun GlassMiniPlayer(
                     model = remember(mediaMetadata?.thumbnailUrl) { mediaMetadata?.thumbnailUrl?.resize(120, 120) },
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(32.dp).clip(RoundedCornerShape(7.dp)),
+                    modifier = Modifier.size(32.dp).playerMorph(MorphSlot.BarCover).clip(RoundedCornerShape(7.dp)),
                 )
 
                 Spacer(modifier = Modifier.width(10.dp))

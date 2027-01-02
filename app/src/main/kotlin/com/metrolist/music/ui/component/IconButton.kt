@@ -73,7 +73,7 @@ fun IconButton(
             .minimumInteractiveComponentSize()
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .padding(2.dp)
-            .liquidGlass(tint = colors.containerColor.takeIf { it != Color.Transparent } ?: Color.Unspecified)
+            .liquidGlass(tint = colors.containerColor.takeIf { it != Color.Transparent } ?: Color.Unspecified, interactionSource = interactionSource)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick,

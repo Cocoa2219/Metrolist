@@ -5,6 +5,8 @@
 
 package com.metrolist.music.ui.player
 
+import com.metrolist.music.ui.component.playerMorph
+import com.metrolist.music.ui.component.MorphSlot
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
@@ -585,6 +587,7 @@ private fun ThumbnailItem(
                     scaleX = pausedScale
                     scaleY = pausedScale
                 }
+                .then(if (item.mediaId == currentMediaId && !hidePlayerThumbnail) Modifier.playerMorph(MorphSlot.Artwork) else Modifier)
                 .clip(RoundedCornerShape(dimensions.cornerRadius))
         ) {
             if (hidePlayerThumbnail) {

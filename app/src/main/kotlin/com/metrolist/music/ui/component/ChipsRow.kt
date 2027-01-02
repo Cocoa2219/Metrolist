@@ -5,6 +5,7 @@
 
 package com.metrolist.music.ui.component
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
@@ -94,14 +95,15 @@ private fun GlassChip(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         contentAlignment = Alignment.Center,
         modifier =
             Modifier
                 .minimumInteractiveComponentSize()
                 .height(36.dp)
-                .liquidGlass(tint = if (selected) MaterialTheme.colorScheme.primary else Color.Unspecified)
-                .selectable(selected = selected, role = Role.Checkbox, onClick = onClick)
+                .liquidGlass(tint = if (selected) MaterialTheme.colorScheme.primary else Color.Unspecified, interactionSource = interactionSource)
+                .selectable(selected, interactionSource, indication = null, role = Role.Checkbox, onClick = onClick)
                 .padding(horizontal = 15.dp),
     ) {
         Text(
