@@ -9,6 +9,7 @@ import android.util.AtomicFile
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder
 import com.metrolist.music.extensions.mediaItems
@@ -343,10 +344,8 @@ class VideoSongs(
         // A video known from its songs only ends with the last of them.
         val end = parts.maxOf { it.startMs / 1000 + (it.metadata?.duration ?: 0) }.toInt()
         val video = (if (known.duration > 0) known else known.copy(duration = end)).toMediaItem().withQueueSection(item.queueSection)
-        if (isPlaying) replace(at, listOf(video), 0, player.currentPosition + item.startMs) else replace(at, listOf(video))
-        for (index in player.mediaItemCount - 1 downTo 0) {
-            if (player.getMediaItemAt(index).isPartOf(videoId)) player.removeMediaItem(index)
-        }
+        player.joinItems(video, player.currentPosition + item.startMs) { it.isPartOf(videoId) }
+        service.userQueueVersion.value++
     }
 
     private fun replace(
@@ -387,6 +386,9 @@ class VideoSongs(
 /**
  * Puts [items] in the place of the one at [at], in the shuffled order too; the one of them at [playing], if any, plays on
  * from [positionMs].
+ *
+ * Nothing before the item that plays on may be added or removed after the seek: the player reports all of this as one
+ * batch of events, in which PlaybackStatsListener takes an index that changed for a finished song and throws.
  */
 internal fun ExoPlayer.replaceItem(
     at: Int,
@@ -395,12 +397,34 @@ internal fun ExoPlayer.replaceItem(
     positionMs: Long = 0,
 ) {
     val before = if (shuffleModeEnabled) playbackOrder() else null
-    addMediaItems(at + 1, items)
+    val replaced = currentTimeline.getWindow(at, Timeline.Window()).uid
+    val ahead = if (playing == null) 0 else playing + 1
+    addMediaItems(at + 1, items.drop(ahead))
+    addMediaItems(at, items.take(ahead))
     // The player would scatter them.
     before?.let {
         val order = it.flatMap { index -> if (index < at) listOf(index) else if (index == at) (at..at + items.size).toList() else listOf(index + items.size) }
         setShuffleOrder(DefaultShuffleOrder(order.toIntArray(), System.currentTimeMillis()))
     }
-    if (playing != null) seekTo(at + 1 + playing, positionMs)
-    removeMediaItem(at)
+    if (playing != null) seekTo(at + playing, positionMs)
+    // Listeners may have rearranged the queue at the seek.
+    (0 until mediaItemCount).firstOrNull { currentTimeline.getWindow(it, Timeline.Window()).uid == replaced }?.let(::removeMediaItem)
+}
+
+/** Puts [video] in the place of the items that are [isPart] of it: of the playing one, going on from [positionMs], or else of the first. */
+internal fun ExoPlayer.joinItems(
+    video: MediaItem,
+    positionMs: Long,
+    isPart: (MediaItem) -> Boolean,
+) {
+    val isPlaying = currentMediaItem?.let(isPart) == true
+    val kept = if (isPlaying) currentMediaItemIndex else mediaItems.indexOfFirst(isPart)
+    if (kept < 0) return
+    var at = kept
+    for (index in mediaItemCount - 1 downTo 0) {
+        if (index == kept || !isPart(getMediaItemAt(index))) continue
+        removeMediaItem(index)
+        if (index < kept) at--
+    }
+    replaceItem(at, listOf(video), if (isPlaying) 0 else null, positionMs)
 }
