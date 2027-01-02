@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
@@ -56,6 +57,9 @@ import coil3.compose.AsyncImage
 import com.metrolist.music.LocalConnectPlayback
 import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
+import com.metrolist.music.constants.GlassBarMargin
+import com.metrolist.music.constants.MiniPlayerBottomSpacing
+import com.metrolist.music.ui.component.liquidGlass
 import com.metrolist.music.connect.ConnectPlayback
 import com.metrolist.music.connect.proto.DeviceState
 import com.metrolist.music.constants.ConnectEnabledKey
@@ -156,9 +160,9 @@ fun ConnectDevicesBar(modifier: Modifier = Modifier) {
     var showSheet by remember { mutableStateOf(false) }
     Surface(
         onClick = { showSheet = true },
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        shape = CircleShape,
+        color = Color.Transparent,
+        modifier = modifier.fillMaxWidth().padding(horizontal = GlassBarMargin, vertical = MiniPlayerBottomSpacing).liquidGlass(),
     ) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(painterResource(R.drawable.devices), contentDescription = null, tint = MaterialTheme.colorScheme.primary)

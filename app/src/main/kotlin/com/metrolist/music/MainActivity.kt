@@ -5,6 +5,20 @@
 
 package com.metrolist.music
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.metrolist.music.constants.GlassMiniPlayerHeight
+import com.metrolist.music.constants.NavigationRailWidth
+import com.metrolist.music.constants.SlimTabBarHeight
+import com.metrolist.music.constants.TabBarHeight
+import com.metrolist.music.ui.component.LargeTitleTopBar
+import com.metrolist.music.ui.component.LocalGlassBackdrop
 import org.koin.android.ext.android.inject
 import android.Manifest
 import android.annotation.SuppressLint
@@ -68,8 +82,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -234,6 +246,26 @@ private data class AvailableUpdate(
 ) {
     val dismissalKey = if (isKmp) DismissedKmpUpdateKey else DismissedStandaloneUpdateKey
 }
+
+/** Pages that open within a tab, which keep the tab bar. */
+private val TabPageRoutes =
+    listOf(
+        "album/",
+        "artist/",
+        "online_playlist/",
+        "online_podcast/",
+        "local_playlist/",
+        "auto_playlist/",
+        "cache_playlist/",
+        "top_playlist/",
+        "youtube_browse/",
+        "browse/",
+        "mood_and_genres",
+        "new_release",
+        "charts_screen",
+        "history",
+        "stats",
+    )
 
 @Suppress("DEPRECATION", "ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
 class MainActivity : FragmentActivity() {
@@ -717,7 +749,6 @@ class MainActivity : FragmentActivity() {
                 val cutoutInsets = WindowInsets.displayCutout
                 val windowsInsets = WindowInsets.systemBars
                 val bottomInset = with(density) { windowsInsets.getBottom(density).toDp() }
-                val bottomInsetDp = WindowInsets.systemBars.asPaddingValues().calculateBottomPadding()
 
                 val navController = rememberNavController()
 
@@ -814,10 +845,21 @@ class MainActivity : FragmentActivity() {
                         navigationItems.map { it.route }.toSet()
                     }
 
+                val inTabPage by remember {
+                    derivedStateOf { TabPageRoutes.any { currentRoute?.startsWith(it) == true } }
+                }
+                // The tab a page was opened from stays the selected one.
+                var currentTab by rememberSaveable { mutableStateOf<String?>(null) }
+                LaunchedEffect(currentRoute, navigationItemRoutes) {
+                    if (currentRoute in navigationItemRoutes || inSearchScreen) currentTab = currentRoute
+                }
+                val tabRoute = if (inTabPage) currentTab else currentRoute
+
                 val shouldShowNavigationBar =
-                    remember(currentRoute, navigationItemRoutes) {
+                    remember(currentRoute, navigationItemRoutes, inTabPage) {
                         currentRoute == null ||
                             navigationItemRoutes.contains(currentRoute) ||
+                            inTabPage ||
                             currentRoute!!.startsWith("search/")
                     }
 
@@ -839,14 +881,37 @@ class MainActivity : FragmentActivity() {
                     label = "navBarHeight",
                 )
 
+                // As on iOS, scrolling down shrinks the tab bar and takes the mini player into its row.
+                var scrolledDown by remember { mutableStateOf(false) }
+                LaunchedEffect(currentRoute) { scrolledDown = false }
+                val minimizeConnection =
+                    remember {
+                        object : NestedScrollConnection {
+                            override fun onPostScroll(
+                                consumed: Offset,
+                                available: Offset,
+                                source: NestedScrollSource,
+                            ): Offset {
+                                if (consumed.y < -2f) scrolledDown = true else if (consumed.y > 2f || available.y > 2f) scrolledDown = false
+                                return Offset.Zero
+                            }
+                        }
+                    }
+                val minimize =
+                    animateFloatAsState(
+                        targetValue = if (scrolledDown && shouldShowNavigationBar && !showRail && useNewMiniPlayerDesign) 1f else 0f,
+                        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+                        label = "minimizeTabBar",
+                    )
+                val minimizeProvider = remember { { minimize.value.coerceIn(0f, 1f) } }
+
                 val playerBottomSheetState =
                     rememberBottomSheetState(
                         dismissedBound = 0.dp,
                         collapsedBound =
                             bottomInset +
                                 (if (!showRail && shouldShowNavigationBar) navPadding else 0.dp) +
-                                (if (useNewMiniPlayerDesign) MiniPlayerBottomSpacing else 0.dp) +
-                                MiniPlayerHeight,
+                                (if (useNewMiniPlayerDesign) MiniPlayerBottomSpacing + GlassMiniPlayerHeight else MiniPlayerHeight),
                         expandedBound = maxHeight,
                     )
 
@@ -1050,7 +1115,12 @@ class MainActivity : FragmentActivity() {
                         !(pauseListenHistory && eventCount == 0)
                     }
 
-                val baseBg = if (pureBlack) Color.Black else MaterialTheme.colorScheme.surfaceContainer
+                val pageColor = if (pureBlack) Color.Black else MaterialTheme.colorScheme.surface
+                val glassBackdrop =
+                    rememberLayerBackdrop {
+                        drawRect(pageColor)
+                        drawContent()
+                    }
                 val artistNameAliases by ArtistNameAliases.aliases.collectAsStateWithLifecycle()
 
                 CompositionLocalProvider(
@@ -1080,14 +1150,17 @@ class MainActivity : FragmentActivity() {
                                 enter = fadeIn(animationSpec = tween(durationMillis = 300)),
                                 exit = fadeOut(animationSpec = tween(durationMillis = 200)),
                             ) {
-                                Row {
-                                    TopAppBar(
-                                        title = {
-                                            Text(
-                                                text = currentTitleRes?.let { stringResource(it) } ?: "",
-                                                style = MaterialTheme.typography.titleLarge,
-                                            )
-                                        },
+                                CompositionLocalProvider(LocalGlassBackdrop provides glassBackdrop) {
+                                    LargeTitleTopBar(
+                                        title = currentTitleRes?.let { stringResource(it) } ?: "",
+                                        state = topAppBarScrollBehavior.state,
+                                        windowInsets =
+                                            if (showRail) {
+                                                WindowInsets(left = NavigationRailWidth)
+                                                    .add(cutoutInsets.only(WindowInsetsSides.Start))
+                                            } else {
+                                                cutoutInsets.only(WindowInsetsSides.Start + WindowInsetsSides.End)
+                                            },
                                         actions = {
                                             if (showHistoryButton) {
                                                 IconButton(onClick = { navController.navigate("history") }) {
@@ -1111,7 +1184,9 @@ class MainActivity : FragmentActivity() {
                                                     )
                                                 }
                                             }
-                                            IconButton(onClick = { showAccountDialog = true }) {
+                                        },
+                                        account = {
+                                            IconButton(onClick = { showAccountDialog = true }, modifier = Modifier.size(44.dp)) {
                                                 BadgedBox(badge = {
                                                     if (latestVersionName != BuildConfig.BASE_VERSION_NAME) {
                                                         Badge()
@@ -1123,7 +1198,7 @@ class MainActivity : FragmentActivity() {
                                                             contentDescription = stringResource(R.string.account),
                                                             modifier =
                                                                 Modifier
-                                                                    .size(24.dp)
+                                                                    .size(36.dp)
                                                                     .clip(CircleShape),
                                                         )
                                                     } else {
@@ -1136,24 +1211,6 @@ class MainActivity : FragmentActivity() {
                                                 }
                                             }
                                         },
-                                        scrollBehavior = topAppBarScrollBehavior,
-                                        colors =
-                                            TopAppBarDefaults.topAppBarColors(
-                                                containerColor = if (pureBlack) Color.Black else MaterialTheme.colorScheme.surfaceContainer,
-                                                scrolledContainerColor = if (pureBlack) Color.Black else MaterialTheme.colorScheme.surfaceContainer,
-                                                titleContentColor = MaterialTheme.colorScheme.onSurface,
-                                                actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                navigationIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            ),
-                                        modifier =
-                                            Modifier.windowInsetsPadding(
-                                                if (showRail) {
-                                                    WindowInsets(left = NavigationBarHeight)
-                                                        .add(cutoutInsets.only(WindowInsetsSides.Start))
-                                                } else {
-                                                    cutoutInsets.only(WindowInsetsSides.Start + WindowInsetsSides.End)
-                                                },
-                                            ),
                                     )
                                 }
                             }
@@ -1173,7 +1230,9 @@ class MainActivity : FragmentActivity() {
                                         if (playerBottomSheetState.isExpanded) {
                                             playerBottomSheetState.collapseSoft()
                                         }
-                                        if (isSelected) {
+                                        if (isSelected && inTabPage) {
+                                            currentTab?.let { navController.popBackStack(it, inclusive = false) }
+                                        } else if (isSelected) {
                                             val targetEntry =
                                                 try {
                                                     val route = navController.currentBackStackEntry?.destination?.route
@@ -1200,6 +1259,8 @@ class MainActivity : FragmentActivity() {
                                                 topAppBarScrollBehavior.state.resetHeightOffset()
                                             }
                                         } else {
+                                            // The tab may come back on a page that was open in it.
+                                            currentTab = screen.route
                                             navController.navigate(screen.route) {
                                                 popUpTo(navController.graph.startDestinationId) {
                                                     saveState = true
@@ -1223,6 +1284,7 @@ class MainActivity : FragmentActivity() {
                             // Pre-calculate values for graphicsLayer to avoid reading state during composition
                             val navBarTotalHeight = bottomInset + NavigationBarHeight
 
+                            CompositionLocalProvider(LocalGlassBackdrop provides glassBackdrop) {
                             if (!showRail && currentRoute != "wrapped") {
                                 Box {
                                     if (activePlayerConnection != null) {
@@ -1230,6 +1292,8 @@ class MainActivity : FragmentActivity() {
                                             state = playerBottomSheetState,
                                             navController = navController,
                                             pureBlack = pureBlack,
+                                            minimize = minimizeProvider,
+                                            tabBarHeight = if (slimNav) SlimTabBarHeight else TabBarHeight,
                                         )
                                     }
                                     if (showConnectBar) {
@@ -1242,9 +1306,10 @@ class MainActivity : FragmentActivity() {
 
                                     AppNavigationBar(
                                         navigationItems = navigationItems,
-                                        currentRoute = currentRoute,
+                                        currentRoute = tabRoute,
                                         onItemClick = onNavItemClick,
-                                        pureBlack = pureBlack,
+                                        minimize = minimizeProvider,
+                                        onRestore = { scrolledDown = false },
                                         slimNav = slimNav,
                                         onSearchLongClick = onSearchLongClick,
                                         onHomeLongHold = { showAccountDialog = true },
@@ -1271,26 +1336,6 @@ class MainActivity : FragmentActivity() {
                                                         }
                                                 },
                                     )
-
-                                    Box(
-                                        modifier =
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .align(Alignment.BottomCenter)
-                                                .height(bottomInsetDp)
-                                                // Use graphicsLayer for background color changes
-                                                .graphicsLayer {
-                                                    val progress = playerBottomSheetState.progress
-                                                    alpha =
-                                                        if (progress > 0f ||
-                                                            (useNewMiniPlayerDesign && !shouldShowNavigationBar)
-                                                        ) {
-                                                            0f
-                                                        } else {
-                                                            1f
-                                                        }
-                                                }.background(baseBg),
-                                    )
                                 }
                             } else {
                                 if (currentRoute != "wrapped") {
@@ -1299,6 +1344,8 @@ class MainActivity : FragmentActivity() {
                                             state = playerBottomSheetState,
                                             navController = navController,
                                             pureBlack = pureBlack,
+                                            minimize = minimizeProvider,
+                                            tabBarHeight = if (slimNav) SlimTabBarHeight else TabBarHeight,
                                         )
                                     }
                                         if (showConnectBar) {
@@ -1309,20 +1356,7 @@ class MainActivity : FragmentActivity() {
                                             )
                                         }
                                 }
-
-                                Box(
-                                    modifier =
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .align(Alignment.BottomCenter)
-                                            .height(bottomInsetDp)
-                                            // Use graphicsLayer for background color changes
-                                            .graphicsLayer {
-                                                val progress = playerBottomSheetState.progress
-                                                alpha =
-                                                    if (progress > 0f || (useNewMiniPlayerDesign && !shouldShowNavigationBar)) 0f else 1f
-                                            }.background(baseBg),
-                                )
+                            }
                             }
                         },
                         modifier =
@@ -1338,12 +1372,16 @@ class MainActivity : FragmentActivity() {
                                             playerBottomSheetState.collapseSoft()
                                         }
 
-                                        if (isSelected) {
+                                        if (isSelected && inTabPage) {
+                                            currentTab?.let { navController.popBackStack(it, inclusive = false) }
+                                        } else if (isSelected) {
                                             navController.currentBackStackEntry?.savedStateHandle?.set("scrollToTop", true)
                                             coroutineScope.launch {
                                                 topAppBarScrollBehavior.state.resetHeightOffset()
                                             }
                                         } else {
+                                            // The tab may come back on a page that was open in it.
+                                            currentTab = screen.route
                                             navController.navigate(screen.route) {
                                                 popUpTo(navController.graph.startDestinationId) {
                                                     saveState = true
@@ -1367,7 +1405,7 @@ class MainActivity : FragmentActivity() {
                             if (showRail && currentRoute != "wrapped") {
                                 AppNavigationRail(
                                     navigationItems = navigationItems,
-                                    currentRoute = currentRoute,
+                                    currentRoute = tabRoute,
                                     onItemClick = onRailItemClick,
                                     pureBlack = pureBlack,
                                     onSearchLongClick = onRailSearchLongClick,
@@ -1424,7 +1462,11 @@ class MainActivity : FragmentActivity() {
                                             slideOutHorizontally { it / 8 } + fadeOut(tween(200))
                                         }
                                     },
-                                    modifier = Modifier.nestedScroll(topAppBarScrollBehavior.nestedScrollConnection),
+                                    modifier =
+                                        Modifier
+                                            .layerBackdrop(glassBackdrop)
+                                            .nestedScroll(minimizeConnection)
+                                            .nestedScroll(topAppBarScrollBehavior.nestedScrollConnection),
                                 ) {
                                     navigationBuilder(
                                         navController = navController,

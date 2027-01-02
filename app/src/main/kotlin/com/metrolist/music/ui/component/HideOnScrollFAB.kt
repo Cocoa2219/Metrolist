@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +60,7 @@ fun BoxScope.HideOnScrollFAB(
         ) {
             if (onRecognitionClick != null) {
                 SmallFloatingActionButton(
+                    shape = CircleShape,
                     onClick = onRecognitionClick,
                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -73,6 +75,7 @@ fun BoxScope.HideOnScrollFAB(
                 Spacer(modifier = Modifier.height(12.dp))
             }
             FloatingActionButton(
+                shape = CircleShape,
                 onClick = onClick,
             ) {
                 Icon(

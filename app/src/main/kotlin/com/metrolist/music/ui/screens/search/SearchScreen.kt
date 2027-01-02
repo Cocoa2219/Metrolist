@@ -5,6 +5,9 @@
 
 package com.metrolist.music.ui.screens.search
 
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.unit.dp
+import com.metrolist.music.ui.component.liquidGlass
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.asPaddingValues
@@ -181,7 +184,13 @@ fun SearchScreen(
             TopAppBar(
                 title = {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier =
+                            Modifier
+                                .padding(end = 12.dp)
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .liquidGlass()
+                                .padding(start = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         BasicTextField(
@@ -273,7 +282,7 @@ fun SearchScreen(
                 },
                 colors =
                     TopAppBarDefaults.topAppBarColors(
-                        containerColor = if (pureBlack) Color.Black else MaterialTheme.colorScheme.surfaceContainer,
+                        containerColor = if (pureBlack) Color.Black else MaterialTheme.colorScheme.background,
                     ),
             )
         },

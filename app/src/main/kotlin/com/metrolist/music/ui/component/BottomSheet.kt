@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -64,6 +65,7 @@ fun BottomSheet(
     onDismiss: (() -> Unit)? = null,
     collapsedContent: @Composable BoxScope.() -> Unit,
     isExpandable: Boolean = true,
+    collapsedClickable: Boolean = true,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val density = LocalDensity.current
@@ -110,7 +112,8 @@ fun BottomSheet(
             .graphicsLayer {
                 val cornerRadius = if (!state.isExpanded) 16.dp.toPx() else 0f
                 shape = RoundedCornerShape(topStart = cornerRadius, topEnd = cornerRadius)
-                clip = true
+                // Collapsed, it would cut off the shadow of the glass bar at its top.
+                clip = !state.isCollapsed
             }
     ) {
         if (!state.isCollapsed && !state.isDismissed) {
@@ -138,8 +141,10 @@ fun BottomSheet(
                     .graphicsLayer {
                         alpha = ((state.progress - 0.15f) * 4).coerceIn(0f, 1f)
                     },
-                content = content
-            )
+            ) {
+                // The open sheet hides the pages, so its glass must not refract them.
+                CompositionLocalProvider(LocalGlassBackdrop provides null) { content() }
+            }
         }
 
         if (!state.isExpanded && (onDismiss == null || !state.isDismissed)) {
@@ -149,6 +154,7 @@ fun BottomSheet(
                     .graphicsLayer {
                         alpha = 1f - (state.progress * 4).coerceAtMost(1f)
                     }.clickable(
+                        enabled = collapsedClickable,
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = { if (isExpandable) state.expandSoft() },

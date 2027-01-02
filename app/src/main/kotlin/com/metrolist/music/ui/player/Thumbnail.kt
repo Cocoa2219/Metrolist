@@ -5,19 +5,22 @@
 
 package com.metrolist.music.ui.player
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Spring
+import androidx.compose.foundation.shape.CircleShape
+import com.metrolist.music.constants.DefaultPlayerBackgroundStyle
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -83,7 +86,6 @@ import com.metrolist.music.constants.PlayerBackgroundStyleKey
 import com.metrolist.music.constants.PlayerHorizontalPadding
 import com.metrolist.music.constants.SeekExtraSeconds
 import com.metrolist.music.constants.SwipeThumbnailKey
-import com.metrolist.music.constants.ThumbnailCornerRadius
 import com.metrolist.music.listentogether.RoomRole
 import com.metrolist.music.ui.component.CastButton
 import com.metrolist.music.utils.rememberEnumPreference
@@ -121,20 +123,20 @@ private fun calculateThumbnailDimensions(
     containerWidth: Dp,
     containerHeight: Dp = containerWidth,
     horizontalPadding: Dp = PlayerHorizontalPadding,
-    cornerRadius: Dp = ThumbnailCornerRadius,
+    cornerRadius: Dp = 12.dp,
     isLandscape: Boolean = false
 ): ThumbnailDimensions {
     // In landscape, use height as the constraining dimension for a square thumbnail
     val effectiveSize = if (isLandscape) {
         minOf(containerWidth, containerHeight) - (horizontalPadding * 2)
     } else {
-        containerWidth - (horizontalPadding * 2)
+        minOf(containerWidth - (horizontalPadding * 2), containerHeight)
     }
     return ThumbnailDimensions(
         itemWidth = containerWidth,
         containerSize = containerWidth,
         thumbnailSize = effectiveSize,
-        cornerRadius = cornerRadius * 2
+        cornerRadius = cornerRadius
     )
 }
 
@@ -213,7 +215,6 @@ fun Thumbnail(
     // Collect states
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
     val error by playerConnection.error.collectAsState()
-    val queueTitle by playerConnection.queueTitle.collectAsStateWithLifecycle()
     val canSkipPrevious by playerConnection.canSkipPrevious.collectAsStateWithLifecycle()
     val canSkipNext by playerConnection.canSkipNext.collectAsStateWithLifecycle()
 
@@ -225,7 +226,7 @@ fun Thumbnail(
     val cropAlbumArt by rememberPreference(CropAlbumArtKey, false)
     val playerBackground by rememberEnumPreference(
         key = PlayerBackgroundStyleKey,
-        defaultValue = PlayerBackgroundStyle.DEFAULT
+        defaultValue = DefaultPlayerBackgroundStyle
     )
     
     // Pre-calculate text color based on background style
@@ -338,11 +339,7 @@ fun Thumbnail(
             ) {
                 // Now Playing header - hide in landscape mode
                 if (!isLandscape) {
-                    ThumbnailHeader(
-                        queueTitle = queueTitle,
-                        albumTitle = mediaMetadata?.album?.title,
-                        textColor = textBackgroundColor
-                    )
+                    ThumbnailHeader(textColor = textBackgroundColor)
                 }
 
                 com.metrolist.music.ui.connect.ConnectControllingBanner(
@@ -442,8 +439,6 @@ fun Thumbnail(
  */
 @Composable
 private fun ThumbnailHeader(
-    queueTitle: String?,
-    albumTitle: String?,
     textColor: Color,
     modifier: Modifier = Modifier
 ) {
@@ -469,21 +464,12 @@ private fun ThumbnailHeader(
                     color = textColor
                 )
             } else {
-                Text(
-                    text = stringResource(R.string.now_playing),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = textColor
-                )
-            }
-            val playingFrom = queueTitle ?: albumTitle
-            if (!playingFrom.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = playingFrom,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = textColor.copy(alpha = 0.8f),
-                    maxLines = 1,
-                    modifier = Modifier.basicMarquee()
+                // The grabber: the player closes with a drag down.
+                Box(
+                    Modifier
+                        .padding(vertical = 6.dp)
+                        .size(width = 54.dp, height = 5.dp)
+                        .background(textColor.copy(alpha = 0.3f), CircleShape),
                 )
             }
         }
@@ -573,6 +559,12 @@ private fun ThumbnailItem(
             },
         contentAlignment = Alignment.Center
     ) {
+        val isPlaying by playerConnection.isEffectivelyPlaying.collectAsStateWithLifecycle()
+        val pausedScale by animateFloatAsState(
+            targetValue = if (isPlaying) 1f else 0.78f,
+            animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow),
+            label = "pausedArtwork",
+        )
         val ratio = imageAspectRatio
         val sizingModifier = if (hidePlayerThumbnail || cropAlbumArt || ratio == null) {
             Modifier.size(dimensions.thumbnailSize)
@@ -588,6 +580,11 @@ private fun ThumbnailItem(
         Box(
             modifier = sizingModifier
                 .then(if (item.mediaId == currentMediaId) Modifier.playerArtwork() else Modifier)
+                // Inside the shared element, whose bounds must not include the scale.
+                .graphicsLayer {
+                    scaleX = pausedScale
+                    scaleY = pausedScale
+                }
                 .clip(RoundedCornerShape(dimensions.cornerRadius))
         ) {
             if (hidePlayerThumbnail) {

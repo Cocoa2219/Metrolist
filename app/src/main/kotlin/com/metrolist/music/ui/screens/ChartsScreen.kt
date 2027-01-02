@@ -5,6 +5,7 @@
 
 package com.metrolist.music.ui.screens
 
+import com.metrolist.music.ui.component.shelfPadding
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -327,9 +328,7 @@ fun ChartsScreen(
                         item(key = "top_videos_content") {
                             LazyRow(
                                 contentPadding =
-                                    WindowInsets.systemBars
-                                        .only(WindowInsetsSides.Horizontal)
-                                        .asPaddingValues(),
+                                    shelfPadding(),
                                 modifier = Modifier.animateItem(),
                             ) {
                                 items(

@@ -5,6 +5,9 @@
 
 package com.metrolist.music.ui.screens.library
 
+import androidx.compose.ui.unit.Density
+import com.metrolist.music.ui.component.NavigationTitle
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -28,6 +31,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -110,6 +114,22 @@ import kotlinx.coroutines.withContext
 import java.text.Collator
 import java.time.LocalDateTime
 import java.util.UUID
+
+private const val PINNED_SPAN = 2
+private const val ITEM_SPAN = 3
+
+/** [cells] with each one split in three, so that the pinned playlists fit three to every two items below them. */
+private class InSixths(
+    private val cells: GridCells,
+) : GridCells {
+    override fun Density.calculateCrossAxisCellSizes(
+        availableSize: Int,
+        spacing: Int,
+    ): List<Int> {
+        val whole = with(cells) { calculateCrossAxisCellSizes(availableSize, spacing) }
+        return whole.flatMap { size -> List(ITEM_SPAN) { size / ITEM_SPAN + if (it < size % ITEM_SPAN) 1 else 0 } }
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -776,9 +796,9 @@ fun LibraryMixScreen(
                 LazyVerticalGrid(
                     state = lazyGridState,
                     columns =
-                        GridCells.Adaptive(
-                            minSize = GridThumbnailHeight + if (gridItemSize == GridItemSize.BIG) 24.dp else (-24).dp,
-                        ),
+                        remember(gridItemSize) {
+                            InSixths(GridCells.Adaptive(minSize = GridThumbnailHeight + if (gridItemSize == GridItemSize.BIG) 24.dp else (-24).dp))
+                        },
                     contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
                 ) {
                     item(
@@ -789,17 +809,10 @@ fun LibraryMixScreen(
                         filterContent()
                     }
 
-                    item(
-                        key = "header",
-                        span = { GridItemSpan(maxLineSpan) },
-                        contentType = CONTENT_TYPE_HEADER,
-                    ) {
-                        headerContent()
-                    }
-
                     if (showLikedPlaylist) {
                         item(
                             key = "likedPlaylist",
+                            span = { GridItemSpan(PINNED_SPAN) },
                             contentType = { CONTENT_TYPE_PLAYLIST },
                         ) {
                             PlaylistGridItem(
@@ -821,6 +834,7 @@ fun LibraryMixScreen(
                     if (showDownloadedPlaylist) {
                         item(
                             key = "downloadedPlaylist",
+                            span = { GridItemSpan(PINNED_SPAN) },
                             contentType = { CONTENT_TYPE_PLAYLIST },
                         ) {
                             PlaylistGridItem(
@@ -843,6 +857,7 @@ fun LibraryMixScreen(
                     if (showCachedPlaylists) {
                         item(
                             key = "cachedPlaylist",
+                            span = { GridItemSpan(PINNED_SPAN) },
                             contentType = { CONTENT_TYPE_PLAYLIST },
                         ) {
                             PlaylistGridItem(
@@ -865,6 +880,7 @@ fun LibraryMixScreen(
                     if (showTopPlaylists) {
                         item(
                             key = "TopPlaylist",
+                            span = { GridItemSpan(PINNED_SPAN) },
                             contentType = { CONTENT_TYPE_PLAYLIST },
                         ) {
                             PlaylistGridItem(
@@ -886,6 +902,7 @@ fun LibraryMixScreen(
                     if (showUploadedPlaylists) {
                         item(
                             key = "uploadedPlaylist",
+                            span = { GridItemSpan(PINNED_SPAN) },
                             contentType = { CONTENT_TYPE_PLAYLIST },
                         ) {
                             PlaylistGridItem(
@@ -902,9 +919,23 @@ fun LibraryMixScreen(
                         }
                     }
 
+                    item(
+                        key = "header",
+                        span = { GridItemSpan(maxLineSpan) },
+                        contentType = CONTENT_TYPE_HEADER,
+                    ) {
+                        Column {
+                            if (sortType == MixSortType.CREATE_DATE && sortDescending && !isSearchActive) {
+                                NavigationTitle(title = stringResource(R.string.library_recently_added))
+                            }
+                            headerContent()
+                        }
+                    }
+
                     items(
                         items = filteredItems,
                         key = { it.id },
+                        span = { GridItemSpan(ITEM_SPAN) },
                         contentType = { CONTENT_TYPE_PLAYLIST },
                     ) { item ->
                         when (item) {
@@ -1054,6 +1085,7 @@ fun LibraryMixScreen(
 
         // Always visible + button (no scroll hiding)
         FloatingActionButton(
+            shape = CircleShape,
             onClick = { showCreatePlaylistDialog = true },
             modifier = Modifier
                 .align(Alignment.BottomEnd)

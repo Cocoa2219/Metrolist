@@ -5,6 +5,7 @@
 
 package com.metrolist.music.ui.component
 
+import com.metrolist.music.constants.DefaultPlayerBackgroundStyle
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
@@ -202,7 +203,7 @@ fun ExperimentalLyrics(
 
     val playerBackground by rememberEnumPreference(
         key = PlayerBackgroundStyleKey,
-        defaultValue = PlayerBackgroundStyle.DEFAULT
+        defaultValue = DefaultPlayerBackgroundStyle
     )
 
     val enabledLanguages = remember(romanizeLyricsList.value) {

@@ -5,6 +5,7 @@
 
 package com.metrolist.music.ui.screens.settings
 
+import com.metrolist.music.constants.DefaultPlayerBackgroundStyle
 import android.os.Build
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -196,7 +197,7 @@ fun AppearanceSettings(
     val (playerBackground, onPlayerBackgroundChange) =
         rememberEnumPreference(
             PlayerBackgroundStyleKey,
-            defaultValue = PlayerBackgroundStyle.DEFAULT,
+            defaultValue = DefaultPlayerBackgroundStyle,
         )
 
     val (defaultOpenTab, onDefaultOpenTabChange) =
@@ -246,7 +247,7 @@ fun AppearanceSettings(
     val (sliderStyle, onSliderStyleChange) =
         rememberEnumPreference(
             SliderStyleKey,
-            defaultValue = SliderStyle.DEFAULT,
+            defaultValue = SliderStyle.SLIM,
         )
     val (squigglySlider, onSquigglySliderChange) =
         rememberPreference(

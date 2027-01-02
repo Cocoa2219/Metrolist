@@ -5,6 +5,10 @@
 
 package com.metrolist.music.ui.component
 
+import com.metrolist.music.constants.ScreenMargin
+import com.metrolist.music.constants.ShelfCardGap
+import androidx.compose.foundation.layout.add
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -53,7 +57,7 @@ fun NavigationTitle(
             .clickable(enabled = onClick != null) {
                 onClick?.invoke()
             }
-            .padding(horizontal = 12.dp, vertical = 12.dp)
+            .padding(start = ScreenMargin, end = ScreenMargin, top = 18.dp, bottom = 6.dp)
     ) {
         thumbnail?.invoke()
 
@@ -64,19 +68,30 @@ fun NavigationTitle(
             label?.let { label ->
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
 
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-                overflow = TextOverflow.Ellipsis,
-                maxLines = 1,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    overflow = TextOverflow.Ellipsis,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (onClick != null) {
+                    Icon(
+                        painter = painterResource(R.drawable.navigate_next),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
 
         onPlayAllClick?.let { playAllClick ->
@@ -97,13 +112,13 @@ fun NavigationTitle(
                 )
             }
         }
-
-        if (onClick != null) {
-            Icon(
-                painter = painterResource(R.drawable.arrow_forward),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
-            )
-        }
     }
 }
+
+/** The content padding of a row of cards, whose own padding makes up the rest of the screen margin. */
+@Composable
+fun shelfPadding(): PaddingValues =
+    WindowInsets.systemBars
+        .only(WindowInsetsSides.Horizontal)
+        .add(WindowInsets(left = ScreenMargin - ShelfCardGap / 2, right = ScreenMargin - ShelfCardGap / 2))
+        .asPaddingValues()
