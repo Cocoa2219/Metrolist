@@ -5,6 +5,10 @@
 
 package com.metrolist.music.ui.player
 
+import org.koin.core.context.GlobalContext
+import com.metrolist.music.models.isSongInVideo
+import com.metrolist.music.models.youTubeId
+import com.metrolist.music.lyrics.LyricsHelper
 import androidx.activity.compose.BackHandler
 import android.graphics.Bitmap
 import com.metrolist.music.constants.DynamicBackgroundBrightnessDefault
@@ -206,7 +210,6 @@ import com.metrolist.music.utils.makeTimeString
 import com.metrolist.music.utils.rememberEnumPreference
 import com.metrolist.music.utils.rememberPreference
 import com.metrolist.music.utils.safeDataStoreEdit
-import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -869,6 +872,8 @@ fun BottomSheetPlayer(
         dynamicTexture = withContext(Dispatchers.Default) { dynamicBackgroundTexture(cover, coverBlurPasses) }
     }
 
+    VideoSongsDialogs(playerConnection.service.videoSongs, asks = state.isExpanded && !isListenTogetherGuest)
+
     BottomSheet(
         state = state,
         modifier = modifier,
@@ -960,6 +965,8 @@ fun BottomSheetPlayer(
                     playerConnection.service.clearAutomix()
                     playerConnection.player.stop()
                     playerConnection.player.clearMediaItems()
+                    // Pauses the device played on and goes back to this one.
+                    if (playerConnection.service.remotePlayer.value != null) playerConnection.service.connectPlayback.controlLocally()
                 }
             } else {
                 null
@@ -1117,7 +1124,7 @@ fun BottomSheetPlayer(
                                             val albumId = mediaMetadata.album?.id
                                                 ?: currentSong?.album?.id
                                                 ?: currentSong?.song?.albumId
-                                            if (albumId != null) {
+                                            if (albumId != null && !isSongInVideo(mediaMetadata.id)) {
                                                 navController.navigate("album/$albumId")
                                                 state.collapseSoft()
                                             }
@@ -1130,6 +1137,16 @@ fun BottomSheetPlayer(
                                                 .show()
                                         },
                                     ),
+                        )
+                    }
+
+                    playerConnection.service.videoSongs.videoLine(mediaMetadata)?.let { video ->
+                        Text(
+                            text = video,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextBackgroundColor.copy(alpha = 0.6f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
 
@@ -1274,7 +1291,7 @@ fun BottomSheetPlayer(
                                                 type = "text/plain"
                                                 putExtra(
                                                     Intent.EXTRA_TEXT,
-                                                    "https://music.youtube.com/watch?v=${mediaMetadata.id}",
+                                                    "https://music.youtube.com/watch?v=${youTubeId(mediaMetadata.id)}",
                                                 )
                                             }
                                         context.startActivity(Intent.createChooser(intent, null))
@@ -1381,7 +1398,7 @@ fun BottomSheetPlayer(
                                                     type = "text/plain"
                                                     putExtra(
                                                         Intent.EXTRA_TEXT,
-                                                        "https://music.youtube.com/watch?v=${mediaMetadata.id}",
+                                                        "https://music.youtube.com/watch?v=${youTubeId(mediaMetadata.id)}",
                                                     )
                                                 }
                                             context.startActivity(Intent.createChooser(intent, null))
@@ -2139,13 +2156,8 @@ fun InlineLyricsView(
             delay(500)
             coroutineScope.launch(Dispatchers.IO) {
                 try {
-                    val entryPoint =
-                        EntryPointAccessors.fromApplication(
-                            context.applicationContext,
-                            com.metrolist.music.di.LyricsHelperEntryPoint::class.java,
-                        )
-                    val lyricsHelper = entryPoint.lyricsHelper()
-                    val fetchedLyricsWithProvider = lyricsHelper.getLyrics(mediaMetadata)
+                    val lyricsHelper = GlobalContext.get().get<LyricsHelper>()
+                    val fetchedLyricsWithProvider = playerConnection.service.videoSongs.lyrics(lyricsHelper, mediaMetadata)
                     database.query {
                         upsert(LyricsEntity(mediaMetadata.id, fetchedLyricsWithProvider.lyrics, fetchedLyricsWithProvider.provider))
                     }
@@ -2179,13 +2191,8 @@ fun InlineLyricsView(
             try {
                 val existing = database.lyrics(nextId).first()
                 if (existing != null) return@withContext
-                val entryPoint =
-                    EntryPointAccessors.fromApplication(
-                        context.applicationContext,
-                        com.metrolist.music.di.LyricsHelperEntryPoint::class.java,
-                    )
-                val lyricsHelper = entryPoint.lyricsHelper()
-                val fetched = lyricsHelper.getLyrics(nextMetadata)
+                val lyricsHelper = GlobalContext.get().get<LyricsHelper>()
+                val fetched = playerConnection.service.videoSongs.lyrics(lyricsHelper, nextMetadata)
                 database.query {
                     upsert(LyricsEntity(nextId, fetched.lyrics, fetched.provider))
                 }

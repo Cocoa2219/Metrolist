@@ -82,7 +82,7 @@ import androidx.navigation.NavController
 import coil3.compose.AsyncImage
 import com.metrolist.music.LocalDatabase
 import com.metrolist.music.R
-import com.metrolist.music.db.entities.RecognitionHistory
+import com.metrolist.music.recognition.insertRecognition
 import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.utils.backToMain
 import com.metrolist.music.utils.SearchRoutes
@@ -90,7 +90,6 @@ import com.metrolist.shazamkit.models.RecognitionResult
 import com.metrolist.shazamkit.models.RecognitionStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.time.LocalDateTime
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -175,25 +174,7 @@ fun RecognitionScreen(
         if (com.metrolist.music.recognition.MusicRecognitionService.resultSavedExternally) return
         coroutineScope.launch(Dispatchers.IO) {
             database.query {
-                insert(
-                    RecognitionHistory(
-                        trackId = result.trackId,
-                        title = result.title,
-                        artist = result.artist,
-                        album = result.album,
-                        coverArtUrl = result.coverArtUrl,
-                        coverArtHqUrl = result.coverArtHqUrl,
-                        genre = result.genre,
-                        releaseDate = result.releaseDate,
-                        label = result.label,
-                        shazamUrl = result.shazamUrl,
-                        appleMusicUrl = result.appleMusicUrl,
-                        spotifyUrl = result.spotifyUrl,
-                        isrc = result.isrc,
-                        youtubeVideoId = result.youtubeVideoId,
-                        recognizedAt = LocalDateTime.now(),
-                    ),
-                )
+                insertRecognition(result)
             }
         }
     }

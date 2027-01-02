@@ -76,6 +76,8 @@ import androidx.media3.common.C
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadService
+import com.metrolist.music.models.isSongInVideo
+import com.metrolist.music.models.youTubeId
 import com.metrolist.music.LocalNavController
 import com.metrolist.music.LocalDatabase
 import com.metrolist.music.LocalDownloadUtil
@@ -86,6 +88,14 @@ import com.metrolist.music.constants.ListItemHeight
 import com.metrolist.music.constants.VarispeedKey
 import com.metrolist.music.listentogether.ConnectionState
 import com.metrolist.music.listentogether.ListenTogetherEvent
+import com.metrolist.music.listentogether.fromUsername
+import com.metrolist.music.listentogether.hostId
+import com.metrolist.music.listentogether.isConnected
+import com.metrolist.music.listentogether.isHost
+import com.metrolist.music.listentogether.roomCode
+import com.metrolist.music.listentogether.suggestionId
+import com.metrolist.music.listentogether.trackInfo
+import com.metrolist.music.listentogether.userId
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.playback.ExoDownloadService
 import com.metrolist.music.db.entities.Song
@@ -370,7 +380,7 @@ fun PlayerMenu(
                                 val clip =
                                     android.content.ClipData.newPlainText(
                                         "Song Link",
-                                        "https://music.youtube.com/watch?v=${mediaMetadata.id}",
+                                        "https://music.youtube.com/watch?v=${youTubeId(mediaMetadata.id)}",
                                     )
                                 clipboard.setPrimaryClip(clip)
                                 android.widget.Toast
@@ -423,13 +433,13 @@ fun PlayerMenu(
                                 ),
                             )
                         }
-                        if (mediaMetadata.album != null) {
+                        if (mediaMetadata.album != null && !isSongInVideo(mediaMetadata.id)) {
                             add(
                                 Material3MenuItemData(
                                     title = { Text(text = stringResource(if (isPodcast) R.string.view_podcast else R.string.view_album)) },
                                     description = {
                                         Text(
-                                            text = mediaMetadata.album.title,
+                                            text = mediaMetadata.album!!.title,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -443,9 +453,9 @@ fun PlayerMenu(
                                     },
                                     onClick = {
                                         if (isPodcast) {
-                                            navController.navigate("online_podcast/${mediaMetadata.album.id}")
+                                            navController.navigate("online_podcast/${mediaMetadata.album!!.id}")
                                         } else {
-                                            navController.navigate("album/${mediaMetadata.album.id}")
+                                            navController.navigate("album/${mediaMetadata.album!!.id}")
                                         }
                                         playerBottomSheetState.collapseSoft()
                                         onDismiss()
@@ -658,6 +668,25 @@ fun PlayerMenu(
             Material3MenuGroup(
                 items =
                     buildList {
+                        val videoSongs = playerConnection.service.videoSongs
+                        if (!isListenTogetherGuest && videoSongs.mayHoldSongs(mediaMetadata)) {
+                            add(
+                                Material3MenuItemData(
+                                    title = { Text(text = stringResource(R.string.video_split)) },
+                                    icon = {
+                                        Icon(
+                                            painter = painterResource(R.drawable.list),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(24.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        videoSongs.editing.value = mediaMetadata
+                                        onDismiss()
+                                    },
+                                ),
+                            )
+                        }
                         add(
                             Material3MenuItemData(
                                 title = { Text(text = stringResource(R.string.details)) },
@@ -686,7 +715,7 @@ fun PlayerMenu(
                                     )
                                 },
                                 onClick = {
-                                    bottomSheetPageState.show { Comments(mediaMetadata.id) }
+                                    bottomSheetPageState.show { Comments(youTubeId(mediaMetadata.id)) }
                                     onDismiss()
                                 },
                             ),
@@ -722,7 +751,7 @@ fun PlayerMenu(
                                         )
                                     },
                                     onClick = {
-                                        val audioSessionId = playerConnection.player.audioSessionId
+                                        val audioSessionId = playerConnection.service.player.audioSessionId
                                         if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
                                             val intent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
                                                 putExtra(AudioEffect.EXTRA_AUDIO_SESSION, audioSessionId)
@@ -1504,7 +1533,7 @@ fun ListenTogetherDialog(
                 item { Spacer(modifier = Modifier.height(16.dp)) }
 
                 // Connected users - horizontal layout
-                val connectedUsers = room.usersList.filter { it.isConnected }
+                val connectedUsers = room.users.filter { it.isConnected }
 
                 item {
                     Column(

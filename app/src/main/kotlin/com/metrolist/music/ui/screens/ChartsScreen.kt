@@ -58,7 +58,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import org.koin.compose.viewmodel.koinViewModel
 import androidx.navigation.NavController
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.WatchEndpoint
@@ -85,7 +85,7 @@ import com.metrolist.music.viewmodels.ChartsViewModel
 @Composable
 fun ChartsScreen(
     navController: NavController,
-    viewModel: ChartsViewModel = hiltViewModel(),
+    viewModel: ChartsViewModel = koinViewModel(),
 ) {
     val menuState = LocalMenuState.current
     val haptic = LocalHapticFeedback.current
@@ -217,7 +217,7 @@ fun ChartsScreen(
                             .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
                             .asPaddingValues(),
                 ) {
-                    chartsPage?.sections?.filter { it.title != "Top music videos" }?.forEach { section ->
+                    chartsPage?.sections?.filter { it.title != "Top music videos" && it.items.any { item -> item is SongItem } }?.forEach { section ->
                         item(key = "section_title_${section.title}") {
                             NavigationTitle(
                                 title =

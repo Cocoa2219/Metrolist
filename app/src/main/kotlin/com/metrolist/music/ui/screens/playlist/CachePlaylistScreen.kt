@@ -67,7 +67,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastForEachReversed
-import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import org.koin.compose.viewmodel.koinViewModel
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadService
 import androidx.navigation.NavController
@@ -82,6 +82,7 @@ import com.metrolist.music.constants.SongSortType
 import com.metrolist.music.constants.SongSortTypeKey
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.extensions.toMediaItem
+import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.DraggableScrollbar
 import com.metrolist.music.ui.component.EmptyPlaceholder
@@ -102,7 +103,7 @@ import java.time.LocalDateTime
 @Composable
 fun CachePlaylistScreen(
     navController: NavController,
-    viewModel: CachePlaylistViewModel = hiltViewModel(),
+    viewModel: CachePlaylistViewModel = koinViewModel(),
 ) {
     val context = LocalContext.current
     val menuState = LocalMenuState.current
@@ -301,7 +302,7 @@ fun CachePlaylistScreen(
                                         playerConnection.playQueue(
                                             ListQueue(
                                                 title = "Cache Songs",
-                                                items = cachedSongs.map { it.toMediaItem() },
+                                                items = cachedSongs.map { it.toMediaMetadata() },
                                                 startIndex = cachedSongs.indexOfFirst { it.id == song.id }
                                             )
                                         )
@@ -542,7 +543,7 @@ private fun CachePlaylistHeader(
                     playerConnection.playQueue(
                         ListQueue(
                             title = "Cache Songs",
-                            items = songs.shuffled().map { it.toMediaItem() },
+                            items = songs.shuffled().map { it.toMediaMetadata() },
                         )
                     )
                 },
@@ -568,7 +569,7 @@ private fun CachePlaylistHeader(
                     playerConnection.playQueue(
                         ListQueue(
                             title = "Cache Songs",
-                            items = songs.map { it.toMediaItem() },
+                            items = songs.map { it.toMediaMetadata() },
                         )
                     )
                 },

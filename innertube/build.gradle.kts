@@ -1,41 +1,45 @@
 plugins {
-    id("com.android.library")
+    id("org.jetbrains.kotlin.multiplatform")
+    id("com.android.kotlin.multiplatform.library")
     alias(libs.plugins.kotlin.serialization)
-}
-
-android {
-    namespace = "com.metrolist.innertube"
-    compileSdk = 37
-
-    defaultConfig {
-        minSdk = 26
-    }
-
-    compileOptions {
-        isCoreLibraryDesugaringEnabled = true
-        sourceCompatibility = JavaVersion.VERSION_21
-        targetCompatibility = JavaVersion.VERSION_21
-    }
 }
 
 kotlin {
     jvmToolchain(21)
-}
 
-dependencies {
-    if (providers.gradleProperty("useMavenLocalInnerTubeX").isPresent) {
-        api("com.github.MetrolistGroup:innertubex:${libs.versions.innertubex.get()}")
-    } else {
-        api(libs.innertubex)
+    android {
+        namespace = "com.metrolist.innertube"
+        compileSdk = 37
+        minSdk = 26
+        withHostTest {}
     }
-    implementation(libs.ktor.client.core)
-    implementation(libs.ktor.client.okhttp)
-    implementation(libs.ktor.client.content.negotiation)
-    implementation(libs.ktor.serialization.json)
-    implementation(libs.ktor.client.encoding)
-    implementation(libs.timber)
-    testImplementation(libs.junit)
-    testImplementation(libs.ktor.client.mock)
 
-    coreLibraryDesugaring(libs.desugaring)
+    iosArm64()
+    iosSimulatorArm64()
+
+    sourceSets {
+        commonMain.dependencies {
+            if (providers.gradleProperty("useMavenLocalInnerTubeX").isPresent) {
+                api("com.github.MetrolistGroup:innertubex:${libs.versions.innertubex.get()}")
+            } else {
+                api(libs.innertubex)
+            }
+            implementation(project(":shared:core"))
+            implementation(libs.ktor.client.core)
+            implementation(libs.ktor.client.content.negotiation)
+            implementation(libs.ktor.serialization.json)
+            implementation(libs.ktor.client.encoding)
+            implementation(libs.atomicfu)
+        }
+        androidMain.dependencies {
+            implementation(libs.ktor.client.okhttp)
+        }
+        iosMain.dependencies {
+            implementation(libs.ktor.client.darwin)
+        }
+        getByName("androidHostTest").dependencies {
+            implementation(libs.junit)
+            implementation(libs.ktor.client.mock)
+        }
+    }
 }

@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -649,6 +650,10 @@ private fun NewMiniPlayerSongInfo(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val playingOn = com.metrolist.music.ui.connect.connectTargetName()
+                if (playingOn != null) {
+                    com.metrolist.music.ui.connect.PlayingOn(playingOn, MaterialTheme.colorScheme.primary, LocalTextStyle.current.copy(fontSize = 12.sp))
+                } else {
                 if (metadata.explicit) MIcon.Explicit()
                  if (metadata.artists.any { it.name.isNotBlank() }) {
                      Text(
@@ -659,6 +664,7 @@ private fun NewMiniPlayerSongInfo(
                         overflow = TextOverflow.Clip,
                         modifier = Modifier.basicMarquee(iterations = 1, initialDelayMillis = 3000, velocity = 30.dp),
                     )
+                }
                 }
             }
 
@@ -1011,7 +1017,10 @@ private fun LegacyMiniMediaInfo(
                 modifier = Modifier.basicMarquee(),
             )
 
-             if (mediaMetadata.artists.any { it.name.isNotBlank() }) {
+            val playingOn = com.metrolist.music.ui.connect.connectTargetName()
+            if (playingOn != null) {
+                com.metrolist.music.ui.connect.PlayingOn(playingOn, MaterialTheme.colorScheme.primary, LocalTextStyle.current.copy(fontSize = 12.sp))
+            } else if (mediaMetadata.artists.any { it.name.isNotBlank() }) {
                  Text(
                      text = mediaMetadata.artists.joinToArtistString(" ${stringResource(R.string.and)} ") { it.name },
                      color = MaterialTheme.colorScheme.secondary,

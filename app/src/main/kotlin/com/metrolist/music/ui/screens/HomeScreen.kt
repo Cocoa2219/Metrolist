@@ -86,7 +86,7 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import org.koin.compose.viewmodel.koinViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.metrolist.music.LocalNavController
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -128,7 +128,6 @@ import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.db.entities.PlaylistEntity
 import com.metrolist.music.db.entities.PlaylistSongMap
 import com.metrolist.music.db.entities.Song
-import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.playback.queues.LocalAlbumRadio
@@ -646,7 +645,7 @@ fun DailyDiscoverCard(
 @Composable
 fun HomeScreen(
     snackbarHostState: SnackbarHostState,
-    viewModel: HomeViewModel = hiltViewModel(),
+    viewModel: HomeViewModel = koinViewModel(),
 ) {
     val navController = LocalNavController.current
     val menuState = LocalMenuState.current
@@ -829,7 +828,7 @@ fun HomeScreen(
                                                 } else {
                                                     ListQueue(
                                                         title = it.title,
-                                                        items = listOf(it.toMediaItem())
+                                                        items = listOf(it.toMediaMetadata())
                                                     )
                                                 }
                                             )
@@ -934,7 +933,7 @@ fun HomeScreen(
                                             } else {
                                                 ListQueue(
                                                     title = item.title,
-                                                    items = listOf(item.toMediaItem())
+                                                    items = listOf(item.toMediaMetadata())
                                                 )
                                             }
                                         )
@@ -962,7 +961,7 @@ fun HomeScreen(
                                         playerConnection.playQueue(
                                             ListQueue(
                                                 title = item.title,
-                                                items = listOf(item.toMediaMetadata().toMediaItem()),
+                                                items = listOf(item.toMediaMetadata()),
                                             ),
                                         )
                                     }
@@ -1519,7 +1518,7 @@ fun HomeScreen(
                                                                                                         } else {
                                                                                                             ListQueue(
                                                                                                                 title = randomItem.title,
-                                                                                                                items = listOf(randomItem.toMediaItem())
+                                                                                                                items = listOf(randomItem.toMediaMetadata())
                                                                                                             )
                                                                                                         }
                                                                                                     )
@@ -1556,8 +1555,7 @@ fun HomeScreen(
                                                                                                             items =
                                                                                                                 listOf(
                                                                                                                     randomItem
-                                                                                                                        .toMediaMetadata()
-                                                                                                                        .toMediaItem(),
+                                                                                                                        .toMediaMetadata(),
                                                                                                                 ),
                                                                                                         ),
                                                                                                     )
@@ -1609,7 +1607,7 @@ fun HomeScreen(
                                                                                                         } else {
                                                                                                             ListQueue(
                                                                                                                 title = item.title,
-                                                                                                                items = listOf(item.toMediaItem())
+                                                                                                                items = listOf(item.toMediaMetadata())
                                                                                                             )
                                                                                                         }
                                                                                                     )
@@ -1656,8 +1654,7 @@ fun HomeScreen(
                                                                                                             items =
                                                                                                                 listOf(
                                                                                                                     item
-                                                                                                                        .toMediaMetadata()
-                                                                                                                        .toMediaItem(),
+                                                                                                                        .toMediaMetadata(),
                                                                                                                 ),
                                                                                                         ),
                                                                                                     )
@@ -1773,7 +1770,7 @@ fun HomeScreen(
                                                     playerConnection.playQueue(
                                                         ListQueue(
                                                             title = quickPicksTitle,
-                                                            items = quickPicks.distinctBy { it.id }.map { it.toMediaItem() },
+                                                            items = quickPicks.distinctBy { it.id }.map { it.toMediaMetadata() },
                                                         ),
                                                     )
                                                 }
@@ -1846,7 +1843,7 @@ fun HomeScreen(
                                                                             } else {
                                                                                 ListQueue(
                                                                                     title = song!!.title,
-                                                                                    items = listOf(song!!.toMediaItem())
+                                                                                    items = listOf(song!!.toMediaMetadata())
                                                                                 )
                                                                             }
                                                                         )
@@ -1922,7 +1919,7 @@ fun HomeScreen(
                                                 playerConnection.playQueue(
                                                     ListQueue(
                                                         title = title,
-                                                        items = queueItems.map { it.toMediaItem() },
+                                                        items = queueItems,
                                                     ),
                                                 )
                                             }
@@ -1966,7 +1963,7 @@ fun HomeScreen(
                                                                 } else {
                                                                     ListQueue(
                                                                         title = song.title,
-                                                                        items = listOf(song.toMediaItem())
+                                                                        items = listOf(song.toMediaMetadata())
                                                                     )
                                                                 }
                                                             )
@@ -2091,7 +2088,7 @@ fun HomeScreen(
                                                     playerConnection.playQueue(
                                                         ListQueue(
                                                             title = forgottenFavoritesTitle,
-                                                            items = forgottenFavorites.distinctBy { it.id }.map { it.toMediaItem() },
+                                                            items = forgottenFavorites.distinctBy { it.id }.map { it.toMediaMetadata() },
                                                         ),
                                                     )
                                                 }
@@ -2169,7 +2166,7 @@ fun HomeScreen(
                                                                             } else {
                                                                                 ListQueue(
                                                                                     title = song!!.title,
-                                                                                    items = listOf(song!!.toMediaItem())
+                                                                                    items = listOf(song!!.toMediaMetadata())
                                                                                 )
                                                                             }
                                                                         )
@@ -2222,17 +2219,17 @@ fun HomeScreen(
                                                 }
                                             },
                                         onClick = {
-                                            when (recommendation.title) {
+                                            when (val title = recommendation.title) {
                                                 is Song -> {
-                                                    navController.navigate("album/${recommendation.title.album!!.id}")
+                                                    navController.navigate("album/${title.album!!.id}")
                                                 }
 
                                                 is Album -> {
-                                                    navController.navigate("album/${recommendation.title.id}")
+                                                    navController.navigate("album/${title.id}")
                                                 }
 
                                                 is Artist -> {
-                                                    navController.navigate("artist/${recommendation.title.id}")
+                                                    navController.navigate("artist/${title.id}")
                                                 }
 
                                                 is Playlist -> {}
@@ -2329,7 +2326,7 @@ fun HomeScreen(
                                                     playerConnection.playQueue(
                                                         ListQueue(
                                                             title = sectionData.title,
-                                                            items = sectionSongs.map { it.toMediaMetadata().toMediaItem() },
+                                                            items = sectionSongs.map { it.toMediaMetadata() },
                                                         ),
                                                     )
                                                 }
@@ -2395,7 +2392,7 @@ fun HomeScreen(
                                                                             } else {
                                                                                 ListQueue(
                                                                                     title = song.title,
-                                                                                    items = listOf(song.toMediaItem())
+                                                                                    items = listOf(song.toMediaMetadata())
                                                                                 )
                                                                             }
                                                                         )
@@ -2595,7 +2592,7 @@ fun HomeScreen(
                                         playerConnection.playQueue(
                                             ListQueue(
                                                 title = luckyItem.title,
-                                                items = listOf(luckyItem.toMediaMetadata().toMediaItem()),
+                                                items = listOf(luckyItem.toMediaMetadata()),
                                             ),
                                         )
                                     }

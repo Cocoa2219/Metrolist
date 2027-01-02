@@ -7,6 +7,7 @@ package com.metrolist.music.db
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import com.metrolist.music.db.entities.AlbumArtistMap
 import com.metrolist.music.db.entities.AlbumEntity
@@ -39,12 +40,12 @@ class ArtistPageCacheTest {
     private lateinit var database: InternalDatabase
 
     @Before
-    fun setUp() {
+    fun setUp() = runBlocking<Unit> {
         val context = ApplicationProvider.getApplicationContext<Context>()
         database = Room.inMemoryDatabaseBuilder(context, InternalDatabase::class.java)
             .allowMainThreadQueries()
             .build()
-        database.runInTransaction {
+        database.withTransaction {
             database.dao.insert(
                 ArtistEntity(
                     id = ARTIST_ID,
@@ -71,14 +72,14 @@ class ArtistPageCacheTest {
     }
 
     @Test
-    fun `reading a song leaves the cached artist page on disk`() {
+    fun `reading a song leaves the cached artist page on disk`() = runBlocking<Unit> {
         val artist = database.dao.getSongByIdBlocking(SONG_ID)!!.artists.single()
 
         assertNull(artist.cachedPageJson)
     }
 
     @Test
-    fun `reading a song keeps every other artist column`() {
+    fun `reading a song keeps every other artist column`() = runBlocking<Unit> {
         val artist = database.dao.getSongByIdBlocking(SONG_ID)!!.artists.single()
 
         assertEquals(ARTIST_ID, artist.id)
@@ -106,7 +107,7 @@ class ArtistPageCacheTest {
     }
 
     @Test
-    fun `storing a thumbnail found while playing keeps the cached page`() {
+    fun `storing a thumbnail found while playing keeps the cached page`() = runBlocking<Unit> {
         database.dao.updateArtistThumbnail(ARTIST_ID, "https://example.invalid/fetched.jpg")
 
         val artist = database.dao.getArtistById(ARTIST_ID)

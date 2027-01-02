@@ -100,6 +100,12 @@ import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.edit
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import com.metrolist.music.ui.component.Material3MenuItemData
+import com.metrolist.music.playback.VideoSongs
+import com.metrolist.music.models.isSongInVideo
+import com.metrolist.music.extensions.streamId
 import com.metrolist.music.LocalNavController
 import com.metrolist.music.LocalListenTogetherManager
 import com.metrolist.music.LocalPlayerConnection
@@ -670,6 +676,8 @@ fun Queue(
         val headerItems = 1
         val lazyListState = rememberLazyListState()
         var draggedKey by remember { mutableStateOf<Any?>(null) }
+        var foldedVideos by remember { mutableStateOf(emptySet<String>()) }
+        val videoSongs = playerConnection.service.videoSongs
 
         val currentPlayingUid =
             remember(currentWindowIndex, queueWindows) {
@@ -703,19 +711,22 @@ fun Queue(
             if (!reorderableState.isAnyItemDragging) {
                 draggedKey?.let { key ->
                     val rowIndex = mutableQueueRows.indexOfFirst { it.key == key }
-                    val window = (mutableQueueRows.getOrNull(rowIndex) as? QueueRow.Track)?.window
-                    val from = queueWindows.indexOfFirst { it.uid == window?.uid }
+                    val moved = mutableQueueRows.getOrNull(rowIndex)?.windows.orEmpty()
+                    val from = queueWindows.indexOfFirst { it.uid == moved.firstOrNull()?.uid }
+                    val to = mutableQueueRows.take(rowIndex.coerceAtLeast(0)).sumOf { it.takes }
                     if (from != -1) {
-                        val to = mutableQueueRows.take(rowIndex).count { it is QueueRow.Track }
                         // Dropping between the playing song and the context header puts a song in the user queue.
                         val nowPlayingRow =
-                            mutableQueueRows.indexOfFirst { it is QueueRow.Track && it.window.uid == currentPlayingUid }
+                            mutableQueueRows.indexOfFirst { row -> row.takes > 0 && row.windows.any { it.uid == currentPlayingUid } }
                         val contextRow =
                             mutableQueueRows.indexOf(QueueRow.Header.Context).takeIf { it != -1 } ?: mutableQueueRows.size
-                        playerConnection.moveQueueItem(
+                        // The songs of the playing video come before that header, yet are in the context.
+                        val videoGoesOn = userQueueSize == 0 && queueWindows.isSameVideoAt(currentWindowIndex + 1)
+                        playerConnection.moveQueueItems(
                             from = from,
+                            count = moved.size,
                             to = to,
-                            toUserQueue = nowPlayingRow != -1 && rowIndex in (nowPlayingRow + 1) until contextRow,
+                            toUserQueue = !videoGoesOn && nowPlayingRow != -1 && rowIndex in (nowPlayingRow + 1) until contextRow,
                         )
                     }
                     mutableQueueRows.apply {
@@ -725,6 +736,7 @@ fun Queue(
                                 playerConnection.queueWindows.value,
                                 playerConnection.currentWindowIndex.value,
                                 playerConnection.userQueueSize.value,
+                                foldedVideos,
                             ),
                         )
                     }
@@ -733,17 +745,18 @@ fun Queue(
             }
         }
 
-        LaunchedEffect(queueWindows, currentWindowIndex, userQueueSize) {
+        LaunchedEffect(queueWindows, currentWindowIndex, userQueueSize, foldedVideos) {
             mutableQueueRows.apply {
                 clear()
-                addAll(buildQueueRows(queueWindows, currentWindowIndex, userQueueSize))
+                addAll(buildQueueRows(queueWindows, currentWindowIndex, userQueueSize, foldedVideos))
             }
         }
 
         LaunchedEffect(currentWindowIndex) {
             if (currentWindowIndex != -1) {
-                // History rows come first, so the "Now playing" header sits right after them.
-                lazyListState.scrollToItem(headerItems + currentWindowIndex)
+                // The row above shows too: the "Now playing" header, or the song before in the same video.
+                val row = mutableQueueRows.indexOfFirst { row -> row.takes > 0 && row.windows.any { it.uid == currentPlayingUid } }
+                lazyListState.scrollToItem(headerItems + (row - 1).coerceAtLeast(0))
             }
         }
 
@@ -798,13 +811,21 @@ fun Queue(
                         }
                         return@items
                     }
-                    val window = (row as QueueRow.Track).window
+                    val window = row.windows.first()
+                    val video = row as? QueueRow.Video
+                    val metadata = window.mediaItem.metadata!!.let { if (video != null) videoSongs.videoOf(it) else it }
+                    val rowIds = row.windows.map { it.mediaItem.mediaId }
                     ReorderableItem(
                         state = reorderableState,
-                        key = window.uid.hashCode(),
+                        key = row.key,
                     ) {
-                        val currentItem by rememberUpdatedState(window)
-                        val isActive = window.uid == currentPlayingUid
+                        val currentWindows by rememberUpdatedState(row.windows)
+                        // An open video leaves it to its playing song.
+                        val isActive = row.takes > 0 && row.windows.any { it.uid == currentPlayingUid }
+                        val removeRow = {
+                            // From the last on, so that the others keep their indices.
+                            currentWindows.map { it.firstPeriodIndex }.sortedDescending().forEach(playerConnection.player::removeMediaItem)
+                        }
                         val dismissBoxState =
                             rememberSwipeToDismissBoxState(
                                 positionalThreshold = { totalDistance -> totalDistance },
@@ -812,7 +833,7 @@ fun Queue(
 
                         var processedDismiss by remember { mutableStateOf(false) }
                         val removedSongMsg =
-                            stringResource(R.string.removed_song_from_playlist, currentItem.mediaItem.metadata?.title ?: "")
+                            stringResource(R.string.removed_song_from_playlist, metadata.title)
                         val undoStr = stringResource(R.string.undo)
                         LaunchedEffect(dismissBoxState.currentValue) {
                             val dv = dismissBoxState.currentValue
@@ -822,7 +843,8 @@ fun Queue(
                                 )
                             ) {
                                 processedDismiss = true
-                                playerConnection.player.removeMediaItem(currentItem.firstPeriodIndex)
+                                val removed = currentWindows.sortedBy { it.firstPeriodIndex }
+                                removeRow()
                                 dismissJob?.cancel()
                                 dismissJob =
                                     coroutineScope.launch {
@@ -833,10 +855,7 @@ fun Queue(
                                                 duration = SnackbarDuration.Short,
                                             )
                                         if (snackbarResult == SnackbarResult.ActionPerformed) {
-                                            playerConnection.restoreQueueItem(
-                                                currentItem.firstPeriodIndex,
-                                                currentItem.mediaItem,
-                                            )
+                                            removed.forEach { playerConnection.restoreQueueItem(it.firstPeriodIndex, it.mediaItem) }
                                         }
                                     }
                             }
@@ -847,26 +866,27 @@ fun Queue(
 
                         val onCheckedChange: (Boolean) -> Unit = {
                             if (it) {
-                                selection.add(window.mediaItem.mediaId)
+                                selection.addAll(rowIds - selection.toSet())
                             } else {
-                                selection.remove(window.mediaItem.mediaId)
+                                selection.removeAll(rowIds)
                             }
                         }
 
                         val content: @Composable () -> Unit = {
                             Row(
                                 horizontalArrangement = Arrangement.Center,
-                                modifier = Modifier.animateItem(),
+                                modifier = Modifier.animateItem().background(background),
                             ) {
+                                if (row is QueueRow.Track && row.isInVideo) VideoBranch(isLast = row.isLast)
                                 MediaMetadataListItem(
-                                    mediaMetadata = window.mediaItem.metadata!!,
+                                    mediaMetadata = metadata,
                                     isSelected = false,
                                     isActive = isActive,
                                     isPlaying = isPlaying && isActive,
                                     trailingContent = {
                                         if (inSelectMode) {
                                             Checkbox(
-                                                checked = window.mediaItem.mediaId in selection,
+                                                checked = selection.containsAll(rowIds),
                                                 onCheckedChange = onCheckedChange,
                                             )
                                         } else {
@@ -875,19 +895,23 @@ fun Queue(
                                                     onClick = {
                                                         menuState.show {
                                                             QueueMenu(
-                                                                mediaMetadata = window.mediaItem.metadata!!,
+                                                                mediaMetadata = metadata,
                                                                 playerBottomSheetState = playerBottomSheetState,
                                                                 onShowDetailsDialog = {
-                                                                    window.mediaItem.mediaId.let {
+                                                                    metadata.id.let {
                                                                         bottomSheetPageState.show {
                                                                             ShowMediaInfo(it)
                                                                         }
                                                                     }
                                                                 },
                                                                 onDismiss = menuState::dismiss,
-                                                                onRemoveFromQueue = {
-                                                                    playerConnection.player.removeMediaItem(currentItem.firstPeriodIndex)
-                                                                }
+                                                                onRemoveFromQueue = removeRow.takeIf { video == null },
+                                                                videoActions =
+                                                                    if (video == null) {
+                                                                        emptyList()
+                                                                    } else {
+                                                                        videoActions(videoSongs, metadata, removeRow, menuState::dismiss)
+                                                                    },
                                                             )
                                                         }
                                                     },
@@ -901,7 +925,20 @@ fun Queue(
                                             if (!locked && !isListenTogetherGuest) {
                                                 IconButton(
                                                     onClick = { },
-                                                    modifier = Modifier.draggableHandle(),
+                                                    modifier =
+                                                        Modifier.draggableHandle(
+                                                            onDragStarted = {
+                                                                if (video != null && !video.isFolded) {
+                                                                    // Its songs come along inside it; the drop opens it again.
+                                                                    draggedKey = video.key
+                                                                    val at = mutableQueueRows.indexOfFirst { it.key == video.key }
+                                                                    (mutableQueueRows.getOrNull(at) as? QueueRow.Video)?.let { open ->
+                                                                        mutableQueueRows[at] = open.copy(isFolded = true)
+                                                                        mutableQueueRows.removeAll { it is QueueRow.Track && it.window in open.windows }
+                                                                    }
+                                                                }
+                                                            },
+                                                        ),
                                                 ) {
                                                     Icon(
                                                         painter = painterResource(R.drawable.drag_handle),
@@ -916,9 +953,12 @@ fun Queue(
                                             .fillMaxWidth()
                                             .background(background)
                                             .combinedClickable(
+                                                onClickLabel = if (video != null) stringResource(R.string.queue_fold_hint) else null,
                                                 onClick = {
                                                     if (inSelectMode) {
-                                                        onCheckedChange(window.mediaItem.mediaId !in selection)
+                                                        onCheckedChange(!selection.containsAll(rowIds))
+                                                    } else if (video != null) {
+                                                        foldedVideos = if (video.isFolded) foldedVideos - video.id else foldedVideos + video.id
                                                     } else if (!isListenTogetherGuest) {
                                                         if (isActive) {
                                                             if (isCasting) {
@@ -1372,13 +1412,34 @@ private fun PlayerQueueButton(
     }
 }
 
-private sealed interface QueueRow {
+internal sealed interface QueueRow {
     val key: Any
+
+    /** The songs the row stands for. */
+    val windows: List<Timeline.Window>
+
+    /** How many of them no other row shows. */
+    val takes: Int
 
     data class Track(
         val window: Timeline.Window,
+        val isInVideo: Boolean = false,
+        val isLast: Boolean = false,
     ) : QueueRow {
         override val key: Any get() = window.uid.hashCode()
+        override val windows get() = listOf(window)
+        override val takes get() = 1
+    }
+
+    /** The video over the songs of it that follow each other. */
+    data class Video(
+        val id: String,
+        override val windows: List<Timeline.Window>,
+        val isFolded: Boolean,
+    ) : QueueRow {
+        // Not the id: one that is swiped away and put back must not come back swiped away.
+        override val key: Any get() = "video_${windows.first().uid.hashCode()}"
+        override val takes get() = if (isFolded) windows.size else 0
     }
 
     enum class Header : QueueRow {
@@ -1388,27 +1449,96 @@ private sealed interface QueueRow {
         ;
 
         override val key: Any get() = "queue_header_$name"
+        override val windows get() = emptyList<Timeline.Window>()
+        override val takes get() = 0
     }
 }
 
-/** Splits the windows (in playback order) into history, now playing, user queue and context sections. */
-private fun buildQueueRows(
+/** Whether the song at [index] is in the same video as the one before it. */
+private fun List<Timeline.Window>.isSameVideoAt(index: Int): Boolean {
+    val song = getOrNull(index)?.mediaItem ?: return false
+    val before = getOrNull(index - 1)?.mediaItem ?: return false
+    return isSongInVideo(song.mediaId) && isSongInVideo(before.mediaId) && song.streamId == before.streamId
+}
+
+/**
+ * Splits the windows (in playback order) into history, now playing, user queue and context sections. Songs of one
+ * video that follow each other hang under a row for the video, over the sections except for the user queue.
+ */
+internal fun buildQueueRows(
     windows: List<Timeline.Window>,
     currentIndex: Int,
     userQueueSize: Int,
+    folded: Set<String>,
 ): List<QueueRow> =
     buildList {
-        windows.forEachIndexed { index, window ->
+        val context = currentIndex + 1 + userQueueSize
+        val seen = mutableMapOf<String, Int>()
+        var showsContext = false
+        var index = 0
+        while (index < windows.size) {
+            var end = index + 1
+            while (windows.isSameVideoAt(end) && (userQueueSize == 0 || end != currentIndex + 1 && end != context)) end++
             if (currentIndex >= 0) {
-                when (index) {
-                    currentIndex -> add(QueueRow.Header.NowPlaying)
-                    currentIndex + 1 -> if (userQueueSize > 0) add(QueueRow.Header.UserQueue)
+                if (currentIndex in index until end) add(QueueRow.Header.NowPlaying)
+                if (userQueueSize > 0 && index == currentIndex + 1) add(QueueRow.Header.UserQueue)
+                if (!showsContext && index >= context) {
+                    showsContext = true
+                    add(QueueRow.Header.Context)
                 }
-                if (index == currentIndex + 1 + userQueueSize) add(QueueRow.Header.Context)
             }
-            add(QueueRow.Track(window))
+            val songs = windows.subList(index, end).toList()
+            val item = songs.first().mediaItem
+            if (isSongInVideo(item.mediaId)) {
+                // A video's songs may be in several places of the queue.
+                val place = seen.getOrElse(item.streamId) { 0 }
+                seen[item.streamId] = place + 1
+                val id = "${item.streamId}#$place"
+                add(QueueRow.Video(id, songs, isFolded = id in folded))
+                if (id !in folded) songs.forEachIndexed { i, song -> add(QueueRow.Track(song, isInVideo = true, isLast = i == songs.lastIndex)) }
+            } else {
+                add(QueueRow.Track(songs.first()))
+            }
+            index = end
         }
     }
+
+/** The line from a video to one of its songs. */
+@Composable
+private fun VideoBranch(isLast: Boolean) {
+    val color = MaterialTheme.colorScheme.outlineVariant
+    Canvas(Modifier.width(36.dp).height(ListItemHeight)) {
+        val x = 24.dp.toPx()
+        val stroke = 2.dp.toPx()
+        drawLine(color, Offset(x, 0f), Offset(x, if (isLast) center.y else size.height), stroke)
+        drawLine(color, Offset(x, center.y), Offset(size.width, center.y), stroke)
+    }
+}
+
+private fun videoActions(
+    videoSongs: VideoSongs,
+    video: MediaMetadata,
+    onRemove: () -> Unit,
+    onDismiss: () -> Unit,
+): List<Material3MenuItemData> {
+    fun action(
+        title: Int,
+        icon: Int,
+        onClick: () -> Unit,
+    ) = Material3MenuItemData(
+        title = { Text(stringResource(title)) },
+        icon = { Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(24.dp)) },
+        onClick = {
+            onDismiss()
+            onClick()
+        },
+    )
+    return listOf(
+        action(R.string.video_edit_songs, R.drawable.edit) { videoSongs.editing.value = video },
+        action(R.string.video_one_track, R.drawable.music_note) { videoSongs.playAsOneTrack(video.id) },
+        action(R.string.video_remove_songs, R.drawable.delete, onRemove),
+    )
+}
 
 @Composable
 private fun QueueSectionHeader(

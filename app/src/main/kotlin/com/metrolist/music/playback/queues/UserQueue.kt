@@ -12,21 +12,12 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder
 
-/**
- * Songs added with "Play next" / "Add to queue" form a user queue that always plays right after the
- * current song, ahead of the rest of the playing context. Membership is stored on the MediaItem so it
- * survives player swaps (crossfade, player recreation) and can be persisted.
- */
-object QueueSection {
-    const val NONE = 0
-    const val QUEUED = 1
-    const val PLAYED = 2
-
-    internal const val EXTRA_KEY = "metrolist_queue_section"
-}
+// Membership of the user queue is stored on the MediaItem so it survives player swaps (crossfade,
+// player recreation) and can be persisted.
+private const val QUEUE_SECTION_EXTRA_KEY = "metrolist_queue_section"
 
 val MediaItem.queueSection: Int
-    get() = mediaMetadata.extras?.getInt(QueueSection.EXTRA_KEY, QueueSection.NONE) ?: QueueSection.NONE
+    get() = mediaMetadata.extras?.getInt(QUEUE_SECTION_EXTRA_KEY, QueueSection.NONE) ?: QueueSection.NONE
 
 val MediaItem.isUserQueued: Boolean
     get() = queueSection == QueueSection.QUEUED
@@ -35,7 +26,7 @@ fun MediaItem.withQueueSection(section: Int): MediaItem {
     if (queueSection == section) return this
     val extras =
         Bundle(mediaMetadata.extras ?: Bundle.EMPTY).apply {
-            if (section == QueueSection.NONE) remove(QueueSection.EXTRA_KEY) else putInt(QueueSection.EXTRA_KEY, section)
+            if (section == QueueSection.NONE) remove(QUEUE_SECTION_EXTRA_KEY) else putInt(QUEUE_SECTION_EXTRA_KEY, section)
         }
     return buildUpon()
         .setMediaMetadata(mediaMetadata.buildUpon().setExtras(extras).build())
@@ -93,59 +84,23 @@ fun ExoPlayer.arrangeUserQueue(
     queueOrderFromPlayback: Boolean = false,
     reshuffle: ((List<Int>) -> List<Int>)? = null,
 ): Int {
-    val current = currentMediaItemIndex
     val count = mediaItemCount
-    if (anchor == C.INDEX_UNSET || anchor >= count || current == C.INDEX_UNSET) return anchor
-    val order = playbackOrder()
-    val anchorPos = order.indexOf(anchor)
-    if (anchorPos < 0) return anchor
-
-    if (consumeHistory) {
-        for (pos in 0 until order.indexOf(current)) {
-            val item = getMediaItemAt(order[pos])
-            if (item.isUserQueued) replaceMediaItem(order[pos], item.withQueueSection(QueueSection.PLAYED))
-        }
+    val plan =
+        planUserQueue(
+            order = playbackOrder(),
+            sections = IntArray(count) { getMediaItemAt(it).queueSection },
+            current = currentMediaItemIndex,
+            anchor = anchor,
+            shuffleEnabled = shuffleModeEnabled,
+            consumeHistory = consumeHistory,
+            queueOrderFromPlayback = queueOrderFromPlayback,
+            reshuffle = reshuffle,
+        )
+    plan.markPlayed.forEach { replaceMediaItem(it, getMediaItemAt(it).withQueueSection(QueueSection.PLAYED)) }
+    plan.moves.forEach { (from, to) -> moveMediaItem(from, to) }
+    val desired = plan.shuffleOrder
+    if (desired != null && desired.size == count && !desired.contentEquals(playbackOrder())) {
+        setShuffleOrder(DefaultShuffleOrder(desired, System.currentTimeMillis()))
     }
-
-    val queued =
-        (if (queueOrderFromPlayback) order.asList() else (0 until count).toList())
-            .filter { it != anchor && it != current && getMediaItemAt(it).isUserQueued }
-
-    // Simulate the moves so that indices captured before them can still be resolved afterwards.
-    val physical = MutableList(count) { it }
-    queued.forEachIndexed { i, original ->
-        val from = physical.indexOf(original)
-        val anchorAt = physical.indexOf(anchor)
-        val to = (if (from < anchorAt) anchorAt - 1 else anchorAt) + 1 + i
-        if (from != to) {
-            moveMediaItem(from, to)
-            physical.add(to, physical.removeAt(from))
-        }
-    }
-    val newIndexOf = IntArray(count)
-    physical.forEachIndexed { index, original -> newIndexOf[original] = index }
-
-    if (!shuffleModeEnabled) return newIndexOf[anchor]
-
-    val queuedSet = queued.toHashSet()
-    val desired = ArrayList<Int>(count)
-    if (reshuffle == null) {
-        val history = order.take(anchorPos).filter { it !in queuedSet }
-        val context = order.drop(anchorPos + 1).filter { it !in queuedSet }
-        (history + anchor + queued + context).mapTo(desired) { newIndexOf[it] }
-    } else {
-        val (played, context) =
-            physical.indices
-                .filter { physical[it] != anchor && physical[it] !in queuedSet }
-                .partition { getMediaItemAt(it).queueSection == QueueSection.PLAYED }
-        desired += played
-        desired += newIndexOf[anchor]
-        queued.mapTo(desired) { newIndexOf[it] }
-        desired += reshuffle(context)
-    }
-
-    if (desired.size == count && !desired.toIntArray().contentEquals(playbackOrder())) {
-        setShuffleOrder(DefaultShuffleOrder(desired.toIntArray(), System.currentTimeMillis()))
-    }
-    return newIndexOf[anchor]
+    return plan.anchorIndex
 }

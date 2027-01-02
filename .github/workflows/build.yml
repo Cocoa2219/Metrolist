@@ -5,8 +5,9 @@ on:
   push:
     # Feature branches are covered by "Build PR". Building them here too added
     # four more APK builds on top of it for every push. Use workflow_dispatch
-    # when a branch needs nightly artifacts.
-    branches: ["main", "patched"]
+    # when a branch needs nightly artifacts. kmp-ios is long-lived, so it builds
+    # on push too, but never publishes the nightly release.
+    branches: ["main", "patched", "kmp-ios"]
     paths-ignore:
       - "README.md"
       - "fastlane/**"
@@ -14,6 +15,9 @@ on:
       - ".github/**/*.md"
       - ".github/FUNDING.yml"
       - ".github/ISSUE_TEMPLATE/**"
+      - ".github/workflows/build_ios.yml"
+      - "iosApp/**"
+      - "shared/*/src/ios*/**"
 
 permissions:
   contents: write
@@ -21,7 +25,6 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   build_release:
@@ -155,7 +158,7 @@ jobs:
 
   publish_nightly:
     name: Publish Nightly Release
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.ref != 'refs/heads/kmp-ios'
     needs: [build_release, build_debug]
     runs-on: ubuntu-latest
     timeout-minutes: 5

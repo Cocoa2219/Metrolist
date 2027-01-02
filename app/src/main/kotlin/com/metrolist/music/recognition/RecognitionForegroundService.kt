@@ -1,5 +1,6 @@
 package com.metrolist.music.recognition
 
+import org.koin.core.context.GlobalContext
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -24,14 +25,9 @@ import coil3.toBitmap
 import com.metrolist.music.MainActivity
 import com.metrolist.music.R
 import com.metrolist.music.db.DatabaseDao
-import com.metrolist.music.db.entities.RecognitionHistory
 import com.metrolist.music.widget.MusicRecognizerWidgetReceiver
 import com.metrolist.shazamkit.models.RecognitionResult
 import com.metrolist.shazamkit.models.RecognitionStatus
-import dagger.hilt.EntryPoint
-import dagger.hilt.InstallIn
-import dagger.hilt.android.EntryPointAccessors
-import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,13 +42,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.io.File
 import java.io.FileOutputStream
-import java.time.LocalDateTime
-
-@EntryPoint
-@InstallIn(SingletonComponent::class)
-interface RecognitionEntryPoint {
-    fun databaseDao(): DatabaseDao
-}
 
 class RecognitionForegroundService : Service() {
     private val serviceScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
@@ -341,30 +330,8 @@ class RecognitionForegroundService : Service() {
             .apply()
 
         runCatching {
-            EntryPointAccessors
-                .fromApplication(
-                    applicationContext,
-                    RecognitionEntryPoint::class.java,
-                ).databaseDao()
-                .insert(
-                    RecognitionHistory(
-                        trackId = result.trackId,
-                        title = result.title,
-                        artist = result.artist,
-                        album = result.album,
-                        coverArtUrl = result.coverArtUrl,
-                        coverArtHqUrl = result.coverArtHqUrl,
-                        genre = result.genre,
-                        releaseDate = result.releaseDate,
-                        label = result.label,
-                        shazamUrl = result.shazamUrl,
-                        appleMusicUrl = result.appleMusicUrl,
-                        spotifyUrl = result.spotifyUrl,
-                        isrc = result.isrc,
-                        youtubeVideoId = result.youtubeVideoId,
-                        recognizedAt = LocalDateTime.now(),
-                    ),
-                )
+            GlobalContext.get().get<DatabaseDao>()
+                .insertRecognition(result)
             MusicRecognitionService.resultSavedExternally = true
         }.onFailure { Timber.e(it, "Failed to save recognition result") }
     }

@@ -51,7 +51,6 @@ import com.metrolist.music.utils.get
 import com.metrolist.music.utils.getArtistSeparator
 import com.metrolist.music.utils.joinToArtistString
 import com.metrolist.music.utils.reportException
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -62,7 +61,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
-import javax.inject.Inject
 import com.metrolist.music.constants.AndroidAutoSectionsOrderKey
 import com.metrolist.music.constants.AndroidAutoYouTubePlaylistsKey
 import com.metrolist.music.constants.AutoRadioQueueKey
@@ -73,10 +71,8 @@ import com.metrolist.music.ui.screens.settings.deserializeSections
 import com.metrolist.music.ui.screens.settings.serializeSections
 import kotlinx.coroutines.withContext
 
-class MediaLibrarySessionCallback
-@Inject
-constructor(
-    @ApplicationContext val context: Context,
+class MediaLibrarySessionCallback(
+    val context: Context,
     val database: MusicDatabase,
     val downloadUtil: DownloadUtil,
 ) : MediaLibrarySession.Callback {
@@ -852,19 +848,20 @@ constructor(
                                 service.adoptQueue(radioQueue, radioStatus.title, radioStatus.items.size) //Used to make the radio queue load more songs when near the end
                             }
                             return@future MediaItemsWithStartPosition(
-                                radioStatus.items,
-                                radioStatus.items.indexOfFirst { it.mediaId == selectedSong.id }.coerceAtLeast(0),
+                                radioStatus.items.map { it.toMediaItem() },
+                                radioStatus.items.indexOfFirst { it.id == selectedSong.id }.coerceAtLeast(0),
                                 C.TIME_UNSET,
                             )
                         }
                     }
 
-                    val items = listOf(selectedSong?.toMediaItem() ?: return@future defaultResult)
+                    val metadata = selectedSong?.toMediaMetadata() ?: return@future defaultResult
+                    val items = listOf(metadata.toMediaItem())
                     withContext(Dispatchers.Main) {
                         service.adoptQueue(
                             ListQueue(
                                 title = selectedSong.song.title,
-                                items = items,
+                                items = listOf(metadata),
                             ),
                             title = selectedSong.song.title,
                         )

@@ -54,7 +54,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import org.koin.compose.viewmodel.koinViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -77,7 +77,7 @@ import com.metrolist.music.constants.ThumbnailCornerRadius
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.PodcastEntity
 import com.metrolist.music.db.entities.SpeedDialItem
-import com.metrolist.music.extensions.toMediaItem
+import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.ui.component.ChipsRow
 import com.metrolist.music.ui.component.HideOnScrollFAB
@@ -100,7 +100,7 @@ import kotlinx.coroutines.launch
 fun LibraryPodcastsScreen(
     navController: NavController,
     onDeselect: () -> Unit,
-    viewModel: LibraryPodcastsViewModel = hiltViewModel(),
+    viewModel: LibraryPodcastsViewModel = koinViewModel(),
 ) {
     val downloadedEpisodesStr = stringResource(R.string.downloaded_episodes)
     val database = LocalDatabase.current
@@ -435,7 +435,7 @@ fun LibraryPodcastsScreen(
                                             playerConnection.playQueue(
                                                 ListQueue(
                                                     title = downloadedEpisodesStr,
-                                                    items = downloadedEpisodes.map { it.toMediaItem() },
+                                                    items = downloadedEpisodes.map { it.toMediaMetadata() },
                                                     startIndex = index,
                                                 ),
                                             )
@@ -471,7 +471,7 @@ fun LibraryPodcastsScreen(
                         playerConnection.playQueue(
                             ListQueue(
                                 title = downloadedEpisodesStr,
-                                items = downloadedEpisodes.shuffled().map { it.toMediaItem() },
+                                items = downloadedEpisodes.shuffled().map { it.toMediaMetadata() },
                             ),
                         )
                     },
@@ -616,7 +616,7 @@ private fun PodcastEpisodePlaylistItem(
             )
             if (!podcast.author.isNullOrBlank()) {
                 Text(
-                    text = podcast.author,
+                    text = podcast.author!!,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

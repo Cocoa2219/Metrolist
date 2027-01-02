@@ -4,6 +4,7 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import com.metrolist.music.eq.EqualizerSink
 import com.metrolist.music.eq.data.ParametricEQ
 import com.metrolist.music.eq.data.ParametricEQBand
 import timber.log.Timber
@@ -14,7 +15,7 @@ import kotlin.math.pow
  * Applies AutoEQ parametric profiles with biquad filters.
  */
 @UnstableApi
-class CustomEqualizerAudioProcessor : BaseAudioProcessor() {
+class CustomEqualizerAudioProcessor : BaseAudioProcessor(), EqualizerSink {
     private var sampleRate = 0
     private var channelCount = 0
     private var equalizerEnabled = false
@@ -23,7 +24,7 @@ class CustomEqualizerAudioProcessor : BaseAudioProcessor() {
     private var pendingProfile: ParametricEQ? = null
 
     @Synchronized
-    fun applyProfile(parametricEQ: ParametricEQ) {
+    override fun applyProfile(parametricEQ: ParametricEQ) {
         if (sampleRate == 0) {
             Timber.tag(TAG)
                 .d("Audio processor not configured yet. Storing profile as pending with ${parametricEQ.bands.size} bands")
@@ -41,7 +42,7 @@ class CustomEqualizerAudioProcessor : BaseAudioProcessor() {
     }
 
     @Synchronized
-    fun disable() {
+    override fun disable() {
         equalizerEnabled = false
         filters = emptyList()
         preampGain = 1.0
@@ -49,7 +50,7 @@ class CustomEqualizerAudioProcessor : BaseAudioProcessor() {
         Timber.tag(TAG).d("Equalizer disabled")
     }
 
-    fun isEnabled(): Boolean = equalizerEnabled
+    override fun isEnabled(): Boolean = equalizerEnabled
 
     private fun createFilters(bands: List<ParametricEQBand>) {
         filters =

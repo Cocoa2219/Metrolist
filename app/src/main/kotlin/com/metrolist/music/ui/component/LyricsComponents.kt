@@ -123,7 +123,7 @@ internal fun LyricsTranslationHeader(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = status.message,
+                        text = status.text(),
                         style = MaterialTheme.typography.labelMedium
                     )
                 }
@@ -193,3 +193,16 @@ internal fun LyricsActionOverlay(
         }
     }
 }
+
+@Composable
+fun LyricsTranslationHelper.TranslationStatus.Error.text(): String =
+    message ?: stringResource(
+        when (reason) {
+            LyricsTranslationHelper.TranslationError.API_KEY_REQUIRED -> R.string.ai_error_api_key_required
+            LyricsTranslationHelper.TranslationError.NO_LYRICS -> R.string.ai_error_no_lyrics
+            LyricsTranslationHelper.TranslationError.LYRICS_EMPTY -> R.string.ai_error_lyrics_empty
+            LyricsTranslationHelper.TranslationError.LANGUAGE_REQUIRED -> R.string.ai_error_language_required
+            LyricsTranslationHelper.TranslationError.UNKNOWN -> R.string.ai_error_unknown
+            LyricsTranslationHelper.TranslationError.TRANSLATION_FAILED -> R.string.ai_error_translation_failed
+        },
+    )

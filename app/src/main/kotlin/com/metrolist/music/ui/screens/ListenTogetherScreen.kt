@@ -97,6 +97,14 @@ import com.metrolist.music.listentogether.ListenTogetherEvent
 import com.metrolist.music.listentogether.RoomRole
 import com.metrolist.music.listentogether.SuggestionReceivedPayload
 import com.metrolist.music.listentogether.UserInfo
+import com.metrolist.music.listentogether.fromUsername
+import com.metrolist.music.listentogether.hostId
+import com.metrolist.music.listentogether.isConnected
+import com.metrolist.music.listentogether.isHost
+import com.metrolist.music.listentogether.roomCode
+import com.metrolist.music.listentogether.suggestionId
+import com.metrolist.music.listentogether.trackInfo
+import com.metrolist.music.listentogether.userId
 import com.metrolist.music.ui.component.DefaultDialog
 import com.metrolist.music.ui.component.IconButton
 import com.metrolist.music.ui.utils.backToMain
@@ -289,7 +297,7 @@ fun ListenTogetherScreen(
                 }
 
                 // Connected users
-                val connectedUsers = room.usersList.filter { it.isConnected }
+                val connectedUsers = room.users.filter { it.isConnected }
                 val currentUserIdValue = userId ?: ""
                 item {
                     ConnectedUsersSection(

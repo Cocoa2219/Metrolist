@@ -52,7 +52,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import org.koin.compose.viewmodel.koinViewModel
 import com.metrolist.music.LocalNavController
 import com.metrolist.innertube.models.AlbumItem
 import com.metrolist.innertube.models.ArtistItem
@@ -65,7 +65,6 @@ import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
 import com.metrolist.music.constants.AutoRadioQueueKey
 import com.metrolist.music.constants.SuggestionItemHeight
-import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.ListQueue
 import com.metrolist.music.playback.queues.YouTubeQueue
@@ -90,7 +89,7 @@ fun OnlineSearchScreen(
     onSearch: (String) -> Unit,
     onDismiss: () -> Unit,
     pureBlack: Boolean,
-    viewModel: OnlineSearchSuggestionViewModel = hiltViewModel(),
+    viewModel: OnlineSearchSuggestionViewModel = koinViewModel(),
 ) {
     val navController = LocalNavController.current
     val database = LocalDatabase.current
@@ -252,7 +251,7 @@ fun OnlineSearchScreen(
                                                     } else {
                                                         ListQueue(
                                                             title = item.title,
-                                                            items = listOf(item.toMediaItem())
+                                                            items = listOf(item.toMediaMetadata())
                                                         )
                                                     }
                                                 )
@@ -525,7 +524,7 @@ fun OnlineSearchScreen(
                                                 } else {
                                                     ListQueue(
                                                         title = item.title,
-                                                        items = listOf(item.toMediaItem())
+                                                        items = listOf(item.toMediaMetadata())
                                                     )
                                                 }
                                             )

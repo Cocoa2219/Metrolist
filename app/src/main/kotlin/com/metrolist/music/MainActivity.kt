@@ -5,6 +5,7 @@
 
 package com.metrolist.music
 
+import org.koin.android.ext.android.inject
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.ForegroundServiceStartNotAllowedException
@@ -112,7 +113,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.core.util.Consumer
 import androidx.core.view.WindowCompat
-import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import org.koin.compose.viewmodel.koinViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.coroutineScope
 import androidx.lifecycle.lifecycleScope
@@ -216,7 +217,6 @@ import com.metrolist.music.utils.setAppLocale
 import com.metrolist.music.viewmodels.HomeViewModel
 import com.metrolist.music.widget.PlaylistWidgetReceiver
 import com.valentinilk.shimmer.LocalShimmerTheme
-import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -226,7 +226,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.util.Locale
-import javax.inject.Inject
 
 private data class AvailableUpdate(
     val release: ReleaseInfo,
@@ -237,7 +236,6 @@ private data class AvailableUpdate(
 }
 
 @Suppress("DEPRECATION", "ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-@AndroidEntryPoint
 class MainActivity : FragmentActivity() {
     companion object {
         private const val ACTION_SEARCH = "com.metrolist.music.action.SEARCH"
@@ -249,20 +247,15 @@ class MainActivity : FragmentActivity() {
         const val EXTRA_WIDGET_TARGET_ID = "widget_target_id"
     }
 
-    @Inject
-    lateinit var database: MusicDatabase
+    val database: MusicDatabase by inject()
 
-    @Inject
-    lateinit var downloadUtil: DownloadUtil
+    val downloadUtil: DownloadUtil by inject()
 
-    @Inject
-    lateinit var syncUtils: SyncUtils
+    val syncUtils: SyncUtils by inject()
 
-    @Inject
-    lateinit var listenTogetherManager: com.metrolist.music.listentogether.ListenTogetherManager
+    val listenTogetherManager: com.metrolist.music.listentogether.ListenTogetherManager by inject()
 
-    @Inject
-    lateinit var connectPlayback: com.metrolist.music.connect.ConnectPlayback
+    val connectPlayback: com.metrolist.music.connect.ConnectPlayback by inject()
 
     private lateinit var navController: NavHostController
     private var pendingIntent: Intent? = null
@@ -668,7 +661,7 @@ class MainActivity : FragmentActivity() {
                                             .build(),
                                     )
                                 val extractedColor = result.image?.toBitmap()?.extractThemeColor() ?: selectedThemeColor
-                                themeColorCache[song.thumbnailUrl] = extractedColor
+                                themeColorCache[song.thumbnailUrl!!] = extractedColor
                                 withFrameNanos { }
                                 themeColor = extractedColor
                             } catch (e: Exception) {
@@ -736,7 +729,7 @@ class MainActivity : FragmentActivity() {
                     }
                 }
 
-                val homeViewModel: HomeViewModel = hiltViewModel()
+                val homeViewModel: HomeViewModel = koinViewModel()
                 val accountImageUrl by homeViewModel.accountImageUrl.collectAsStateWithLifecycle()
                 val navBackStackEntry by navController.currentBackStackEntryAsState()
                 val (previousTab, setPreviousTab) = rememberSaveable { mutableStateOf("home") }
@@ -863,18 +856,25 @@ class MainActivity : FragmentActivity() {
                 val playerReady by playerReadyState
                 val activePlayerConnection = if (playerReady) playerConnection else null
 
+                val connectEnabled by rememberPreference(com.metrolist.music.constants.ConnectEnabledKey, defaultValue = false)
+                val connectStates by connectPlayback.remoteStates.collectAsStateWithLifecycle()
+                val connectTarget by connectPlayback.target.collectAsStateWithLifecycle()
+                val showConnectBar =
+                    connectEnabled && connectTarget == null && connectStates.isNotEmpty() && playerBottomSheetState.isDismissed
+
                 val playerAwareWindowInsets =
                     remember(
                         bottomInset,
                         shouldShowNavigationBar,
                         playerBottomSheetState.isDismissed,
                         showRail,
+                        showConnectBar,
                     ) {
                         var bottom = bottomInset
                         if (shouldShowNavigationBar && !showRail) {
                             bottom += NavigationBarHeight
                         }
-                        if (!playerBottomSheetState.isDismissed) bottom += MiniPlayerHeight
+                        if (!playerBottomSheetState.isDismissed || showConnectBar) bottom += MiniPlayerHeight
                         windowsInsets
                             .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
                             .add(WindowInsets(top = AppBarHeight, bottom = bottom))
@@ -945,6 +945,23 @@ class MainActivity : FragmentActivity() {
                     if (playerBottomSheetState.isDismissed) {
                         playerBottomSheetState.collapseSoft()
                     }
+                }
+
+                // A device picked in Connect shows in the player even while nothing plays here.
+                val remotePlayer by (activePlayerConnection?.service?.remotePlayer ?: remember { kotlinx.coroutines.flow.MutableStateFlow<com.metrolist.music.connect.RemoteConnectPlayer?>(null) })
+                    .collectAsStateWithLifecycle()
+                val hasMetadata = activePlayerConnection?.mediaMetadata?.collectAsStateWithLifecycle()?.value != null
+                var showedRemote by remember { mutableStateOf(false) }
+                LaunchedEffect(remotePlayer, hasMetadata) {
+                    val show =
+                        when {
+                            remotePlayer != null -> hasMetadata.also { showedRemote = true }
+                            showedRemote -> (runCatching { activePlayerConnection?.player?.currentMediaItem }.getOrNull() != null)
+                                .also { showedRemote = false }
+                            else -> return@LaunchedEffect
+                        }
+                    if (show && playerBottomSheetState.isDismissed) playerBottomSheetState.collapseSoft()
+                    if (!show && !playerBottomSheetState.isDismissed) playerBottomSheetState.dismiss()
                 }
 
                 DisposableEffect(activePlayerConnection, playerBottomSheetState) {
@@ -1215,6 +1232,13 @@ class MainActivity : FragmentActivity() {
                                             pureBlack = pureBlack,
                                         )
                                     }
+                                    if (showConnectBar) {
+                                        com.metrolist.music.ui.connect.ConnectDevicesBar(
+                                            Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .padding(bottom = bottomInset + (if (!showRail && shouldShowNavigationBar) navPadding else 0.dp)),
+                                        )
+                                    }
 
                                     AppNavigationBar(
                                         navigationItems = navigationItems,
@@ -1277,6 +1301,13 @@ class MainActivity : FragmentActivity() {
                                             pureBlack = pureBlack,
                                         )
                                     }
+                                        if (showConnectBar) {
+                                            com.metrolist.music.ui.connect.ConnectDevicesBar(
+                                                Modifier
+                                                    .align(Alignment.BottomCenter)
+                                                    .padding(bottom = bottomInset + (if (!showRail && shouldShowNavigationBar) navPadding else 0.dp)),
+                                            )
+                                        }
                                 }
 
                                 Box(

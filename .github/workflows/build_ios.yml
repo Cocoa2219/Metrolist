@@ -1,0 +1,112 @@
+name: Build iOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["kmp-ios"]
+    # Later patterns override earlier ones: app/ is Android-only except the
+    # string resources that pregen.sh turns into Localizable.xcstrings.
+    paths:
+      - "**"
+      - "!app/**"
+      - "app/src/main/res/values*/**"
+      - "!wear/**"
+      - "!wearprobe/**"
+      - "!connect-relay/**"
+      - "!accompanist-lyrics-ui/**"
+      - "!**/*.md"
+      - "!fastlane/**"
+      - "!assets/**"
+      - "!.github/**"
+      - ".github/workflows/build_ios.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios_app:
+    name: iOS app
+    runs-on: macos-26
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          java-version: "21"
+          distribution: "temurin"
+
+      - name: Set Up Gradle
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          # kmp-ios is not the default branch, where the cache is otherwise read only: every run compiled
+          # all of Kotlin/Native again.
+          cache-read-only: false
+
+      - name: Cache Kotlin/Native
+        uses: actions/cache@v5
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate --spec iosApp/project.yml
+        env:
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
+
+      - name: Build unsigned IPA
+        run: |
+          xcodebuild \
+            -project iosApp/Metrolist.xcodeproj \
+            -scheme Metrolist \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/ios \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+          mkdir -p build/ipa/Payload
+          cp -R build/ios/Build/Products/Release-iphoneos/Metrolist.app build/ipa/Payload/
+          (cd build/ipa && zip -qry Metrolist-unsigned.ipa Payload)
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: Metrolist-unsigned-ipa
+          path: build/ipa/Metrolist-unsigned.ipa
+
+      # Names the app's functions in the performance overlay's recordings.
+      - name: Collect symbols
+        continue-on-error: true
+        run: |
+          dsym=build/ios/Build/Products/Release-iphoneos/Metrolist.app.dSYM
+          mkdir -p build/symbols
+          xcrun dwarfdump --uuid "$dsym" > build/symbols/uuid.txt
+          nm -n --defined-only "$dsym/Contents/Resources/DWARF/Metrolist" | xcrun swift-demangle --simplified > build/symbols/Metrolist.symbols.txt
+          ditto -c -k --keepParent "$dsym" build/symbols/Metrolist.app.dSYM.zip
+
+      - name: Upload symbols
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: Metrolist-symbols
+          path: build/symbols/
+
+      - name: Test shared code on the simulator
+        run: ./gradlew --console=plain --continue :shared:core:iosSimulatorArm64Test :shared:data:iosSimulatorArm64Test :shared:playback:iosSimulatorArm64Test :shared:presentation:iosSimulatorArm64Test
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-test-reports
+          path: shared/*/build/test-results/iosSimulatorArm64Test/
+          if-no-files-found: ignore

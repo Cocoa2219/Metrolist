@@ -60,10 +60,12 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import org.koin.compose.viewmodel.koinViewModel
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadService
 import coil3.compose.AsyncImage
+import com.metrolist.music.models.isSongInVideo
+import com.metrolist.music.models.youTubeId
 import com.metrolist.music.LocalNavController
 import com.metrolist.innertube.YouTube
 import com.metrolist.music.LocalDatabase
@@ -128,7 +130,7 @@ fun SongMenu(
     val scope = rememberCoroutineScope()
     var refetchIconDegree by remember { mutableFloatStateOf(0f) }
 
-    val cacheViewModel = hiltViewModel<CachePlaylistViewModel>()
+    val cacheViewModel = koinViewModel<CachePlaylistViewModel>()
 
     val rotationAnimation by animateFloatAsState(
         targetValue = refetchIconDegree,
@@ -555,7 +557,7 @@ fun SongMenu(
                                     Intent().apply {
                                         action = Intent.ACTION_SEND
                                         type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, "https://music.youtube.com/watch?v=${song.id}")
+                                        putExtra(Intent.EXTRA_TEXT, "https://music.youtube.com/watch?v=${youTubeId(song.id)}")
                                     }
                                 context.startActivity(Intent.createChooser(intent, null))
                             },
@@ -992,7 +994,7 @@ fun SongMenu(
                                 ),
                             )
                         }
-                        if (song.song.albumId != null) {
+                        if (song.song.albumId != null && !isSongInVideo(song.id)) {
                             // Show "View Podcast" for episodes, "View Album" for songs
                             val isPodcast = song.song.isEpisode
                             add(
@@ -1108,7 +1110,7 @@ fun SongMenu(
                                 onClick = {
                                     refetchIconDegree -= 360
                                     scope.launch(Dispatchers.IO) {
-                                        YouTube.queue(listOf(song.id)).onSuccess {
+                                        if (!isSongInVideo(song.id)) YouTube.queue(listOf(song.id)).onSuccess {
                                             val newSong = it.firstOrNull()
                                             if (newSong != null) {
                                                 database.transaction {
