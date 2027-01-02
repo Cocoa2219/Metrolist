@@ -1297,4 +1297,7 @@
     <string name="split_offer_remember">Remember my choice</string>
     <string name="split_offer_remember_desc">You can change this in the player settings</string>
     <string name="queue_fold_hint">Shows or hides its songs</string>
+    <string name="sing_along">Sing along</string>
+    <string name="sing_vocals">Vocals</string>
+    <string name="sing_high_quality">High quality</string>
 </resources>

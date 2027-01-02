@@ -7,6 +7,9 @@ package com.metrolist.music.connect
 
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import com.metrolist.music.models.songStartOf
+import com.metrolist.music.models.isSongInVideo
+import com.metrolist.music.extensions.streamId
 import com.metrolist.music.extensions.getCurrentQueueIndex
 import com.metrolist.music.extensions.getQueueWindows
 import com.metrolist.music.extensions.metadata
@@ -17,11 +20,15 @@ import com.metrolist.music.playback.RepeatMode
 import com.metrolist.music.playback.queues.ListQueue
 import kotlinx.coroutines.flow.StateFlow
 
-/** Connect talks to the service's player directly: it has to work while no activity is bound. */
+/**
+ * Connect talks to the service's player directly: it has to work while no activity is bound. It knows whole videos
+ * only, so the songs inside one are told as the video they are in.
+ */
 class MusicServiceConnectPlayer(
     private val service: MusicService,
 ) : ConnectPlayer {
     private val player get() = service.player
+    private val currentItemId: String? get() = player.currentMediaItem?.mediaId
 
     override var playWhenReady: Boolean
         get() = player.playWhenReady
@@ -29,9 +36,9 @@ class MusicServiceConnectPlayer(
             player.playWhenReady = value
         }
     override val isReady: Boolean get() = player.playbackState == Player.STATE_READY
-    override val positionMs: Long get() = player.currentPosition
-    override val currentMediaId: String? get() = player.currentMediaItem?.mediaId
-    override val currentMetadata: MediaMetadata? get() = player.currentMediaItem?.metadata
+    override val positionMs: Long get() = player.currentPosition + (currentItemId?.let(::songStartOf) ?: 0) * 1000L
+    override val currentMediaId: String? get() = player.currentMediaItem?.streamId
+    override val currentMetadata: MediaMetadata? get() = player.currentMediaItem?.metadata?.let(service.videoSongs::videoOf)
     override val speed: Float get() = player.playbackParameters.speed
     override val volume: StateFlow<Float> get() = service.playerVolume
     override var shuffle: Boolean
@@ -63,7 +70,7 @@ class MusicServiceConnectPlayer(
     override fun queue(limit: Int): List<MediaMetadata> {
         val windows = player.getQueueWindows()
         val current = player.getCurrentQueueIndex().coerceAtLeast(0)
-        return windows.drop(current).take(limit).mapNotNull { it.mediaItem.metadata }
+        return service.videoSongs.whole(windows.drop(current).mapNotNull { it.mediaItem.metadata }).take(limit)
     }
 
     override fun setSpeed(speed: Float) {
@@ -74,7 +81,7 @@ class MusicServiceConnectPlayer(
         service.playerVolume.value = volume
     }
 
-    override fun seekTo(positionMs: Long) = player.seekTo(positionMs)
+    override fun seekTo(positionMs: Long) = service.videoSongs.seekInVideo(positionMs)
 
     override fun seekToNext() = player.seekToNext()
 
@@ -84,8 +91,10 @@ class MusicServiceConnectPlayer(
         mediaId: String,
         positionMs: Long,
     ): Boolean {
-        val index = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == mediaId } ?: return false
-        player.seekTo(index, positionMs)
+        val index = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).streamId == mediaId } ?: return false
+        val isSong = isSongInVideo(player.getMediaItemAt(index).mediaId)
+        player.seekTo(index, if (isSong) 0 else positionMs)
+        if (isSong) service.videoSongs.seekInVideo(positionMs)
         return true
     }
 

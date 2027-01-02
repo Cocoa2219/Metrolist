@@ -68,6 +68,8 @@ private struct EqualizerTapState {
     /// Two delay values for each band and channel.
     let delays: UnsafeMutablePointer<Double>
     var beat: BeatTapState = BeatTapState()
+    /// Takes the vocals off; nil unless singing along was on when the tap was prepared.
+    var sing: SingTap?
 }
 
 private func equalizerTapState(_ tap: MTAudioProcessingTap) -> UnsafeMutablePointer<EqualizerTapState>? {
@@ -89,12 +91,14 @@ private let equalizerTapFinalize: MTAudioProcessingTapFinalizeCallback = { tap i
     guard let state: UnsafeMutablePointer<EqualizerTapState> = equalizerTapState(tap) else {
         return
     }
+    state.pointee.sing?.free()
     state.pointee.coefficients.deallocate()
     state.pointee.delays.deallocate()
+    state.deinitialize(count: 1)
     state.deallocate()
 }
 
-private let equalizerTapPrepare: MTAudioProcessingTapPrepareCallback = { tap, _, format in
+private let equalizerTapPrepare: MTAudioProcessingTapPrepareCallback = { tap, maxFrames, format in
     guard let state: UnsafeMutablePointer<EqualizerTapState> = equalizerTapState(tap) else {
         return
     }
@@ -136,9 +140,19 @@ private let equalizerTapPrepare: MTAudioProcessingTapPrepareCallback = { tap, _,
         beat.warmUp = beat.warmUpReset
     }
     state.pointee.beat = beat
+    state.pointee.sing?.free()
+    state.pointee.sing = state.pointee.isSupported
+        ? SingTap(sampleRate: rate, channels: Int(description.mChannelsPerFrame), maxFrames: Int(maxFrames))
+        : nil
 }
 
-private let equalizerTapUnprepare: MTAudioProcessingTapUnprepareCallback = { _ in }
+private let equalizerTapUnprepare: MTAudioProcessingTapUnprepareCallback = { tap in
+    guard let state: UnsafeMutablePointer<EqualizerTapState> = equalizerTapState(tap) else {
+        return
+    }
+    state.pointee.sing?.free()
+    state.pointee.sing = nil
+}
 
 private let equalizerTapProcess: MTAudioProcessingTapProcessCallback = { tap, frames, _, buffers, framesOut, flagsOut in
     let status: OSStatus = MTAudioProcessingTapGetSourceAudio(tap, frames, buffers, flagsOut, nil, framesOut)
@@ -150,6 +164,9 @@ private let equalizerTapProcess: MTAudioProcessingTapProcessCallback = { tap, fr
         return
     }
     let frameCount: Int = Int(framesOut.pointee)
+    // Before the filters, which are for what is heard.
+    let starts: Bool = flagsOut.pointee & kMTAudioProcessingTapFlag_StartOfStream != 0
+    state.pointee.sing?.apply(buffers, frameCount, starts: starts, id: Int(bitPattern: state))
     if state.pointee.isSupported {
         equalizerApply(state, buffers, frameCount)
     }

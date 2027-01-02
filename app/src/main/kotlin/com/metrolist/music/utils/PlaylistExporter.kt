@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import com.metrolist.music.models.youTubeId
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.music.db.entities.PlaylistSong
 import java.io.File
@@ -68,7 +69,7 @@ object PlaylistExporter {
                         append("#EXTINF:${song.duration},")
                         append("${artists.joinToString(";") { it.name }} - ${song.title}")
                         append("\n")
-                        append("https://youtube.com/watch?v=${song.id}\n")
+                        append("https://youtube.com/watch?v=${youTubeId(song.id)}\n")
                     }
                 }
 

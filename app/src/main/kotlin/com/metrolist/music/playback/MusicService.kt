@@ -7,6 +7,10 @@
 
 package com.metrolist.music.playback
 
+import com.metrolist.music.models.youTubeId
+import com.metrolist.music.models.songStartOf
+import com.metrolist.music.models.isSongInVideo
+import com.metrolist.music.extensions.streamId
 import com.metrolist.music.di.ApplicationScopeQualifier
 import org.koin.android.ext.android.inject
 import com.metrolist.music.di.PlayerCacheQualifier
@@ -327,6 +331,9 @@ class MusicService :
 
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
+    val videoSongs = VideoSongs(this, scope)
+    private val isCasting = MutableStateFlow(false)
+
     private val binder = MusicBinder()
 
     inner class MusicBinder : Binder() {
@@ -353,7 +360,7 @@ class MusicService :
             }.stateIn(scope, SharingStarted.Lazily, null)
     private val currentFormat =
         currentMediaMetadata.flatMapLatest { mediaMetadata ->
-            database.format(mediaMetadata?.id)
+            database.format(mediaMetadata?.id?.let(::youTubeId))
         }
 
     lateinit var playerVolume: MutableStateFlow<Float>
@@ -754,6 +761,7 @@ class MusicService :
         } ?: com.metrolist.music.constants.AudioQuality.AUTO
         playerVolume = MutableStateFlow((startupPrefs!![PlayerVolumeKey] ?: 1f).coerceIn(0f, 1f))
         connectPlayback.attach(MusicServiceConnectPlayer(this))
+        videoSongs.start(combine(listenTogetherManager.roomState, isCasting) { room, casting -> room != null || casting })
         scope.launch {
             connectPlayback.target.collect { target ->
                 _remotePlayer.value?.release()
@@ -821,7 +829,7 @@ class MusicService :
 
                     Timber.tag(TAG).i("QUALITY CHANGED: $oldQuality -> $newQuality")
 
-                    val mediaId = player.currentMediaItem?.mediaId ?: return@collect
+                    val mediaId = player.currentMediaItem?.streamId ?: return@collect
                     val currentPosition = player.currentPosition
                     val wasPlaying = player.isPlaying
                     val currentIndex = player.currentMediaItemIndex
@@ -893,7 +901,7 @@ class MusicService :
                     .lyrics(mediaMetadata.id)
                     .first() == null
             ) {
-                val lyricsWithProvider = lyricsHelper.getLyrics(mediaMetadata)
+                val lyricsWithProvider = videoSongs.lyrics(lyricsHelper, mediaMetadata)
                 database.query {
                     upsert(
                         LyricsEntity(
@@ -1890,7 +1898,8 @@ class MusicService :
                         .filterExplicit(dataStore.get(HideExplicitKey, false))
                         .filterVideoSongs(dataStore.get(HideVideoSongsKey, false))
                 }
-            val items = status.items.drop(status.mediaItemIndex.coerceAtLeast(0))
+            val songs = status.items.drop(status.mediaItemIndex.coerceAtLeast(0))
+            val items = videoSongs.whole(songs)
             if (items.none { it.toTrack().isRemotePlayable() }) {
                 // Local files only play here.
                 connectPlayback.controlLocally()
@@ -1900,7 +1909,8 @@ class MusicService :
             }
             if (_remotePlayer.value === remote) {
                 remote.nextQueueTitle = status.title
-                remote.setMediaItems(items.map { it.toMediaItem() }, 0, status.position)
+                val startSeconds = songs.firstOrNull()?.let { songStartOf(it.id) } ?: 0
+                remote.setMediaItems(items.map { it.toMediaItem() }, 0, status.position + startSeconds * 1000L)
             }
         }
     }
@@ -1919,7 +1929,7 @@ class MusicService :
 
         val currentMediaMetadata = player.currentMetadata ?: return
 
-        val currentMediaId = currentMediaMetadata.id
+        val currentMediaId = youTubeId(currentMediaMetadata.id)
 
         scope.launch(SilentHandler) {
             // Use simple videoId to let YouTube personalize recommendations
@@ -1990,7 +2000,16 @@ class MusicService :
         items: List<MediaItem>,
         shufflePlaylistFirst: Boolean,
     ) {
-        val keepUntil = player.currentMediaItemIndex + 1 + player.userQueueSize()
+        var keepUntil = player.currentMediaItemIndex + 1 + player.userQueueSize()
+        // The rest of the video the playing song is in stays.
+        val current = player.currentMediaItem
+        if (current != null && isSongInVideo(current.mediaId)) {
+            while (keepUntil < player.mediaItemCount &&
+                player.getMediaItemAt(keepUntil).let { isSongInVideo(it.mediaId) && it.streamId == current.streamId }
+            ) {
+                keepUntil++
+            }
+        }
         if (player.mediaItemCount > keepUntil) {
             player.removeMediaItems(keepUntil, player.mediaItemCount)
         }
@@ -2031,7 +2050,7 @@ class MusicService :
                                 YouTube
                                     .next(
                                         WatchEndpoint(
-                                            videoId = currentSong.id,
+                                            videoId = youTubeId(currentSong.id),
                                         ),
                                     ).onSuccess { radioResult ->
                                         val filteredItems =
@@ -2043,7 +2062,7 @@ class MusicService :
                                         }
                                     }.onFailure {
                                         YouTube
-                                            .next(WatchEndpoint(videoId = currentSong.id))
+                                            .next(WatchEndpoint(videoId = youTubeId(currentSong.id)))
                                             .getOrNull()
                                             ?.relatedEndpoint
                                             ?.let { relatedEndpoint ->
@@ -2092,8 +2111,11 @@ class MusicService :
         automixItems.value = emptyList()
     }
 
+    /** The devices that Connect reaches play whole videos only. */
+    private fun wholeItems(items: List<MediaItem>) = videoSongs.whole(items.mapNotNull { it.metadata }).map { it.toMediaItem() }
+
     fun playNext(items: List<MediaItem>) {
-        _remotePlayer.value?.let { return it.addMediaItems(1, items) }
+        _remotePlayer.value?.let { return it.addMediaItems(1, wholeItems(items)) }
         // If queue is empty or player is idle, play immediately instead
         if (player.mediaItemCount == 0 || player.playbackState == STATE_IDLE) {
             player.setMediaItems(items.map { it.withQueueSection(QueueSection.NONE) })
@@ -2107,7 +2129,7 @@ class MusicService :
     }
 
     fun addToQueue(items: List<MediaItem>) {
-        _remotePlayer.value?.let { return it.addMediaItems(items) }
+        _remotePlayer.value?.let { return it.addMediaItems(wholeItems(items)) }
         if (player.mediaItemCount == 0) {
             player.addMediaItems(items.map { it.withQueueSection(QueueSection.NONE) })
             player.prepare()
@@ -2166,18 +2188,20 @@ class MusicService :
     }
 
     /**
-     * Moves an item between positions in playback order, as shown in the queue. [toUserQueue] tells
-     * whether it was dropped into the user queue or into the context.
+     * Moves [count] items between positions in playback order, as shown in the queue. [toUserQueue] tells
+     * whether they were dropped into the user queue or into the context.
      */
     fun moveQueueItem(
         from: Int,
         to: Int,
         toUserQueue: Boolean,
+        count: Int = 1,
     ) {
         val order = player.playbackOrder().toMutableList()
-        if (from !in order.indices || to !in order.indices) return
-        val index = order[from]
-        if (index != player.currentMediaItemIndex) {
+        if (count < 1 || from < 0 || to < 0 || from + count > order.size || to + count > order.size) return
+        val moved = order.subList(from, from + count).toList()
+        for (index in moved) {
+            if (index == player.currentMediaItemIndex) continue
             val item = player.getMediaItemAt(index)
             val section =
                 when {
@@ -2188,11 +2212,12 @@ class MusicService :
             player.replaceMediaItem(index, item.withQueueSection(section))
         }
         if (player.shuffleModeEnabled) {
-            order.add(to, order.removeAt(from))
+            order.subList(from, from + count).clear()
+            order.addAll(to, moved)
             player.setShuffleOrder(DefaultShuffleOrder(order.toIntArray(), System.currentTimeMillis()))
             player.arrangeUserQueue(queueOrderFromPlayback = true)
         } else {
-            player.moveMediaItem(from, to)
+            player.moveMediaItems(from, from + count, to)
             player.arrangeUserQueue()
         }
         userQueueVersion.value++
@@ -2332,7 +2357,7 @@ class MusicService :
         val processor = playerNormalizationProcessors[player] ?: return
         try {
             val gain = cachedNormalizationGainMb
-            if (cachedNormalizationMediaId == player.currentMediaItem?.mediaId &&
+            if (cachedNormalizationMediaId == player.currentMediaItem?.streamId &&
                 cachedNormalizationEnabled &&
                 gain != null
             ) {
@@ -2386,7 +2411,7 @@ class MusicService :
     ) = runBlocking(Dispatchers.Main.immediate) {
         val targetPlayer = playerProvider() ?: return@runBlocking
         if (playerNormalizationProcessors[targetPlayer] !== processor ||
-            targetPlayer.currentMediaItem?.mediaId != mediaId
+            targetPlayer.currentMediaItem?.streamId != mediaId
         ) {
             return@runBlocking
         }
@@ -2421,7 +2446,7 @@ class MusicService :
         loudnessSetupJob = scope.launch {
             try {
                 val currentMediaId = withContext(Dispatchers.Main) {
-                    player.currentMediaItem?.mediaId
+                    player.currentMediaItem?.streamId
                 }
 
                 val normalizeAudio = normalizationEnabledCached
@@ -2435,7 +2460,7 @@ class MusicService :
 
                     withContext(Dispatchers.Main) {
                         if (!isActive || requestGeneration != loudnessSetupGeneration) return@withContext
-                        if (player.currentMediaItem?.mediaId != currentMediaId) return@withContext
+                        if (player.currentMediaItem?.streamId != currentMediaId) return@withContext
 
                         val processor = playerNormalizationProcessors[player] ?: return@withContext
                         if (format != null || cachedNormalizationMediaId != currentMediaId) {
@@ -2563,6 +2588,9 @@ class MusicService :
         }
     }
 
+    /** Nothing for a song inside a video whose tracklist does not name who performs it. */
+    private fun scrobbledMetadata() = player.currentMetadata?.takeIf(videoSongs::hasPerformer)
+
     override fun onMediaItemTransition(
         mediaItem: MediaItem?,
         reason: Int,
@@ -2596,6 +2624,10 @@ class MusicService :
         previousEpisodePosition = 0L
 
         val newMetadata = mediaItem?.metadata
+        if (newMetadata != null && isSongInVideo(newMetadata.id)) {
+            // Other songs are stored when their stream is found, which here is the video's.
+            database.query { insert(newMetadata) }
+        }
         if (newMetadata?.isEpisode == true) {
             previousEpisodeId = newMetadata.id
             scope.launch {
@@ -2623,7 +2655,7 @@ class MusicService :
 
         scrobbleManager?.onSongStop()
         if (player.playWhenReady && player.playbackState == Player.STATE_READY) {
-            scrobbleManager?.onSongStart(player.currentMetadata, duration = player.duration)
+            scrobbleManager?.onSongStart(scrobbledMetadata(), duration = player.duration)
         }
 
         // Skip if this change was triggered by Cast sync (to prevent loops)
@@ -2723,7 +2755,7 @@ class MusicService :
             waitingForNetworkConnection.value = false
             retryJob?.cancel()
 
-            player.currentMediaItem?.mediaId?.let { mediaId ->
+            player.currentMediaItem?.streamId?.let { mediaId ->
                 resetRetryCount(mediaId)
                 Timber.tag(TAG).d("Playback successful for $mediaId, reset retry count")
             }
@@ -2773,7 +2805,7 @@ class MusicService :
     private fun updateInitialBufferRecovery(
         @Player.State playbackState: Int,
     ) {
-        val mediaId = player.currentMediaItem?.mediaId
+        val mediaId = player.currentMediaItem?.streamId
         val shouldWatch =
             playbackState == Player.STATE_BUFFERING &&
                 player.playWhenReady &&
@@ -2794,7 +2826,7 @@ class MusicService :
                 if (player.playbackState != Player.STATE_BUFFERING ||
                     !player.playWhenReady ||
                     player.currentPosition >= INITIAL_BUFFER_RECOVERY_POSITION_MS ||
-                    player.currentMediaItem?.mediaId != mediaId
+                    player.currentMediaItem?.streamId != mediaId
                 ) {
                     return@launch
                 }
@@ -2843,6 +2875,9 @@ class MusicService :
         if (events.containsAny(EVENT_TIMELINE_CHANGED, EVENT_POSITION_DISCONTINUITY)) {
             currentMediaMetadata.value = player.currentMetadata
         }
+        if (events.containsAny(EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_PLAYBACK_STATE_CHANGED)) {
+            videoSongs.onPlayerChanged()
+        }
 
         if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED)) {
             updateWidgetUI(player.isPlaying)
@@ -2871,7 +2906,7 @@ class MusicService :
         }
 
         if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED)) {
-            scrobbleManager?.onPlayerStateChanged(player.isPlaying, player.currentMetadata, duration = player.duration)
+            scrobbleManager?.onPlayerStateChanged(player.isPlaying, scrobbledMetadata(), duration = player.duration)
         }
     }
 
@@ -3065,7 +3100,7 @@ class MusicService :
             return
         }
 
-        val mediaId = player.currentMediaItem?.mediaId
+        val mediaId = player.currentMediaItem?.streamId
         val failedStreamClient = mediaId?.let(songUrlCache::clientName)
         Timber
             .tag(TAG)
@@ -3379,7 +3414,7 @@ class MusicService :
             scope.launch {
                 delay(RETRY_DELAY_MS)
 
-                if (player.currentMediaItem?.mediaId != mediaId ||
+                if (player.currentMediaItem?.streamId != mediaId ||
                     player.currentMediaItemIndex != retryIndex ||
                     player.currentPosition != retryPosition ||
                     player.playWhenReady != retryPlayWhenReady
@@ -4739,7 +4774,7 @@ class MusicService :
         withContext(Dispatchers.IO) {
             try {
                 streamResolver
-                    .resolve(mediaId, audioQuality, connectivityManager.isActiveNetworkMetered)
+                    .resolve(youTubeId(mediaId), audioQuality, connectivityManager.isActiveNetworkMetered)
                     .getOrNull()
                     ?.streamUrl
             } catch (e: Exception) {
@@ -4756,6 +4791,7 @@ class MusicService :
             try {
                 castConnectionHandler = CastConnectionHandler(this, scope, this)
                 castConnectionHandler?.initialize()
+                castConnectionHandler?.let { handler -> scope.launch { handler.isCasting.collect { isCasting.value = it } } }
                 timber.log.Timber.d("Google Cast initialized")
             } catch (e: Exception) {
                 timber.log.Timber.e(e, "Failed to initialize Google Cast")

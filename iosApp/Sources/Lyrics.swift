@@ -154,6 +154,10 @@ struct LyricsView: View {
                 LyricsCircleToggle(isOn: $showsTranslation, systemImage: "translate", label: "lyrics_translation")
             }
             if player.currentID != nil {
+                // Another device plays its own sound.
+                if NowPlayingSession.shared.remoteDevice() == nil {
+                    SingButton()
+                }
                 menu
             }
         }

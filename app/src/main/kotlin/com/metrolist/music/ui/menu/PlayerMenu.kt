@@ -76,6 +76,8 @@ import androidx.media3.common.C
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadService
+import com.metrolist.music.models.isSongInVideo
+import com.metrolist.music.models.youTubeId
 import com.metrolist.music.LocalNavController
 import com.metrolist.music.LocalDatabase
 import com.metrolist.music.LocalDownloadUtil
@@ -378,7 +380,7 @@ fun PlayerMenu(
                                 val clip =
                                     android.content.ClipData.newPlainText(
                                         "Song Link",
-                                        "https://music.youtube.com/watch?v=${mediaMetadata.id}",
+                                        "https://music.youtube.com/watch?v=${youTubeId(mediaMetadata.id)}",
                                     )
                                 clipboard.setPrimaryClip(clip)
                                 android.widget.Toast
@@ -431,7 +433,7 @@ fun PlayerMenu(
                                 ),
                             )
                         }
-                        if (mediaMetadata.album != null) {
+                        if (mediaMetadata.album != null && !isSongInVideo(mediaMetadata.id)) {
                             add(
                                 Material3MenuItemData(
                                     title = { Text(text = stringResource(if (isPodcast) R.string.view_podcast else R.string.view_album)) },
@@ -666,6 +668,25 @@ fun PlayerMenu(
             Material3MenuGroup(
                 items =
                     buildList {
+                        val videoSongs = playerConnection.service.videoSongs
+                        if (!isListenTogetherGuest && videoSongs.mayHoldSongs(mediaMetadata)) {
+                            add(
+                                Material3MenuItemData(
+                                    title = { Text(text = stringResource(R.string.video_split)) },
+                                    icon = {
+                                        Icon(
+                                            painter = painterResource(R.drawable.list),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(24.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        videoSongs.editing.value = mediaMetadata
+                                        onDismiss()
+                                    },
+                                ),
+                            )
+                        }
                         add(
                             Material3MenuItemData(
                                 title = { Text(text = stringResource(R.string.details)) },
@@ -694,7 +715,7 @@ fun PlayerMenu(
                                     )
                                 },
                                 onClick = {
-                                    bottomSheetPageState.show { Comments(mediaMetadata.id) }
+                                    bottomSheetPageState.show { Comments(youTubeId(mediaMetadata.id)) }
                                     onDismiss()
                                 },
                             ),

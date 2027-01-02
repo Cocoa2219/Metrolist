@@ -6,6 +6,8 @@ import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.analytics.PlaybackStats
 import androidx.media3.exoplayer.analytics.PlaybackStatsListener
+import com.metrolist.music.models.isSongInVideo
+import com.metrolist.music.models.youTubeId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -18,7 +20,7 @@ internal class YouTubeHistoryReporter(
     onStatsReady: PlaybackStatsListener.Callback,
 ) {
     private class Listen(
-        val videoId: String,
+        val mediaId: String,
         val startedAtMs: Long,
         val report: suspend () -> Boolean,
     ) {
@@ -33,10 +35,13 @@ internal class YouTubeHistoryReporter(
     private val wakeUp = Runnable { refresh() }
     private var current: Listen? = null
     private var closed = false
+
+    /** The video reported last: the songs inside one make a single listen of it. */
+    private var reportedVideoId: String? = null
     val statsListener = PlaybackStatsListener(false) { eventTime, playbackStats ->
-        val videoId = eventTime.timeline.getWindow(eventTime.windowIndex, Timeline.Window()).mediaItem.mediaId
+        val mediaId = eventTime.timeline.getWindow(eventTime.windowIndex, Timeline.Window()).mediaItem.mediaId
         if (playbackStats.totalPlayTimeMs > 0) {
-            val listen = listenFor(videoId, playbackStats)
+            val listen = listenFor(mediaId, playbackStats)
             listen.finished = true
             submit(listen)
             if (current === listen) current = null
@@ -54,8 +59,8 @@ internal class YouTubeHistoryReporter(
         handler.removeCallbacks(wakeUp)
         if (closed) return
         val playbackStats = statsListener.playbackStats ?: return
-        val videoId = player.currentMediaItem?.mediaId ?: return
-        val listen = listenFor(videoId, playbackStats)
+        val mediaId = player.currentMediaItem?.mediaId ?: return
+        val listen = listenFor(mediaId, playbackStats)
         current = listen
         submit(listen)
         if (player.isPlaying && isEnabled() && listen.attempts == 0) {
@@ -69,9 +74,9 @@ internal class YouTubeHistoryReporter(
         handler.removeCallbacks(wakeUp)
     }
 
-    private fun listenFor(videoId: String, playbackStats: PlaybackStats): Listen {
-        val listen = current?.takeIf { it.videoId == videoId && it.startedAtMs == playbackStats.firstReportedTimeMs }
-            ?: Listen(videoId, playbackStats.firstReportedTimeMs, createReport(videoId))
+    private fun listenFor(mediaId: String, playbackStats: PlaybackStats): Listen {
+        val listen = current?.takeIf { it.mediaId == mediaId && it.startedAtMs == playbackStats.firstReportedTimeMs }
+            ?: Listen(mediaId, playbackStats.firstReportedTimeMs, createReport(youTubeId(mediaId)))
         listen.playTimeMs = playbackStats.totalPlayTimeMs
         return listen
     }
@@ -79,11 +84,17 @@ internal class YouTubeHistoryReporter(
     private fun submit(listen: Listen) {
         if (!isEnabled() || listen.playTimeMs <= 0 || listen.playTimeMs < thresholdMs()) return
         if (listen.sent || listen.inFlight || listen.attempts >= (if (listen.finished) 2 else 1)) return
+        if (isSongInVideo(listen.mediaId) && youTubeId(listen.mediaId) == reportedVideoId) {
+            listen.attempts = 2
+            listen.sent = true
+            return
+        }
         listen.attempts = if (listen.finished) 2 else 1
         listen.inFlight = true
         scope.launch {
             try {
                 listen.sent = listen.report()
+                if (listen.sent) reportedVideoId = youTubeId(listen.mediaId)
             } finally {
                 listen.inFlight = false
             }
